@@ -31,7 +31,7 @@ supersedes it.
 | [0019](0019-scope-pear-desktop-only.md)              | Scope: Pear/desktop only; the web portal is out                           | Accepted; scope amended by 0020; web ruling reversed in part by 0022 |
 | [0020](0020-speak-nfx.md)                            | Speak NFX beside the legacy protocol                                      | Accepted; "does not speak iroh" amended by 0021; "no web portal" by 0022; "scoped first" by 0026 |
 | [0021](0021-speak-iroh-through-a-helper.md)          | Speak iroh as well, through a thin helper process                         | Accepted; 0023 (proposed) would amend "no other socket"   |
-| [0022](0022-a-web-client-for-nfx.md)                 | A web client for NFX videos at web.nutflix.xyz                            | Accepted                                                  |
+| [0022](0022-a-web-client-for-nfx.md)                 | A web client for NFX videos at web.nutflix.xyz                            | Accepted; item 4 amended 2026-11-30 (STUN is a list)       |
 | [0023](0023-webrtc-in-the-helper.md)                 | Trade segments with browsers over WebRTC, through the helper              | Proposed                                                  |
 | [0024](0024-stats-for-nerds.md)                      | Stats for nerds: show where a play's bytes come from                      | Accepted                                                  |
 | [0025](0025-the-web-client-takes-segments-from-peers-first.md) | The web client takes its segments from peers first             | Accepted; amends 0022 item 5 for segments                 |

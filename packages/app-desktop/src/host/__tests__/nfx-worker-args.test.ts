@@ -12,6 +12,9 @@ import { DEFAULT_NFX_MESH_RELAYS, DEFAULT_SETTINGS } from '../settings/settings.
 const NFX = { enabled: true, network: 'nfx:testnet:1', scopedRelays: [] } as const;
 const with_ = (nfx: NfxSettings): Settings => ({ ...DEFAULT_SETTINGS, nfx });
 
+/** The default list: the network's own server, then two public ones. */
+const STUN = ['relay.nutflix.xyz:3478', 'stun.cloudflare.com:3478', 'stun.l.google.com:19302'];
+
 describe('nfxWorkerArgs (#89)', () => {
   it('runs no WebRTC side in a worker without a helper', () => {
     expect(nfxWorkerArgs(DEFAULT_SETTINGS, false)).toEqual({
@@ -22,12 +25,12 @@ describe('nfxWorkerArgs (#89)', () => {
   });
 
   it('with a helper: on by default at the network’s STUN; off by switch, NFX, no STUN or no signaling relay', () => {
-    expect(nfxWorkerArgs(DEFAULT_SETTINGS, true).rtc).toEqual({ stun: ['relay.nutflix.xyz:3478'] });
+    expect(nfxWorkerArgs(DEFAULT_SETTINGS, true).rtc).toEqual({ stun: STUN });
     // A stored v16 value: absent WebRTC is on, absent STUN and relays are the defaults.
     expect(nfxWorkerArgs(with_(NFX), true)).toEqual({
       enabled: true,
       irohRelays: [],
-      rtc: { stun: ['relay.nutflix.xyz:3478'] },
+      rtc: { stun: STUN },
     });
     const stunServers = ['stun.test:3478', '[2001:db8::1]:19302'] as StunServer[];
     expect(nfxWorkerArgs(with_({ ...NFX, stunServers }), true).rtc).toEqual({

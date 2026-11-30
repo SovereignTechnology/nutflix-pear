@@ -82,6 +82,13 @@ A client that does only that avoids every reason ADR 0019 gave:
    **Note 2026-11-18 (the maintainer):** the STUN server is now named `relay.nutflix.xyz:3478`
    (`stun:relay.nutflix.xyz:3478`, and the desktop app's `DEFAULT_NFX_STUN_SERVERS`): the same
    address and responder, under the network's own relay name.
+   **Amended 2026-11-30 (the maintainer's decision of 2026-11-26):** "nothing else" and "no third
+   party" no longer hold. The list is `relay.nutflix.xyz:3478`, then `stun.cloudflare.com:3478` and
+   `stun.l.google.com:19302`, in the web client and as the desktop app's default, so that a viewer
+   behind a home router can still be hole-punched when our server is unreachable, as on 2026-11-26.
+   The cost: each of the three sees the IP address of everyone who plays a video, not only when ours
+   is down. Asking the public two only when ours gave no answer is a later step (nfx's player has to
+   report it). Still no TURN.
 5. **In v1, an HTTPS origin serves the hash list, playlists and init segments.** Origins come from
    the beacons first, by nfx's player's rules, then `https://web.nutflix.xyz/o` as a fallback.
    Media segments come from peers over WebRTC where they can, and from the origin otherwise;
@@ -132,7 +139,8 @@ proofs or keys) for a future browser shell. This client is one, so both apply ag
 - **Who sees what.** A viewer's IP address reaches the four read relays, `relay.nutflix.xyz`,
   web.nutflix.xyz (the page, the fallback origin, the default tracker and STUN), the beacons'
   origins and trackers, and the peers the browser meets. Of these, SovTech runs `relay.nutflix.xyz`
-  and web.nutflix.xyz.
+  and web.nutflix.xyz. Since 2026-11-30 it also reaches `stun.cloudflare.com` and
+  `stun.l.google.com`, which are third parties (item 4).
 - **Contracts version 14** (additive): a `PlaySource` of kind `element`, whose `attach(element)`
   plays into a media element the screen owns, for a player the adapter drives itself; an optional
   `NfxPlaySession.setRendition`, which switches rendition without a new session; and

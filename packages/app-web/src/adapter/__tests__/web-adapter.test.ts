@@ -583,7 +583,11 @@ describe('playNfx: beacons → endpoints → nfx’s player', () => {
       signaling: { kind: 'nostr', relays: ['wss://signal.example', 'ws://127.0.0.1:7778'] },
       // ADR 0025: segments from the mesh's peers first, an origin only as a rescue.
       segmentSource: 'peers-then-https',
-      iceServers: [{ urls: ['stun:relay.nutflix.xyz:3478'] }],
+      iceServers: [
+        { urls: ['stun:relay.nutflix.xyz:3478'] },
+        { urls: ['stun:stun.cloudflare.com:3478'] },
+        { urls: ['stun:stun.l.google.com:19302'] },
+      ],
     });
     expect(typeof onEvent).toBe('function');
     expect(signal?.aborted).toBe(false);

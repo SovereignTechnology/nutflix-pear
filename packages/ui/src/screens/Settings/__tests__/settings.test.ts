@@ -878,7 +878,9 @@ describe('Settings — WebRTC with web browsers (contracts v17, v18)', () => {
     expect(input(r, '-nfx-webrtc').checked).toBe(true);
     const notice = r.get('[id$="-nfx-webrtc-notice"]');
     expect(notice.textContent).toContain('see your IP address');
-    expect(notice.textContent).toContain('STUN server');
+    expect(notice.textContent).toContain(
+      "STUN servers this app asks for its public address while it runs: by default the network's own, Cloudflare's and Google's",
+    );
     expect(notice.textContent).toContain('signaling relays below learn which videos');
     click(input(r, '-nfx-webrtc'));
     await flush();
@@ -1099,7 +1101,7 @@ describe('Settings — the web client’s parts (ADR 0022)', () => {
     });
     const notice = web.r.get('[id$="-nfx-mesh-notice"]');
     expect(notice.textContent).toContain(
-      'The signaling relays below and the peers you meet see your IP address',
+      "The signaling relays below, the peers you meet and the STUN servers (the network's own, Cloudflare's and Google's) see your IP address",
     );
     expect(notice.textContent).toContain('other viewers');
     expect(section(web.r, 'NFX network').contains(notice)).toBe(true);

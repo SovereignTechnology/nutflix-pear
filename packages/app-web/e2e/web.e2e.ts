@@ -1270,9 +1270,12 @@ async function main(): Promise<void> {
     // 9. Settings: the IP address line, and source.json, whose hashes are the files served.
     await go(page, '#/settings');
     await page
-      .getByText('The signaling relays below and the peers you meet see your IP address', {
-        exact: false,
-      })
+      .getByText(
+        "The signaling relays below, the peers you meet and the STUN servers (the network's own, Cloudflare's and Google's) see your IP address",
+        {
+          exact: false,
+        },
+      )
       .first()
       .waitFor({ timeout: 30_000 });
     const href = await page.locator('.nf-settings__source a').getAttribute('href');

@@ -50,16 +50,22 @@ export const WEB_SEGMENT_SOURCE = 'peers-then-https' as const;
 export const WEB_FALLBACK_ORIGIN = 'https://web.nutflix.xyz/o';
 
 /**
- * SovTech's own STUN server (ADR 0022 item 4): the only ICE server, with no TURN and no third
- * party. nfxd's `--stun` serves it. Named relay.nutflix.xyz since 2026-11-18 (the maintainer): the
- * same address and responder as web.nutflix.xyz, under the network's own relay name.
+ * The STUN servers (ADR 0022 item 4, amended 2026-11-30). First SovTech's own, which nfxd's
+ * `--stun` serves, named relay.nutflix.xyz since 2026-11-18 (the maintainer). Then two public ones,
+ * so a browser behind a home router still learns its public address when ours is unreachable (the
+ * maintainer, 2026-11-26). Each one sees the IP address of everyone who plays a video: a browser
+ * asks all of them, in no set order. No TURN.
  */
-export const WEB_STUN_URL = 'stun:relay.nutflix.xyz:3478';
-
-/** The `iceServers` every play passes to nfx's player. */
-export const WEB_ICE_SERVERS: readonly { readonly urls: readonly string[] }[] = Object.freeze([
-  Object.freeze({ urls: Object.freeze([WEB_STUN_URL]) }),
+export const WEB_STUN_URLS: readonly string[] = Object.freeze([
+  'stun:relay.nutflix.xyz:3478',
+  'stun:stun.cloudflare.com:3478',
+  'stun:stun.l.google.com:19302',
 ]);
+
+/** The `iceServers` every play passes to nfx's player, which takes at most 4. */
+export const WEB_ICE_SERVERS: readonly { readonly urls: readonly string[] }[] = Object.freeze(
+  WEB_STUN_URLS.map((url) => Object.freeze({ urls: Object.freeze([url]) })),
+);
 
 export const DEFAULT_WEB_NFX: NfxSettings = Object.freeze({
   enabled: true,
