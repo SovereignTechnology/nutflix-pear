@@ -7,8 +7,26 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ## [Unreleased]
 
+### Changed
+
+- **The web client takes its video from peers first** (ADR 0025, the maintainer's decision of
+  2026-11-26). On web.nutflix.xyz and the nsite, each segment comes over WebRTC from a peer that
+  holds it, and over HTTPS only as a rescue, when no peer delivers it in time. Stats for nerds
+  says where segments come from and how many were rescued. A browser that cannot connect to
+  peers (its WebRTC is off or kept to a proxy) is told so under the player, and a play that waits
+  for a peer says "Waiting for peers…". The desktop app is unchanged.
+- **Free videos are seeded by their own switch, on by default,** no longer by the paid seeding
+  switch. Seeding free videos off stops all announcing at once; kept videos stay and still play.
+  While it is on and you are signed in, the app announces each video it seeds about once a minute
+  under its seeder key, and the viewers who fetch from you see your IP address.
+- **History off records nothing,** for paid videos too; it deletes nothing.
+
 ### Added
 
+- **A "No HTTPS" switch in stats for nerds, on the web client** (ADR 0025). On, the video comes
+  from peers only: nothing more is fetched over HTTPS for it, and playback waits when no peer
+  delivers. It takes effect at once and is remembered in that browser. The start of each video
+  still loads a few small files over HTTPS; that goes away when nfx can send them over WebRTC.
 - **The free videos you watch are kept and seeded** (ADR 0027, the maintainer's decision of
   2026-11-26). Once you have watched a free video for a minute, the app finishes downloading the
   quality you watched in the background, keeps it, and seeds it to other viewers. It picks up
@@ -20,14 +38,6 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   picks up where you stopped.
 - **Settings:** "Keep a watch history" (Playback and performance) and "Seed free videos" (NFX
   network). The watch page shows a one-time notice of what is shared.
-
-### Changed
-
-- **Free videos are seeded by their own switch, on by default,** no longer by the paid seeding
-  switch. Seeding free videos off stops all announcing at once; kept videos stay and still play.
-  While it is on and you are signed in, the app announces each video it seeds about once a minute
-  under its seeder key, and the viewers who fetch from you see your IP address.
-- **History off records nothing,** for paid videos too; it deletes nothing.
 
 ## [0.1.4] - 2026-11-26
 

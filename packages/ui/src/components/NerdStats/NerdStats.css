@@ -39,6 +39,11 @@
   cursor: pointer;
 }
 
+/* Empty, it takes no room (nor a gap), and stays in the accessibility tree. */
+.nf-nerd__live:empty {
+  position: absolute;
+}
+
 .nf-nerd__banner {
   margin: 0;
   padding: 4px 6px;
