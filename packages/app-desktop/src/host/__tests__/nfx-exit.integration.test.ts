@@ -489,7 +489,7 @@ describe.skipIf(!EXIT)('slice 5f: the exit run, nutflix-pear ⇄ nfxd over iroh'
       '--origin',
       `127.0.0.1:${String(o)}`,
     ]);
-    // Keep this app's beacon fresh while nfxd works (TTL 120 s).
+    // Keep this app's beacon fresh while nfxd works (TTL 60 s).
     const refresh = setInterval(() => {
       void beacons.round();
     }, 30_000);

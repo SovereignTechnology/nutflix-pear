@@ -7,6 +7,13 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ## [Unreleased]
 
+### Changed
+
+- **Beacons live 60 s and go out every 30 s** (they lived 120 s and went out every 60 s), as
+  NFX-17 §3 recommends, so a seeder that stops is forgotten within a minute. A beacon never goes
+  to the same relay for the same video twice within 20 s (NFX-04 §2). A round stops after 30 s;
+  the videos it did not reach go first in the next one.
+
 ## [0.1.4] - 2026-11-26
 
 A local key can be created in the desktop app at last, stats for nerds in every player, free
