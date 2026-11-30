@@ -62,7 +62,10 @@ const POLICY: PricePolicy = {
 
 const dirs: string[] = [];
 afterEach(async () => {
-  for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
+  // Retried: a write the book started before its plane closed still lands (`TailBook.close`), and a
+  // file appearing while the folder is removed makes `rm` fail with ENOTEMPTY.
+  for (const d of dirs.splice(0))
+    await rm(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
 });
 async function tmp(): Promise<string> {
   const d = await mkdtemp(join(tmpdir(), 'nf-tails-'));
