@@ -7,6 +7,15 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ## [Unreleased]
 
+### Security
+
+- **Free videos (NFX) no longer tell a peer this machine's local addresses over HyperDHT**
+  (NFX-18 §4). By hyperdht's default, every play's dial and the free-video listener's handshake
+  replies named each local IPv4 address: LAN, VPN and container bridges. Now neither does, on the
+  app's own DHT node and on the paid swarm's when free videos use it. The iroh helper already gave
+  out none. The cost: two apps on one machine, or two machines behind a router without NAT
+  loopback, may not reach each other over HyperDHT, and use another source.
+
 ## [0.1.4] - 2026-11-26
 
 A local key can be created in the desktop app at last, stats for nerds in every player, free

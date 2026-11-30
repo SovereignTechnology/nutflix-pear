@@ -266,6 +266,8 @@ declare module 'hyperdht' {
     constructor(opts?: DHTOptions);
     static keyPair(seed?: Uint8Array): KeyPair;
     address(): { host: string; port: number } | null;
+    /** dht-rpc: binds the UDP sockets, once; resolves when they are bound. */
+    bind(): Promise<void>;
     fullyBootstrapped(): Promise<void>;
     createServer(opts: ServerOptions, onconnection: (socket: NoiseSecretStream) => void): Server;
     connect(remotePublicKey: Uint8Array, opts?: ConnectOptions): NoiseSecretStream;
