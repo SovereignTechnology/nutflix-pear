@@ -21,7 +21,8 @@ The desktop app's interface in a browser, working like a Nostr client, for free 
   and sha256 in `nfx-web.lock`, plays a video with hls.js and p2p-media-loader: segments come from
   other viewers and from native peers (nutflixd's mesh endpoint, the desktop app; nutflixd is
   `nfxd` before its 0.1.5, and at the commits this repository's CI pins), signalled over ordinary
-  Nostr relays (NFX-10 §6, pear #89; no tracker), with SovTech's own STUN server.
+  Nostr relays (NFX-10 §6, pear #89; no tracker), with SovTech's own STUN server and two public ones
+  (Cloudflare's and Google's) for when ours is unreachable.
   In the first version the hash list, playlists and init segments come over HTTPS, and so do
   segments no peer has.
 - **Checked in WebAssembly.** The manifest's signature, the hash list against the manifest, and
@@ -30,7 +31,7 @@ The desktop app's interface in a browser, working like a Nostr client, for free 
 
 ## What it costs a viewer
 
-The page says so too: relays (the signaling ones as well), the STUN server, origins and the peers a browser meets all
+The page says so too: relays (the signaling ones as well), the STUN servers, origins and the peers a browser meets all
 see the viewer's IP address. A viewer's browser uploads the segments it holds to other viewers of
 the same video. Whoever serves the page can change it; a browser cannot fully protect against that
 (threat T13 in [`SECURITY.md`](../../SECURITY.md)).

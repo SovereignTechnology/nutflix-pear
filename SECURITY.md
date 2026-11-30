@@ -69,8 +69,11 @@ These are known limits of the released app, not bugs awaiting a report:
   private-browsing claim.
 - **WebRTC peers, a STUN server and signaling relays see you** (since 0.1.3; ADR 0023).
   With NFX on, the app trades video with web browsers over WebRTC. The peers it connects to learn
-  your IP address; so does the network's STUN server (`relay.nutflix.xyz:3478`, asked every 25 s
-  while this runs). The signaling relays (by default the network's own `relay.nutflix.xyz`,
+  your IP address; so do the STUN servers, all asked every 25 s while this runs: the network's own
+  (`relay.nutflix.xyz:3478`, which SovTech runs), then two third parties' (`stun.cloudflare.com:3478`
+  and `stun.l.google.com:19302`), by default since 2026-11-30. A list already saved in the settings
+  is kept; settings without one take the default. The web client asks the same three when a video
+  plays, and has no setting to change them. The signaling relays (by default the network's own `relay.nutflix.xyz`,
   which SovTech runs, then `relay.primal.net` and `relay.ditto.pub`; NFX-10 §6) learn your IP
   address and which videos you seed or watch; connection details are
   encrypted to the peer. Anyone reading those relays sees that some app is in a video's room,
