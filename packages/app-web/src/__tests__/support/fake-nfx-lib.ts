@@ -11,6 +11,7 @@ import type {
   NfxOpenOptions,
   NfxPlayerEvent,
   NfxPlayerLib,
+  NfxSegmentSource,
 } from '../../nfx-lib.js';
 
 export interface FakeOpen {
@@ -35,6 +36,10 @@ export class FakeLibSession implements NfxLibSession {
   peerAddresses: NfxLibPeerAddress[] | null = null;
   addressCalls = 0;
   addresses?: () => Promise<NfxLibPeerAddress[]>;
+  /** nfx 0109: the segment sources this session was switched to, in order. */
+  readonly segmentSources: NfxSegmentSource[] = [];
+  /** Set to make the next `setSegmentSource` throw, as the library does for a value it refuses. */
+  refuseSegmentSource = false;
   readonly #emit: (e: NfxPlayerEvent) => void;
 
   constructor(emit: (e: NfxPlayerEvent) => void) {
@@ -54,6 +59,13 @@ export class FakeLibSession implements NfxLibSession {
     };
     return this;
   }
+
+  /** Deleted by a test to play a library from before nfx 0109. */
+  setSegmentSource?: (source: NfxSegmentSource) => void = (source) => {
+    if (this.refuseSegmentSource)
+      throw new TypeError('nfx: segmentSource peers-only needs signaling');
+    this.segmentSources.push(source);
+  };
 
   setLevel(index: number): void {
     if (!Number.isSafeInteger(index) || index < -1 || index >= this.levels.length) {
@@ -86,6 +98,10 @@ export class FakeNfxPlayer implements NfxPlayerLib {
   refuse: string | null = null;
   /** Levels each new session reports at once. */
   levels: NfxLevel[] = [];
+  /** Set to hold every `open` until it resolves. */
+  hold: Promise<void> | null = null;
+  /** Called with each new session before `open` resolves. */
+  onSession: ((s: FakeLibSession) => void) | null = null;
 
   init(options?: { readonly wasmUrl?: string }): Promise<void> {
     this.inits.push(options);
@@ -102,7 +118,8 @@ export class FakeNfxPlayer implements NfxPlayerLib {
     const session = new FakeLibSession((e) => options.onEvent?.(e));
     session.levels = [...this.levels];
     this.opens.push({ el, options, session });
-    return Promise.resolve(session);
+    this.onSession?.(session);
+    return (this.hold ?? Promise.resolve()).then(() => session);
   }
 
   get last(): FakeOpen {

@@ -38,6 +38,8 @@
  *     which the page met over strfry (it sent kind-25050 events there, and spoke to no tracker).
  *     Stats for nerds (ADR 0024) then names that peer: a connected WebRTC row with bytes, whose
  *     address (loopback, direct) appears only behind the switch, which is off again on reopening.
+ *     It also says segments come from peers first (ADR 0025), and its "No HTTPS" switch makes the
+ *     play peers only, keeps that choice in the browser's settings, and turns back.
  *  5. Held renditions (pear #97, nfx #83): the fifth video plays past 5 s with nothing refused, as
  *     360p alone (no quality picker), and the page never asks nfxd C's origin for a 720p file
  *     (playlist, init or segment), so it never gets a 404.
@@ -48,6 +50,10 @@
  *  8. The unseeded video's Play ends in "No seeders online".
  *  9. Settings shows the line about IP addresses, and the link to source.json, whose hashes are
  *     the files served.
+ * 9b. ADR 0026: the scoped relay never answers (a TCP tarpit, its host unreachable). The Network
+ *     feed still lists the videos, from strfry, and the lead video still finds its seeder and
+ *     plays: nfxd A announces on strfry too (`--relay`, NFX-03 §7 as amended), and the page reads
+ *     beacons from the read relays as well as the scoped ones.
  * 10. No `securitypolicyviolation` event and no uncaught error, on any page, all along.
  *
  * Usage (from packages/app-web, after the site build): node e2e/web.e2e.ts
@@ -79,7 +85,12 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import { connect as tcpConnect, createServer as createTcpServer, type AddressInfo } from 'node:net';
+import {
+  connect as tcpConnect,
+  createServer as createTcpServer,
+  type AddressInfo,
+  type Socket,
+} from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { createServer as createTlsServer, type Server as TlsServer } from 'node:tls';
@@ -190,6 +201,36 @@ function freePort(): Promise<number> {
       });
     });
   });
+}
+
+/**
+ * A TCP server that accepts and never answers: a relay whose host is unreachable in the way that
+ * costs a client most, a hang until the client's own timeout (ADR 0026).
+ */
+async function tarpitServer(): Promise<{
+  readonly port: number;
+  readonly connections: () => number;
+  readonly close: () => void;
+}> {
+  const held: Socket[] = [];
+  const s = createTcpServer((sock) => {
+    sock.on('error', () => undefined);
+    held.push(sock);
+  });
+  await new Promise<void>((ok, fail) => {
+    s.once('error', fail);
+    s.listen(0, '127.0.0.1', () => {
+      ok();
+    });
+  });
+  return {
+    port: (s.address() as AddressInfo).port,
+    connections: () => held.length,
+    close: () => {
+      for (const sock of held) sock.destroy();
+      s.close();
+    },
+  };
 }
 
 /** Until something accepts a TCP connection on `port`. */
@@ -319,10 +360,11 @@ function proxy(
 
 const SEGMENT = /\/([0-9a-f]{64})\.m4s$/;
 
-/** The honest origin behind a switch: once blocked, every segment is refused. Records what it served. */
+/** The honest origin behind a switch: while blocked, every segment is refused. Records what it served. */
 async function gate(upstream: string): Promise<{
   port: number;
   block: () => void;
+  unblock: () => void;
   served: Set<string>;
   refused: () => number;
 }> {
@@ -347,6 +389,9 @@ async function gate(upstream: string): Promise<{
     port,
     block: () => {
       blocked = true;
+    },
+    unblock: () => {
+      blocked = false;
     },
     served,
     refused: () => refused,
@@ -769,6 +814,10 @@ async function main(): Promise<void> {
       addr(lead),
       '--embed-relay',
       '127.0.0.1:0',
+      // Beacons and manifests to strfry too, a general relay (NFX-03 §7 as amended), as nfxd on
+      // the test network does: a page whose scoped relay is down still finds this seeder (9b).
+      '--relay',
+      strfryWs,
       '--origin',
       '127.0.0.1:0',
       // The mesh endpoint signals through strfry alone (nfxd may use `ws:` to this machine).
@@ -1009,6 +1058,9 @@ async function main(): Promise<void> {
 
     // 4. The origin refuses every segment from now on; the rest comes from nfxd A's mesh endpoint.
     const times = segmentTimes(lead);
+    // ADR 0025: peers first, so the origin should have served few segments, or none (recorded,
+    // not required: a mesh endpoint that takes longer than the wait to connect is rescued).
+    const originSegmentsBeforeCut = g.served.size;
     g.block();
     const t0 = await videoTime(page);
     // What the origin had served when it went: nothing after this point can come from it.
@@ -1066,6 +1118,48 @@ async function main(): Promise<void> {
       undefined,
       { timeout: 15_000, polling: 250 },
     );
+    // ADR 0025: the panel says segments come from peers first, and its "No HTTPS" switch makes
+    // the play peers only, keeps the choice in this browser, and turns back.
+    const segmentsFrom = (): Promise<string> =>
+      page.evaluate(
+        () =>
+          [...document.querySelectorAll('[data-testid="nerd-stats"] .nf-nerd__rows tr')]
+            .find((r) => r.querySelector('th')?.textContent === 'Segments from')
+            ?.querySelector('td')?.textContent ?? '',
+      );
+    const keptPeersOnly = (): Promise<boolean> =>
+      page.evaluate((key) => {
+        const s = JSON.parse(localStorage.getItem(key) ?? '{}') as {
+          settings?: { nfx?: { peersOnly?: boolean } };
+        };
+        return s.settings?.nfx?.peersOnly === true;
+      }, SETTINGS_KEY);
+    const waitSegmentsFrom = (re: RegExp): Promise<unknown> =>
+      page.waitForFunction(
+        (source) =>
+          new RegExp(source).test(
+            [...document.querySelectorAll('[data-testid="nerd-stats"] .nf-nerd__rows tr')]
+              .find((r) => r.querySelector('th')?.textContent === 'Segments from')
+              ?.querySelector('td')?.textContent ?? '',
+          ),
+        re.source,
+        { timeout: 10_000, polling: 250 },
+      );
+    await waitSegmentsFrom(/^peers first, HTTPS only as a rescue \(\d+ rescued\)$/);
+    const peersFirst = await segmentsFrom();
+    const noHttps = nerd.getByRole('checkbox', { name: 'No HTTPS' });
+    if ((await noHttps.isChecked()) || (await keptPeersOnly()))
+      throw new Error('the No HTTPS switch was on before anyone turned it on');
+    await noHttps.check();
+    await waitSegmentsFrom(/^peers only \(HTTPS off\)$/);
+    await nerd.getByTestId('nerd-https-off').waitFor({ timeout: 5_000 });
+    if (!(await keptPeersOnly())) throw new Error('the No HTTPS choice was not kept');
+    await noHttps.uncheck();
+    await waitSegmentsFrom(/^peers first, HTTPS only as a rescue/);
+    await nerd.getByTestId('nerd-https-off').waitFor({ state: 'detached', timeout: 5_000 });
+    if (await keptPeersOnly())
+      throw new Error('the No HTTPS choice stayed after it was turned off');
+    results['peersFirst'] = { segmentsFrom: peersFirst, originSegmentsBeforeCut };
     if (
       (await addressSwitch.isChecked()) ||
       (await nerd.locator('.nf-nerd__addr').count()) > 0 ||
@@ -1201,6 +1295,36 @@ async function main(): Promise<void> {
         throw new Error(`source.json: ${f.path} differs`);
     }
     results['settings'] = { ipNotice: true, source: href };
+
+    // 9b. ADR 0026: the scoped relay never answers. The feed and a play go on through strfry.
+    // The origin serves again (step 4 blocked it): the start of a play comes over HTTPS until
+    // peers can start one (nfx #126), and this step is about relays, not delivery.
+    g.unblock();
+    const tarpit = await tarpitServer();
+    try {
+      const dead = `wss://dead.e2e.test:${String(tarpit.port)}`;
+      await offApp(page, site, [stock], [dead]);
+      const listing = Date.now();
+      await page.goto(`${site}/#/`);
+      await page.getByText('Lighthouse web e2e').first().waitFor({ timeout: 30_000 });
+      const listedMs = Date.now() - listing;
+      await go(page, `#/watch/${addr(lead)}`);
+      await page.locator('.nf-nfxwatch__start button').click({ timeout: 60_000 });
+      // Up to one beacon interval: strfry forwards beacons live and keeps none.
+      await waitTime(page, 3, 180_000);
+      if ((await page.locator('.nf-nfxwatch__problem--stopped').count()) > 0)
+        throw new Error(
+          `the play stopped with the scoped relay down: ${await text(page, '.nf-nfxwatch__problems')}`,
+        );
+      results['scoped_down'] = {
+        listedMs,
+        playedTo: await videoTime(page),
+        tarpitConnections: tarpit.connections(),
+      };
+      if (tarpit.connections() === 0) throw new Error('the page never tried the dead scoped relay');
+    } finally {
+      tarpit.close();
+    }
 
     // 10. Nothing the CSP refused, nothing thrown.
     results['csp_violations'] = w.csp;
