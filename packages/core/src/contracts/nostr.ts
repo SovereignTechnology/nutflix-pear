@@ -72,6 +72,12 @@ export const NostrKind = {
    * `e`→kind-1063 tags, a different shape. ADR 0004.
    */
   ReleaseNotice: 30071,
+  /**
+   * v21 (ADR 0027): NIP-78 application data, addressable. This app keeps one: the NFX history
+   * (`d` = `NFX_HISTORY_D`), private items only, encrypted to the user's own key. Not a NIP-51 set
+   * on purpose: an older build lists every kind-30005 set it does not know as a playlist.
+   */
+  AppData: 30078,
 } as const;
 export type NostrKind = (typeof NostrKind)[keyof typeof NostrKind];
 

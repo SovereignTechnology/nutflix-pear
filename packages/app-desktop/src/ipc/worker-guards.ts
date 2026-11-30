@@ -134,7 +134,9 @@ const isPayments = obj({
 const isNfxConfigure = obj(
   { enabled: bool, irohRelays: isIrohRelays },
   // #89: WebRTC with browsers, with 1-4 STUN servers (a name, IPv4 or bracketed IPv6, and a port).
+  // v21 (ADR 0027): `seed`, serving the NFX store (absent = on).
   {
+    seed: bool,
     rtc: nullable(
       obj({
         stun: arrayOf(

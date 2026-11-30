@@ -235,10 +235,16 @@ export function NfxSection({
   pending,
   save,
   parts,
+  keeps = false,
   headingRef,
 }: SectionProps & {
   readonly id: string;
   readonly parts?: NfxSectionParts | undefined;
+  /**
+   * Contracts v21 (ADR 0027): show the "Seed free videos" switch (`NfxSettings.seed`). Only for an
+   * adapter that keeps videos (`NetworkAdapter.kept`).
+   */
+  readonly keeps?: boolean | undefined;
   readonly headingRef?: ((el: HTMLHeadingElement | null) => void) | undefined;
 }): ReactElement {
   const nfx = nfxOf(view);
@@ -257,6 +263,8 @@ export function NfxSection({
   };
   // Contracts v17: absent = on.
   const webrtcOn = nfx.webrtc !== false;
+  // Contracts v21: absent = on.
+  const seedOn = nfx.seed !== false;
 
   const update = (fn: (current: NfxSettings) => NfxSettings): Promise<boolean> =>
     save({ field: 'nfx', label: LABEL, patch: (base: Settings) => ({ nfx: fn(nfxOf(base)) }) });
@@ -266,6 +274,9 @@ export function NfxSection({
   };
   const toggleWebrtc = (on: boolean): void => {
     void update((cur) => ({ ...cur, webrtc: on }));
+  };
+  const toggleSeed = (on: boolean): void => {
+    void update((cur) => ({ ...cur, seed: on }));
   };
 
   const addScoped = (url: RelayUrl): Promise<boolean> =>
@@ -341,11 +352,29 @@ export function NfxSection({
           onChange={toggle}
         />
       ) : null}
+      {keeps ? (
+        <SwitchRow
+          id={`${id}-seed`}
+          label="Seed free videos"
+          description="Sends the free videos on this device (the ones you published, and the ones you watched for a minute) to other viewers, and announces them on the scoped relays below. Off: nothing is announced or sent; what is kept stays here and still plays."
+          checked={seedOn}
+          disabled={!nfx.enabled}
+          busy={pending.has('nfx')}
+          onChange={toggleSeed}
+        />
+      ) : null}
+      {keeps && nfx.enabled && seedOn ? (
+        <Note tone="warning" id={`${id}-seed-notice`}>
+          While you are signed in, this app announces each video it seeds about once a minute, under
+          your key, so anyone reading the scoped relays can see which videos you keep. The viewers
+          who fetch from you see your IP address.
+        </Note>
+      ) : null}
       {show.webrtc ? (
         <SwitchRow
           id={`${id}-webrtc`}
           label="Trade video with web browsers"
-          description="Fetches parts of a video you watch from people watching it in a web browser and, while seeding is on, seeds the free videos you keep to them, over WebRTC. Off: no WebRTC at all."
+          description="Fetches parts of a video you watch from people watching it in a web browser and, while seeding free videos is on, seeds the free videos you keep to them, over WebRTC. Off: no WebRTC at all."
           checked={webrtcOn}
           disabled={!nfx.enabled}
           busy={pending.has('nfx')}

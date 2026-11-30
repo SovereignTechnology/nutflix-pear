@@ -448,6 +448,48 @@
   background: var(--nf-color-bg-active);
 }
 
+/* ---- Free videos (NFX) in History: what this device does with each (contracts v21) ---- */
+.nf-library__kept {
+  padding: 0 var(--nf-space-8);
+  border-radius: var(--nf-radius-full);
+  font-size: var(--nf-text-xs);
+  font-weight: var(--nf-weight-medium);
+  line-height: 20px;
+  color: var(--nf-color-text-secondary);
+  background: var(--nf-color-bg-active);
+  white-space: nowrap;
+}
+
+.nf-library__kept--seeding {
+  color: var(--nf-color-success);
+  background: var(--nf-color-success-bg);
+}
+
+.nf-library__kept--fetching,
+.nf-library__kept--waiting {
+  color: var(--nf-color-warning);
+  background: var(--nf-color-warning-bg);
+}
+
+.nf-library__kept--failed {
+  color: var(--nf-color-danger);
+  background: var(--nf-color-danger-bg);
+}
+
+.nf-library__nfx-gone {
+  flex: 1;
+  margin: 0;
+  color: var(--nf-color-text-secondary);
+}
+
+.nf-library__nfx-error {
+  max-width: 220px;
+  margin: 0;
+  font-size: var(--nf-text-xs);
+  color: var(--nf-color-danger);
+  text-align: right;
+}
+
 /* ---- Liked grid (Home's grid rhythm) ------------------------------------------------- */
 .nf-library__grid {
   display: grid;

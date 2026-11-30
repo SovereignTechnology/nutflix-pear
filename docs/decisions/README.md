@@ -34,10 +34,11 @@ supersedes it.
 | [0022](0022-a-web-client-for-nfx.md)                 | A web client for NFX videos at web.nutflix.xyz                            | Accepted                                                  |
 | [0023](0023-webrtc-in-the-helper.md)                 | Trade segments with browsers over WebRTC, through the helper              | Proposed                                                  |
 | [0024](0024-stats-for-nerds.md)                      | Stats for nerds: show where a play's bytes come from                      | Accepted                                                  |
+| [0027](0027-keep-and-seed-what-is-watched.md)        | Keep and seed what is watched, with a history (contracts v21)             | Accepted; amends 0020 (serving, "announces nothing")      |
 
 ## Numbering
 
-The next free number is **0024**. Numbers **0006** and **0008** are not
+The next free number is **0028** (0025 and 0026 are taken by open changes). Numbers **0006** and **0008** are not
 missing: the sibling [nfx](https://github.com/SovereignTechnology/nfx) repository uses them
 ([0006, the standardisation suite](https://github.com/SovereignTechnology/nfx/blob/main/docs/decisions/0006-standardization-suite-nfx.md)
 and

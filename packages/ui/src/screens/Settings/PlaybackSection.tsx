@@ -18,9 +18,15 @@ export function PlaybackSection({
   view,
   pending,
   save,
+  history = false,
   headingRef,
 }: SectionProps & {
   readonly id: string;
+  /**
+   * Contracts v21 (ADR 0027): show the "Keep a watch history" switch (`Settings.history`). Only
+   * for an adapter that keeps an NFX history; elsewhere the setting would do nothing.
+   */
+  readonly history?: boolean | undefined;
   readonly headingRef?: ((el: HTMLHeadingElement | null) => void) | undefined;
 }): ReactElement {
   const alive = useAlive();
@@ -56,7 +62,7 @@ export function PlaybackSection({
     <SectionFrame
       id={id}
       title="Playback and performance"
-      busy={pending.has('prefetchSeconds') || pending.has('hoverPreview')}
+      busy={pending.has('prefetchSeconds') || pending.has('hoverPreview') || pending.has('history')}
       headingRef={headingRef}
     >
       <fieldset className="nf-settings__fieldset">
@@ -146,6 +152,22 @@ export function PlaybackSection({
           });
         }}
       />
+      {history ? (
+        <SwitchRow
+          id={`${id}-history`}
+          label="Keep a watch history"
+          description="Remembers what you watch and where you stopped: encrypted to your key while you are signed in, on this device while you are not. A free video you watch for a minute is also kept on this device, so other viewers can get it from you. Off: nothing new is recorded or kept; what is there stays until you remove it."
+          checked={view.history !== false}
+          busy={pending.has('history')}
+          onChange={(on) => {
+            void save({
+              field: 'history',
+              label: 'your watch history',
+              patch: () => ({ history: on }),
+            });
+          }}
+        />
+      ) : null}
     </SectionFrame>
   );
 }

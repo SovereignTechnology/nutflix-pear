@@ -1014,4 +1014,72 @@ describe('Library — profiles', () => {
       channel.profile.displayName,
     );
   });
+
+  describe('v21 (ADR 0027): free videos in History', () => {
+    const NFX_A = mocks.NFX_VIDEOS[0]!;
+    const NFX_B = mocks.NFX_VIDEOS[1]!;
+
+    it('lists them with what this device does with each; Remove forgets one, Retry retries', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 125, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      adapter.setNfxHistory(NFX_B.id, 0, (FIXTURE_NOW - 2 * HOUR) as UnixSeconds);
+      adapter.setKept({
+        video: NFX_A.id,
+        reasons: ['watched'],
+        state: 'fetching',
+        held: [],
+        filling: { rendition: '720p', done: 3, total: 12 },
+      });
+      adapter.setKept({
+        video: NFX_B.id,
+        reasons: ['watched'],
+        state: 'failed',
+        held: [],
+        error: 'No seeder sent a file it needed.',
+      });
+      const forget = vi.spyOn(adapter.library, 'forget');
+      const retry = vi.spyOn(adapter.kept, 'retry');
+      const { r, navigate } = mount(adapter);
+      await flush();
+      const section = r.get('.nf-library__nfx');
+      expect(section.textContent).toContain('Free videos (NFX)');
+      const chips = [...section.querySelectorAll('.nf-library__kept')].map((c) => c.textContent);
+      expect(chips).toEqual(['Downloading 25%', 'Failed']);
+      // Resume opens at the saved position.
+      click(r.get(`[aria-label="Resume at 2:05: ${NFX_A.title}"]`));
+      expect(navigate).toHaveBeenLastCalledWith({ name: 'watch', videoId: NFX_A.id, t: 125 });
+      click(r.get(`[aria-label="Retry keeping ${NFX_B.title}"]`));
+      await flush();
+      expect(retry).toHaveBeenCalledWith(NFX_B.id);
+      expect(section.querySelectorAll('.nf-library__kept')[1]?.textContent).toBe(
+        'Waiting for seeders',
+      );
+      click(r.get(`[aria-label="Remove ${NFX_A.title} from history"]`));
+      await flush();
+      expect(forget).toHaveBeenCalledWith(NFX_A.id);
+      expect(r.container.textContent).not.toContain(`Resume at 2:05`);
+      expect(await adapter.kept.list()).toHaveLength(1);
+    });
+
+    it('shows them signed out too, beside the sign-in state', async () => {
+      const { adapter } = adapterWith({ signedIn: false, nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      const history = vi.spyOn(adapter.library, 'history');
+      const { r } = mount(adapter);
+      await flush();
+      expect(r.get('.nf-library__nfx').textContent).toContain(NFX_A.title);
+      expect(r.get('.nf-library__kept').textContent).toBe('Not kept');
+      expect(r.get('[role="status"]').textContent).toContain('Sign in to see your history');
+      expect(history).not.toHaveBeenCalled();
+    });
+
+    it('with no paid history, free videos replace the empty state', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      const { r } = mount(adapter);
+      await flush();
+      expect(r.get('.nf-library__nfx').textContent).toContain(NFX_A.title);
+      expect(r.container.querySelector('[data-preset="no-history"]')).toBeNull();
+    });
+  });
 });

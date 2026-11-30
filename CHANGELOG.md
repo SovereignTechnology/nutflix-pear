@@ -7,6 +7,28 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ## [Unreleased]
 
+### Added
+
+- **The free videos you watch are kept and seeded** (ADR 0027, the maintainer's decision of
+  2026-11-26). Once you have watched a free video for a minute, the app finishes downloading the
+  quality you watched in the background, keeps it, and seeds it to other viewers. It picks up
+  after a restart. A video you leave within a minute keeps nothing.
+- **A history of the free videos you watch**, in Library › History, signed in or out. Each shows
+  what this device does with it: Seeding, Downloading n%, Kept, Waiting for seeders, Not kept, or
+  Failed with a Retry. "Remove from history" also stops keeping it. Signed in, the history is one
+  private event encrypted to your key (kind 30078); signed out, it stays on this device. Resume
+  picks up where you stopped.
+- **Settings:** "Keep a watch history" (Playback and performance) and "Seed free videos" (NFX
+  network). The watch page shows a one-time notice of what is shared.
+
+### Changed
+
+- **Free videos are seeded by their own switch, on by default,** no longer by the paid seeding
+  switch. Seeding free videos off stops all announcing at once; kept videos stay and still play.
+  While it is on and you are signed in, the app announces each video it seeds about once a minute
+  under its seeder key, and the viewers who fetch from you see your IP address.
+- **History off records nothing,** for paid videos too; it deletes nothing.
+
 ## [0.1.4] - 2026-11-26
 
 A local key can be created in the desktop app at last, stats for nerds in every player, free

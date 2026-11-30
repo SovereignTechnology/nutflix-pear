@@ -28,11 +28,16 @@ import type {
   CatalogVideo,
   Comment,
   FeedQuery,
+  KeepReason,
+  KeptState,
+  KeptVideo,
+  KeptVideos,
   MeltQuote,
   MintQuote,
   MintUrl,
   NetworkAdapter,
   NfxAddress,
+  NfxHistoryItem,
   NfxNetwork,
   NfxPlayStats,
   NfxRenditionInfo,
@@ -56,6 +61,7 @@ import type {
   UnixSeconds,
   UploadInput,
   UploadProgress,
+  VideoId,
   VideoManifest,
   VideoStats,
   WalletChangeEvent,
@@ -618,6 +624,13 @@ export interface MethodTable {
   'library.playlists': [args: [author?: NostrPubkey | undefined], result: readonly Playlist[]];
   'library.savePlaylist': [args: [p: SavePlaylistInput], result: Playlist];
   'library.liked': [args: [], result: readonly VideoManifest[]];
+  /**
+   * Contracts v21 (ADR 0027): the NFX history (`library.nfxHistory`), each entry's manifest
+   * looked up by the host; progress and removal (`recordNfxProgress`, `forget`).
+   */
+  'library.nfxHistory': [args: [cursor?: string | undefined], result: Page<NfxHistoryItem>];
+  'library.recordNfxProgress': [args: [video: NfxAddress, positionSec: number], result: undefined];
+  'library.forget': [args: [video: VideoId], result: undefined];
   // playback
   play: [args: [videoId: NostrEventId, rendition?: string | undefined], result: PlaySessionWire];
   /** Contracts v11 (ADR 0020 slice 5d): a free NFX session; closed with `session.close`. */
@@ -643,6 +656,12 @@ export interface MethodTable {
    * switched them on, and no hop logs or keeps them.
    */
   'session.addresses': [args: [sid: SessionId], result: readonly PlaySourceAddress[]];
+  /**
+   * Contracts v21 (ADR 0027): a free session's viewer has played a minute of it
+   * (`NfxPlaySession.markWatched`): into the history, and kept. The host and the worker check
+   * the minute again; the renderer's word is not enough.
+   */
+  'session.markWatched': [args: [sid: SessionId], result: KeptState | null];
   // money (read side + melt; D3: never send / receive)
   'wallet.mints': [args: [], result: readonly MintUrl[]];
   'wallet.balance': [args: [mint: MintUrl], result: Sats];
@@ -678,6 +697,10 @@ export interface MethodTable {
   'seeder.setEnabled': [args: [on: boolean], result: undefined];
   'seeder.melt': [args: [mint: MintUrl, bolt11: string], result: { paid: boolean }];
   'seeder.unban': [args: [pubkey: NostrPubkey], result: undefined];
+  // keeping (contracts v21, ADR 0027); changes arrive on `kept.change`
+  'kept.list': [args: [], result: readonly KeptVideo[]];
+  'kept.remove': [args: [video: NfxAddress, reason?: KeepReason | undefined], result: undefined];
+  'kept.retry': [args: [video: NfxAddress], result: undefined];
   // settings
   settings: [args: [], result: Settings];
   updateSettings: [args: [patch: Partial<Settings>], result: Settings];
@@ -733,6 +756,8 @@ export const TOPIC_METHODS = {
   'seeder.onStatus': 'seeder.status',
   notifications: 'notifications',
   'wallet.onChange': 'wallet.change',
+  // Contracts v21 (ADR 0027).
+  'kept.onChange': 'kept.change',
 } as const satisfies Record<string, Topic['t']>;
 export type TopicMethod = keyof typeof TOPIC_METHODS;
 
@@ -751,6 +776,8 @@ export type Topic =
   | { readonly t: 'seeder.status' }
   | { readonly t: 'notifications' }
   | { readonly t: 'wallet.change' }
+  /** Contracts v21 (ADR 0027): a kept video's state changed (the payload names it). */
+  | { readonly t: 'kept.change' }
   | { readonly t: 'session.peers'; readonly sid: SessionId }
   | { readonly t: 'session.spend'; readonly sid: SessionId }
   | { readonly t: 'upload.progress'; readonly uploadId: UploadId }
@@ -763,6 +790,7 @@ export const TOPIC_NAMES = [
   'seeder.status',
   'notifications',
   'wallet.change',
+  'kept.change',
   'session.peers',
   'session.spend',
   'upload.progress',
@@ -775,6 +803,7 @@ export interface TopicPayload {
   'seeder.status': SeederStatusWire;
   notifications: Notification;
   'wallet.change': WalletChangeEvent;
+  'kept.change': NfxAddress;
   'session.peers': readonly PeerSpend[];
   'session.spend': { readonly total: Sats; readonly ratePerMin: Sats };
   'upload.progress': UploadProgressWire;
@@ -961,8 +990,18 @@ type SubObjects = SubObjectsOf<NetworkAdapter>;
 /** Every callable on an adapter type, dotted for its sub-objects. */
 export type AdapterMethodsOf<A extends NetworkAdapter> =
   MethodKeys<A> | { [O in SubObject]: `${O}.${MethodKeys<SubObjectsOf<A>[O]>}` }[SubObject];
-/** Every callable on contracts v4 `NetworkAdapter`. */
-export type AdapterMethod = AdapterMethodsOf<NetworkAdapter>;
+/**
+ * Contracts v21 (ADR 0027): optional adapter members that are on the wire all the same (a shell
+ * may lack them; this one has them). Each must exist on the contract: its argument and result
+ * checks below resolve against it.
+ */
+type OptionalAdapterMethod =
+  | 'library.nfxHistory'
+  | 'library.recordNfxProgress'
+  | 'library.forget'
+  | `kept.${MethodKeys<KeptVideos>}`;
+/** Every callable on contracts v4 `NetworkAdapter`, and the optional ones this shell bridges. */
+export type AdapterMethod = AdapterMethodsOf<NetworkAdapter> | OptionalAdapterMethod;
 /** What the wire accounts for: table methods (minus shell-only), exclusions, topics. */
 export type BridgedMethod = Exclude<Method, ShellMethod> | ExcludedMethod | TopicMethod;
 /** Adapter methods of `A` the wire does not account for — `never` for contracts v4. */
@@ -971,9 +1010,11 @@ export type UncoveredMethods<A extends NetworkAdapter> = Exclude<
   BridgedMethod
 >;
 
-type AdapterFn<M extends AdapterMethod> = M extends `${infer O extends SubObject}.${infer K}`
-  ? SubObjects[O][K & keyof SubObjects[O]]
-  : NetworkAdapter[M & keyof NetworkAdapter];
+type AdapterFn<M extends AdapterMethod> = M extends `kept.${infer K}`
+  ? KeptVideos[K & keyof KeptVideos]
+  : M extends `${infer O extends SubObject}.${infer K}`
+    ? NonNullable<SubObjects[O][K & keyof SubObjects[O]]>
+    : NetworkAdapter[M & keyof NetworkAdapter];
 type ContractArgs<M extends AdapterMethod> =
   AdapterFn<M> extends (...args: infer A) => unknown ? A : never;
 /** The contract's resolved result; `Promise<void>` reads as `undefined` (what a reply carries). */
@@ -1021,7 +1062,7 @@ type SessionWireMethod =
  * Contracts v19: optional (possibly absent) session members that are on the wire all the same, as
  * `session.*` methods: stats for nerds. A possibly-absent member is not a method key here.
  */
-type OptionalSessionMethod = 'stats' | 'addresses';
+type OptionalSessionMethod = 'stats' | 'addresses' | 'markWatched';
 /** What an optional session member `K` of `S` resolves to. */
 type OptionalResult<S, K extends keyof S> =
   NonNullable<S[K]> extends (...args: never[]) => infer R ? Awaited<R> : never;
@@ -1029,7 +1070,7 @@ type OptionalResult<S, K extends keyof S> =
 /** Referenced by `ProtocolAssertions` so every check stays in the build. */
 interface Checks {
   /** The adapter's non-callable members are exactly `platform` + the four sub-objects. */
-  members: Mutual<NonMethodKeys<NetworkAdapter>, 'platform' | SubObject>;
+  members: Mutual<NonMethodKeys<NetworkAdapter>, 'platform' | SubObject | 'kept'>;
   excludedDisjoint: IsNever<Extract<Method, ExcludedMethod>>;
   topicsDisjoint: IsNever<Extract<Method, TopicMethod>>;
   /**
@@ -1046,6 +1087,11 @@ interface Checks {
     OptionalResult<NfxPlaySession, 'addresses'>
   >;
   nfxSessionStats: Mutual<ResultOf<'session.stats'>, OptionalResult<NfxPlaySession, 'stats'>>;
+  /** v21: `markWatched` is a free session's only; a paid session has none yet. */
+  nfxSessionMarkWatched: Mutual<
+    ResultOf<'session.markWatched'>,
+    OptionalResult<NfxPlaySession, 'markWatched'>
+  >;
   playData: Mutual<Pick<PlaySessionWire, PlayData>, Pick<PlaySession, PlayData>>;
   playSource: PlaySessionWire['source'] extends PlaySession['source'] ? true : false;
   /**

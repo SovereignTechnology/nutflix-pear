@@ -400,3 +400,13 @@ core.
   second goes to the scoped copy, not to NFX-02 §4's lowest id, which still decides within one
   relay set.
 
+## Amendment 2026-11-27: free videos are seeded by their own switch, and on by default
+
+[ADR 0027](0027-keep-and-seed-what-is-watched.md) (contracts v21, the maintainer's decision of
+2026-11-26) changes two things above:
+- **Serving** (the 2026-10-31 seeding note): the worker serves its NFX store, and the host beacons
+  it, while NFX is on and `NfxSettings.seed` is not off (absent = on). It no longer takes the paid
+  seeder's switch (`seeding.enabled`), which now covers paid videos only.
+- **"A fresh install announces nothing"** (the 2026-11-08 note) no longer holds. A signed-in app
+  beacons what it keeps, its own uploads and the free videos its user watched for a minute, unless
+  the user switches seeding free videos off. A notice says so once.

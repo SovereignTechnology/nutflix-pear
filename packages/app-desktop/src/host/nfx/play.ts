@@ -19,6 +19,7 @@
  *   alone knows the transports; the host passes the answers on and keeps nothing.
  */
 import type {
+  KeptState,
   NfxAddress,
   NfxPlayStats,
   NfxVideo,
@@ -176,6 +177,9 @@ export class NfxHostSession {
   private readonly closeFn: (s: NfxHostSession) => Promise<void>;
   private readonly statsFn: (s: NfxHostSession) => Promise<NfxPlayStats>;
   private readonly addressesFn: (s: NfxHostSession) => Promise<readonly PlaySourceAddress[]>;
+  private readonly markWatchedFn: (s: NfxHostSession) => Promise<KeptState | null>;
+  /** Contracts v21: `markWatched` once per session; a second call has the first's answer. */
+  private marked: Promise<KeptState | null> | null = null;
   private closing: Promise<void> | null = null;
 
   constructor(o: {
@@ -190,6 +194,8 @@ export class NfxHostSession {
     readonly stats: (s: NfxHostSession) => Promise<NfxPlayStats>;
     /** Pear #123: where its sources are connected (`nfx.play.addresses`). */
     readonly addresses: (s: NfxHostSession) => Promise<readonly PlaySourceAddress[]>;
+    /** Contracts v21 (ADR 0027): a minute of it played: into the history, and kept. */
+    readonly markWatched: (s: NfxHostSession) => Promise<KeptState | null>;
   }) {
     this.sid = o.sid;
     this.owner = o.owner;
@@ -200,6 +206,23 @@ export class NfxHostSession {
     this.closeFn = o.close;
     this.statsFn = o.stats;
     this.addressesFn = o.addresses;
+    this.markWatchedFn = o.markWatched;
+  }
+
+  /**
+   * Contracts v21 (ADR 0027): the viewer played a minute of it. Once per session: a second call
+   * resolves what the first did (a failed first call may be tried again).
+   */
+  markWatched(): Promise<KeptState | null> {
+    if (this.closing !== null) return Promise.reject(sessionClosed());
+    if (this.marked === null) {
+      const p = this.markWatchedFn(this);
+      this.marked = p;
+      p.catch(() => {
+        if (this.marked === p) this.marked = null;
+      });
+    }
+    return this.marked;
   }
 
   /** Pear #123 (ADR 0024): where the bytes came from, now; `session-closed` once closed. */

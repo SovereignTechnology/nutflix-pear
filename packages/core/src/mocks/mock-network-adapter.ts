@@ -10,9 +10,13 @@ import type {
   Comment,
   FeedQuery,
   FileLike,
+  KeepReason,
+  KeptState,
+  KeptVideo,
   MintUrl,
   NetworkAdapter,
   NfxAddress,
+  NfxHistoryItem,
   NfxPlaySession,
   NfxVideo,
   Notification,
@@ -35,6 +39,7 @@ import type {
   Unsubscribe,
   UploadInput,
   UploadProgress,
+  VideoId,
   VideoManifest,
   VideoStats,
   Wallet,
@@ -99,6 +104,10 @@ export class MockNetworkAdapter implements NetworkAdapter {
   private readonly likedIds = new Set<NostrEventId>([VIDEOS[1]?.id ?? asEventId('none')]);
   private readonly dislikedIds = new Set<NostrEventId>();
   private readonly progress = new Map<NostrEventId, { positionSec: number; at: UnixSeconds }>();
+  /** v21 (ADR 0027): the NFX history and the videos kept, in memory. */
+  private readonly nfxProgress = new Map<NfxAddress, { positionSec: number; at: UnixSeconds }>();
+  private readonly keptVideos = new Map<NfxAddress, KeptVideo>();
+  private readonly keptListeners = new Set<(video: NfxAddress) => void>();
   private readonly extraComments = new Map<NostrEventId, Comment[]>();
   private readonly playlists: Playlist[] = [
     {
@@ -398,7 +407,105 @@ export class MockNetworkAdapter implements NetworkAdapter {
     },
     liked: (): Promise<readonly VideoManifest[]> =>
       this.delay(VIDEOS.filter((v) => this.likedIds.has(v.id))),
+    // v21 (ADR 0027): the NFX history.
+    nfxHistory: (cursor?: string): Promise<Page<NfxHistoryItem>> => {
+      const items = [...this.nfxProgress.entries()]
+        .map(([address, p]) => ({
+          address,
+          video: NFX_VIDEOS.find((v) => v.id === address) ?? null,
+          positionSec: p.positionSec,
+          at: p.at,
+        }))
+        .sort((a, b) => b.at - a.at);
+      return this.delay(paginate(items, cursor, 20));
+    },
+    recordNfxProgress: (video: NfxAddress, positionSec: number): Promise<void> => {
+      if (this.settingsState.history !== false && this.nfxProgress.has(video))
+        this.nfxProgress.set(video, { positionSec, at: this.now() });
+      return this.delay(undefined);
+    },
+    forget: (video: VideoId): Promise<void> => {
+      this.progress.delete(video as NostrEventId);
+      if (this.nfxProgress.delete(video as NfxAddress))
+        this.dropKept(video as NfxAddress, 'watched');
+      return this.delay(undefined);
+    },
   };
+
+  // ---- keeping (v21, ADR 0027)
+  kept = {
+    list: (): Promise<readonly KeptVideo[]> => this.delay([...this.keptVideos.values()].reverse()),
+    remove: (video: NfxAddress, reason?: KeepReason): Promise<void> => {
+      if (reason === undefined) {
+        if (this.keptVideos.delete(video)) this.keptChanged(video);
+      } else this.dropKept(video, reason);
+      return this.delay(undefined);
+    },
+    retry: (video: NfxAddress): Promise<void> => {
+      const k = this.keptVideos.get(video);
+      if (k?.state === 'failed') {
+        const { error: _error, ...rest } = k;
+        this.keptVideos.set(video, { ...rest, state: 'waiting' });
+        this.keptChanged(video);
+      }
+      return this.delay(undefined);
+    },
+    onChange: (cb: (video: NfxAddress) => void): Unsubscribe => {
+      this.keptListeners.add(cb);
+      return () => {
+        this.keptListeners.delete(cb);
+      };
+    },
+  };
+
+  /** Seed fixture: `video` kept for `reason` in `state` (stories and tests). */
+  setKept(video: KeptVideo): void {
+    this.keptVideos.delete(video.video);
+    this.keptVideos.set(video.video, video);
+    this.keptChanged(video.video);
+  }
+
+  /** Seed fixture: an NFX history entry. */
+  setNfxHistory(video: NfxAddress, positionSec: number, at: UnixSeconds): void {
+    this.nfxProgress.set(video, { positionSec, at });
+  }
+
+  private dropKept(video: NfxAddress, reason: KeepReason): void {
+    const k = this.keptVideos.get(video);
+    if (k?.reasons.includes(reason) !== true) return;
+    const reasons = k.reasons.filter((r) => r !== reason);
+    if (reasons.length === 0) this.keptVideos.delete(video);
+    else this.keptVideos.set(video, { ...k, reasons });
+    this.keptChanged(video);
+  }
+
+  private keptChanged(video: NfxAddress): void {
+    for (const cb of this.keptListeners) cb(video);
+  }
+
+  /** v21: `markWatched` on a free session: into the history, and kept. */
+  private markNfxWatched(video: NfxAddress, rendition: string, at: number): KeptState | null {
+    if (this.settingsState.history === false || this.settingsState.nfx?.enabled !== true)
+      return null;
+    this.nfxProgress.set(video, { positionSec: at, at: this.now() });
+    const was = this.keptVideos.get(video);
+    const seeds = this.settingsState.nfx.seed !== false;
+    const state: KeptState = seeds ? 'seeding' : 'kept';
+    this.keptVideos.delete(video);
+    this.keptVideos.set(video, {
+      video,
+      reasons:
+        was === undefined
+          ? ['watched']
+          : was.reasons.includes('watched')
+            ? was.reasons
+            : [...was.reasons, 'watched'],
+      state,
+      held: [...new Set([...(was?.held ?? []), rendition])],
+    });
+    this.keptChanged(video);
+    return state;
+  }
 
   // ---- playback
   async play(videoId: NostrEventId, rendition?: string): Promise<PlaySession> {
@@ -482,6 +589,8 @@ export class MockNetworkAdapter implements NetworkAdapter {
             detail: 'srflx/udp',
           },
         ]),
+      // v21 (ADR 0027): kept at once (a fixture has no seeders to fetch from).
+      markWatched: () => this.delay(this.markNfxWatched(video.id, chosen.id, 60)),
       close: () => Promise.resolve(),
     };
   }

@@ -55,6 +55,7 @@ import {
   groupHistoryByDay,
   historyProgress,
 } from './libraryFormat.js';
+import { NfxHistory } from './NfxHistory.js';
 import { PlaylistForm, type PlaylistFormValues } from './PlaylistForm.js';
 import { avatarSrc, thumbnailSrc } from '../shared/image.js';
 
@@ -294,6 +295,8 @@ export function Library({
 
   // ---- per-tab lists (cached for the session; an interrupted load re-runs) ---------------
   const [slices, setSlices] = useState<Slices>(INITIAL_SLICES);
+  /** Contracts v21 (ADR 0027): how many free (NFX) videos History lists. */
+  const [nfxCount, setNfxCount] = useState(0);
   const slicesRef = useRef(slices);
   slicesRef.current = slices;
   const [reload, setReload] = useState<Readonly<Record<LibraryTab, number>>>(ZERO_COUNTS);
@@ -923,17 +926,44 @@ export function Library({
   );
 
   // ---- panels --------------------------------------------------------------------------------
+  /** Contracts v21 (ADR 0027): the free videos watched, signed in or out. */
+  const nfxHistory = (): ReactElement | null =>
+    adapter.library.nfxHistory === undefined ? null : (
+      <NfxHistory
+        adapter={adapter}
+        nowSec={nowSec}
+        idPrefix={id}
+        onOpen={(address, at) => {
+          navigate(
+            at === undefined
+              ? { name: 'watch', videoId: address }
+              : { name: 'watch', videoId: address, t: at },
+          );
+        }}
+        onOpenChannel={openChannel}
+        onCount={setNfxCount}
+      />
+    );
+
   const renderHistory = (): ReactElement => {
     const s = slices.history;
     if (s.status === 'idle' || s.status === 'loading') return skeletonFor('history');
     if (s.status === 'error') return errorBlock(s.error, 'history');
     if (s.data.items.length === 0) {
-      return <EmptyState preset="no-history" action="Explore trending" onAction={goTrending} />;
+      return (
+        <div className="nf-library__history">
+          {nfxHistory()}
+          {nfxCount > 0 ? null : (
+            <EmptyState preset="no-history" action="Explore trending" onAction={goTrending} />
+          )}
+        </div>
+      );
     }
     const groups = groupHistoryByDay(s.data.items, nowSec, timeZone);
     return (
       <div className="nf-library__history">
         <h2 className="nf-library__sr">Watch history</h2>
+        {nfxHistory()}
         {groups.map((g) => (
           <section key={g.key} className="nf-library__day" aria-labelledby={`${id}-day-${g.key}`}>
             <h3 id={`${id}-day-${g.key}`} className="nf-library__day-title">
@@ -1287,12 +1317,16 @@ export function Library({
             onAction={goSettings}
           />
         ) : (
-          <EmptyState
-            preset="signer-not-detected"
-            title={SIGNED_OUT_TITLE[activeTab]}
-            description="Your library lives on Nostr as lists tied to your key (NIP-51); private ones are encrypted so only you can read them. Connect a signer — a NIP-07 extension, a NIP-46 remote signer or a local key — to see it here."
-            onAction={goSettings}
-          />
+          <>
+            {/* Contracts v21: a signed-out user's free-video history lives on this device. */}
+            {activeTab === 'history' ? nfxHistory() : null}
+            <EmptyState
+              preset="signer-not-detected"
+              title={SIGNED_OUT_TITLE[activeTab]}
+              description="Your library lives on Nostr as lists tied to your key (NIP-51); private ones are encrypted so only you can read them. Connect a signer — a NIP-07 extension, a NIP-46 remote signer or a local key — to see it here."
+              onAction={goSettings}
+            />
+          </>
         );
       }
       case 'signed-in':

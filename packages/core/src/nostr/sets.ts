@@ -301,6 +301,29 @@ export async function recordProgress(
   });
 }
 
+/**
+ * v21 (ADR 0027): remove `videoId`'s entry from the private history. Refuses (throws) when the
+ * stored set cannot be decrypted now, so an unread list is never replaced; nothing to remove is
+ * no write.
+ */
+export async function forgetHistory(client: NostrClient, videoId: NostrEventId): Promise<void> {
+  const set = await fetchOwnSet(client, SetId.History);
+  if (set === null) return;
+  if (set.privateStatus !== 'decrypted' && set.privateStatus !== 'none')
+    throw new Error('the history cannot be read now');
+  const entries = parseHistoryItems(set.privateItems);
+  const kept = entries.filter((e) => e.videoId !== videoId);
+  if (kept.length === entries.length) return;
+  await publishSet(client, {
+    kind: NostrKind.VideoSet,
+    d: SetId.History,
+    publicItems: [],
+    privateItems: kept
+      .sort((a, b) => a.at - b.at)
+      .map((e) => ['watched', e.videoId, String(e.positionSec), String(e.at)]),
+  });
+}
+
 /** Ids in our private "liked" set. */
 export async function fetchLiked(client: NostrClient): Promise<NostrEventId[]> {
   const set = await fetchOwnSet(client, SetId.Liked);

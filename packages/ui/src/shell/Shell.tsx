@@ -415,7 +415,14 @@ export function Shell({
     case 'watch': {
       // Contracts v9: an NFX address opens the NFX page, which plays nothing yet (ADR 0020).
       if (isNfxAddress(shown.videoId)) {
-        screen = <NfxWatch {...common} videoId={shown.videoId} />;
+        // Contracts v21: `t` resumes a free video from its history position.
+        screen = (
+          <NfxWatch
+            {...common}
+            videoId={shown.videoId}
+            {...(shown.t === undefined ? {} : { startAt: shown.t })}
+          />
+        );
         break;
       }
       const handed = extras.resumeSession;

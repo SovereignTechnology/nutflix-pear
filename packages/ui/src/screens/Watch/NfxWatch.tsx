@@ -32,6 +32,7 @@ import {
   type RefCallback,
 } from 'react';
 import type {
+  KeptState,
   NetworkAdapter,
   NfxAddress,
   NfxPlayProblem,
@@ -66,6 +67,7 @@ import type { ScreenProps } from '../shared/route.js';
 import { avatarSrc } from '../shared/image.js';
 import { playSourceUrl } from '../shared/play-source.js';
 import { describeWatchError, type Me } from './model.js';
+import { useKeepWatched } from './useKeepWatched.js';
 import { useResolvers } from './useResolvers.js';
 import { WatchComments } from './WatchComments.js';
 
@@ -74,8 +76,19 @@ export interface NfxWatchProps extends ScreenProps {
   readonly videoId: NfxAddress;
   /** "now" for relative timestamps; stories/tests pin it so PNGs are diffable. */
   readonly now?: UnixSeconds | number | undefined;
+  /** Contracts v21: where to resume, in seconds (the route's `t`, from the history). */
+  readonly startAt?: number | undefined;
   readonly className?: string | undefined;
 }
+
+/** Contracts v21 (ADR 0027): what the page says once a watched video is kept. */
+const KEPT_TEXT: Readonly<Record<KeptState, string>> = {
+  seeding: 'In your history and seeding: other viewers can get this video from you.',
+  kept: 'In your history and kept on this device (seeding free videos is off).',
+  fetching: 'In your history: the rest of this quality downloads in the background, then seeds.',
+  waiting: 'In your history: the rest of this quality downloads when a seeder is online.',
+  failed: 'In your history, but this device could not keep it.',
+};
 
 type Phase =
   | { readonly status: 'loading' }
@@ -153,11 +166,17 @@ function NfxProblems({
  * (v15) is re-read on every change; `onRetry` opens the video anew after the play stopped.
  */
 function NfxPlayer({
+  adapter,
+  videoId,
+  startAt,
   session,
   title,
   onReopen,
   onRetry,
 }: {
+  readonly adapter: NetworkAdapter;
+  readonly videoId: NfxAddress;
+  readonly startAt: number | null;
   readonly session: NfxPlaySession;
   readonly title: string;
   readonly onReopen: (rendition: string) => void;
@@ -225,6 +244,9 @@ function NfxPlayer({
     },
     [],
   );
+
+  // Contracts v21 (ADR 0027): a minute played → into the history, and kept.
+  const kept = useKeepWatched({ adapter, session, videoId, element, startAt });
 
   const pick = (id: string): void => {
     if (id === rendition) return;
@@ -340,6 +362,11 @@ function NfxPlayer({
           </select>
         </label>
       ) : null}
+      {kept === null ? null : (
+        <p className="nf-nfxwatch__note nf-nfxwatch__kept" role="status">
+          {KEPT_TEXT[kept]}
+        </p>
+      )}
       <NfxProblems problems={session.problems ?? []} onRetry={onRetry} />
     </div>
   );
@@ -349,9 +376,11 @@ function NfxPlayer({
 function NfxStage({
   adapter,
   video,
+  startAt,
 }: {
   readonly adapter: NetworkAdapter;
   readonly video: NfxVideo;
+  readonly startAt: number | null;
 }): ReactElement {
   const [state, setState] = useState<PlayState>({ status: 'idle' });
   const session = useRef<NfxPlaySession | null>(null);
@@ -454,6 +483,9 @@ function NfxStage({
       return (
         <NfxPlayer
           key={state.ticket}
+          adapter={adapter}
+          videoId={video.id}
+          startAt={startAt}
           session={state.session}
           title={video.title}
           onReopen={(rendition) => {
@@ -467,11 +499,77 @@ function NfxStage({
   }
 }
 
+/**
+ * Contracts v21 (ADR 0027): the one-time notice that a free video watched for a minute is kept
+ * and seeded. Shown while both are on, until the viewer dismisses it (`Settings.notices.keep`).
+ */
+function KeepNotice({
+  adapter,
+  navigate,
+}: {
+  readonly adapter: NetworkAdapter;
+  readonly navigate: ScreenProps['navigate'];
+}): ReactElement | null {
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    if (adapter.kept === undefined) return;
+    let gone = false;
+    adapter.settings().then(
+      (s) => {
+        if (gone) return;
+        setShow(
+          s.history !== false &&
+            s.nfx?.enabled === true &&
+            s.nfx.seed !== false &&
+            s.notices?.keep === undefined,
+        );
+      },
+      () => undefined,
+    );
+    return () => {
+      gone = true;
+    };
+  }, [adapter]);
+  if (!show) return null;
+  const dismiss = (): void => {
+    setShow(false);
+    const keep = Math.floor(Date.now() / 1000) as UnixSeconds;
+    void adapter
+      .settings()
+      .then((s) => adapter.updateSettings({ notices: { ...s.notices, keep } }))
+      .catch(() => undefined);
+  };
+  return (
+    <div className="nf-nfxwatch__notice" role="note">
+      <p className="nf-nfxwatch__notice-text">
+        A free video you watch for a minute goes into your history and stays on this device, which
+        then seeds it to other viewers. They see your IP address, and while you are signed in this
+        app announces which videos you seed. You can turn either off in Settings.
+      </p>
+      <div className="nf-nfxwatch__notice-actions">
+        <Button size="sm" variant="primary" onClick={dismiss}>
+          Got it
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            navigate({ name: 'settings' });
+          }}
+        >
+          Settings
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function NfxWatch({
   adapter,
   navigate,
   videoId,
   now,
+  startAt,
   className,
 }: NfxWatchProps): ReactElement {
   const id = useId();
@@ -630,7 +728,8 @@ export function NfxWatch({
     <section className={cx('nf-watch', 'nf-nfxwatch', className)} aria-labelledby={`${id}-title`}>
       <div className="nf-watch__layout">
         <div className="nf-watch__stage-cell">
-          <NfxStage adapter={adapter} video={video} />
+          <NfxStage adapter={adapter} video={video} startAt={startAt ?? null} />
+          <KeepNotice adapter={adapter} navigate={navigate} />
         </div>
         <div className="nf-watch__main">
           <h1 id={`${id}-title`} className="nf-watch__title">

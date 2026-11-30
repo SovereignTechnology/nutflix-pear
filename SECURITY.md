@@ -75,6 +75,15 @@ These are known limits of the released app, not bugs awaiting a report:
   (which its beacons already announce), never your own key. Anyone who knows a video can join
   its room and learn its members' addresses by connecting to them, as with any swarm, and can
   keep others from connecting by filling it. Settings › NFX network switches it off.
+- **What you watch is kept and announced** (contracts v21; ADR 0027). A free video watched for a
+  minute is kept on disk and seeded, as your own uploads are. While you are signed in, the app
+  announces each video it seeds about once a minute to the scoped relays under its seeder key, so
+  anyone reading them can list the videos you keep, and the viewers who fetch from you learn your
+  IP address. For free videos neither the iroh helper nor HyperDHT hands out this machine's LAN
+  addresses; the paid network's own HyperDHT connections still do. Settings › NFX network › "Seed
+  free videos" stops all of it at once; Settings › Playback › "Keep a watch history" stops keeping
+  new ones. Your history of free videos is one private event encrypted to your key (kind 30078),
+  or a file on the device while signed out.
 - **Images can reveal your IP.** With remote images off (the default), an `https` image is fetched
   only when its publisher signed its hash, and the host it comes from still sees your address.
 - **Builds are signed by key, not by a vendor.** There is no operating-system code signing and no
