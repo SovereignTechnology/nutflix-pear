@@ -252,11 +252,16 @@ describe('stats for nerds: the No HTTPS switch (v20)', () => {
     mounted = render(panel(undefined));
     expect(mounted.container.querySelector('[data-testid="nerd-peers-only"]')).toBeNull();
     expect(mounted.container.querySelector('[data-testid="nerd-https-off"]')).toBeNull();
+    expect(mounted.container.querySelector('.nf-nerd__live')).toBeNull();
   });
 
   it('shows the play’s state, asks for a change, and says what HTTPS off means', () => {
     const asked: boolean[] = [];
     mounted = render(panel({ on: false, onChange: (on) => asked.push(on) }));
+    // The live region is there before the text, so turning the switch on is announced.
+    const live = mounted.get('.nf-nerd__live');
+    expect(live.getAttribute('role')).toBe('status');
+    expect(live.childNodes).toHaveLength(0);
     const off = mounted.get('[data-testid="nerd-peers-only"]') as HTMLInputElement;
     expect(off.checked).toBe(false);
     expect(mounted.container.textContent).toContain('No HTTPS');
@@ -267,7 +272,7 @@ describe('stats for nerds: the No HTTPS switch (v20)', () => {
     mounted = render(panel({ on: true, onChange: (on) => asked.push(on) }));
     const on = mounted.get('[data-testid="nerd-peers-only"]') as HTMLInputElement;
     expect(on.checked).toBe(true);
-    expect(mounted.get('[data-testid="nerd-https-off"]').textContent).toContain(
+    expect(mounted.get('.nf-nerd__live [data-testid="nerd-https-off"]').textContent).toContain(
       'HTTPS is off: the video comes from peers only',
     );
     click(on);

@@ -647,6 +647,40 @@ describe('playNfx: beacons → endpoints → nfx’s player', () => {
     await second.close();
   });
 
+  it('v20: No HTTPS the browser refused to save holds for later plays, until a save', async () => {
+    const r = make();
+    const { addr } = await playable(r);
+    put(r.relays, [SCOPED], beacon(new Key(), addr, [https('https://seed.example/o')]));
+    const open = async (): Promise<{
+      s: Awaited<ReturnType<typeof r.adapter.playNfx>>;
+      source: string | undefined;
+    }> => {
+      const s = await r.adapter.playNfx(addr);
+      if (s.source.kind !== 'element') throw new Error('not an element source');
+      s.source.attach(document.createElement('video'));
+      await tick();
+      return { s, source: r.player.last.options.segmentSource };
+    };
+    const first = await open();
+    const refused = vi.spyOn(r.store, 'update').mockImplementation(() => {
+      throw new Error('the browser did not save the settings');
+    });
+    await first.s.setPeersOnly?.(true);
+    expect((await r.adapter.settings()).nfx?.peersOnly).toBeUndefined();
+    await first.s.close();
+    const second = await open();
+    expect(second.source).toBe('peers-only');
+    await second.s.close();
+    refused.mockRestore();
+    // A save that succeeds is the choice from then on.
+    const nfx = (await r.adapter.settings()).nfx;
+    if (nfx === undefined) throw new Error('no nfx settings');
+    await r.adapter.updateSettings({ nfx });
+    const third = await open();
+    expect(third.source).toBe('peers-then-https');
+    await third.s.close();
+  });
+
   it('a beacon that arrives while the play waits opens it (beacons are never stored)', async () => {
     const r = make({ beaconWaitMs: 5_000 });
     const { addr } = await playable(r);

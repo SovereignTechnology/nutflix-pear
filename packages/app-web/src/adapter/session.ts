@@ -278,6 +278,14 @@ interface Attachment {
   session: NfxLibSession | null;
 }
 
+/** Switch an open player's segment source; one from before nfx 0109 cannot, and is an error. */
+function switchSource(session: NfxLibSession, source: NfxSegmentSource): void {
+  if (session.setSegmentSource === undefined) {
+    throw new Error('this player cannot switch the segment source');
+  }
+  session.setSegmentSource(source);
+}
+
 /** A `<video>` element, as nfx's player needs one; anything else is refused. */
 function asVideoElement(el: MediaElementLike): HTMLVideoElement {
   if (typeof HTMLVideoElement === 'undefined' || !(el instanceof HTMLVideoElement)) {
@@ -319,8 +327,9 @@ export class WebNfxSession implements NfxPlaySession {
         if (this.#closed) return rejectWith('invalid-argument', 'the play is closed');
         const next: NfxSegmentSource = on ? 'peers-only' : 'peers-then-https';
         try {
-          // A player not open yet starts with it; one from before nfx 0109 cannot switch.
-          this.#attached?.session?.setSegmentSource?.(next);
+          // A player not open yet starts with it (or takes it as it opens, `#open`).
+          const session = this.#attached?.session ?? null;
+          if (session !== null) switchSource(session, next);
         } catch (e) {
           return rejectWith(
             'invalid-argument',
@@ -479,6 +488,7 @@ export class WebNfxSession implements NfxPlaySession {
       const player = await this.#o.player();
       if (!live()) return;
       const o = this.#o;
+      const source = this.#segmentSource;
       const options: NfxOpenOptions = {
         manifestJson: o.manifestJson,
         origins: o.origins.map(originSource),
@@ -488,7 +498,7 @@ export class WebNfxSession implements NfxPlaySession {
         ...(o.meshRelays.length > 0
           ? {
               signaling: { kind: 'nostr' as const, relays: [...o.meshRelays] },
-              ...(this.#segmentSource === undefined ? {} : { segmentSource: this.#segmentSource }),
+              ...(source === undefined ? {} : { segmentSource: source }),
             }
           : {}),
         iceServers: o.iceServers.map((s): NfxIceServer => ({ urls: [...s.urls] })),
@@ -501,6 +511,15 @@ export class WebNfxSession implements NfxPlaySession {
       if (!live()) {
         session.destroy();
         return;
+      }
+      // Switched while the player opened: it opened with the source from before.
+      if (this.#segmentSource !== undefined && this.#segmentSource !== source) {
+        try {
+          switchSource(session, this.#segmentSource);
+        } catch (e) {
+          session.destroy();
+          throw e;
+        }
       }
       slot.session = session;
       if (session.levels.length > 0) {
@@ -568,5 +587,10 @@ export class WebNfxSession implements NfxPlaySession {
     slot.ac.abort();
     slot.session?.destroy();
     slot.session = null;
+    // Nothing waits once the player is gone; the next one tells its own waiting.
+    if (this.#waiting !== null) {
+      this.#waiting = null;
+      this.#changed();
+    }
   }
 }

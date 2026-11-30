@@ -406,6 +406,95 @@ describe('WebNfxSession', () => {
     await expect(s.setPeersOnly?.(false)).rejects.toMatchObject({ code: 'invalid-argument' });
   });
 
+  const switchable = (player: FakeNfxPlayer, kept: boolean[]): WebNfxSession =>
+    new WebNfxSession({
+      videoId: ADDR,
+      manifestJson: '{"kind":38504}',
+      origins: [{ url: 'https://o.example/o' }],
+      meshRelays: ['wss://relay.example'],
+      segmentSource: 'peers-then-https',
+      onPeersOnly: (on) => kept.push(on),
+      iceServers: [],
+      player: () => player.init().then(() => player),
+    });
+
+  it('v20: waiting ends with the player that waited, and a detached one cannot set it', async () => {
+    const player = new FakeNfxPlayer();
+    const { s } = session(player);
+    const detach = attach(s, document.createElement('video'));
+    await tick();
+    const lib = player.last.session;
+    lib.emit({ type: 'waiting', reason: 'no-peer', peers: 0 });
+    expect(s.waiting).toBe('no-peer');
+    let told = 0;
+    s.onChange(() => {
+      told += 1;
+    });
+    detach();
+    expect(s.waiting).toBeNull();
+    expect(told).toBe(1);
+    lib.emit({ type: 'waiting', reason: 'slow', peers: 1 });
+    expect(s.waiting).toBeNull();
+    expect(told).toBe(1);
+    // Not waiting: detaching again says nothing.
+    attach(s, document.createElement('video'))();
+    expect(told).toBe(1);
+  });
+
+  it('v20: a player that cannot switch its segment source refuses the switch', async () => {
+    const player = new FakeNfxPlayer();
+    const kept: boolean[] = [];
+    const s = switchable(player, kept);
+    player.onSession = (lib) => {
+      delete lib.setSegmentSource;
+    };
+    const detach = attach(s, document.createElement('video'));
+    await tick();
+    let told = 0;
+    s.onChange(() => {
+      told += 1;
+    });
+    await expect(s.setPeersOnly?.(true)).rejects.toMatchObject({ code: 'invalid-argument' });
+    expect(kept).toEqual([]);
+    expect(told).toBe(0);
+    detach();
+    attach(s, document.createElement('video'));
+    await tick();
+    expect(player.last.options.segmentSource).toBe('peers-then-https');
+  });
+
+  it('v20: a switch while the player opens reaches it, and a refused one stops the play', async () => {
+    for (const refuse of [false, true]) {
+      const player = new FakeNfxPlayer();
+      const kept: boolean[] = [];
+      const s = switchable(player, kept);
+      let open = (): void => undefined;
+      player.hold = new Promise((resolve) => {
+        open = resolve;
+      });
+      player.onSession = (lib) => {
+        lib.refuseSegmentSource = refuse;
+      };
+      attach(s, document.createElement('video'));
+      await tick();
+      const lib = player.last.session;
+      expect(player.last.options.segmentSource).toBe('peers-then-https');
+      await s.setPeersOnly?.(true);
+      expect(kept).toEqual([true]);
+      expect(lib.segmentSources).toEqual([]);
+      open();
+      await tick();
+      if (refuse) {
+        expect(lib.destroyed).toBe(1);
+        expect(s.error).toBe('nfx: segmentSource peers-only needs signaling');
+      } else {
+        expect(lib.segmentSources).toEqual(['peers-only']);
+        expect(lib.destroyed).toBe(0);
+        expect(s.error).toBeNull();
+      }
+    }
+  });
+
   it('v20: no switch without a mesh, or without a segment source to switch', () => {
     const player = new FakeNfxPlayer();
     const base = {

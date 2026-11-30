@@ -176,6 +176,8 @@ export class WebNetworkAdapter implements NetworkAdapter {
   readonly #beacons: NfxBeaconWatch;
   readonly #images: WebImages;
   readonly #sessions = new Set<WebNfxSession>();
+  /** The No HTTPS choice the browser refused to save: it holds for this page's later plays. */
+  #unsavedPeersOnly: boolean | null = null;
   #client: { readonly relays: Settings['relays']; readonly client: NostrClient } | null = null;
   #player: Promise<NfxPlayerLib> | null = null;
 
@@ -372,7 +374,7 @@ export class WebNetworkAdapter implements NetworkAdapter {
         allowed === undefined || rendition === undefined ? allowed : preferring(allowed, rendition),
       meshRelays: this.#settings().nfx?.meshRelays ?? WEB_MESH_RELAYS,
       // ADR 0025: peers first; peers only where the viewer switched HTTPS off (stats for nerds).
-      segmentSource: this.#settings().nfx?.peersOnly === true ? 'peers-only' : WEB_SEGMENT_SOURCE,
+      segmentSource: this.#peersOnly() ? 'peers-only' : WEB_SEGMENT_SOURCE,
       onPeersOnly: (on) => {
         this.#keepPeersOnly(on);
       },
@@ -494,19 +496,29 @@ export class WebNetworkAdapter implements NetworkAdapter {
 
   updateSettings(patch: Partial<Settings>): Promise<Settings> {
     try {
-      return Promise.resolve(this.#o.settings.update(patch));
+      const next = this.#o.settings.update(patch);
+      // What was saved last is the choice.
+      if (patch.nfx !== undefined) this.#unsavedPeersOnly = null;
+      return Promise.resolve(next);
     } catch (e) {
       return Promise.reject(e instanceof Error ? e : new Error(String(e)));
     }
   }
 
-  /** The switch in stats for nerds, kept for later plays (contracts v20). Best effort. */
+  /** Whether plays take segments from peers only: the viewer's choice, saved or not. */
+  #peersOnly(): boolean {
+    return this.#unsavedPeersOnly ?? this.#settings().nfx?.peersOnly === true;
+  }
+
+  /** The switch in stats for nerds, kept for later plays (contracts v20). */
   #keepPeersOnly(on: boolean): void {
     const { peersOnly: _was, ...nfx } = this.#settings().nfx ?? DEFAULT_WEB_NFX;
     try {
       this.#o.settings.update({ nfx: on ? { ...nfx, peersOnly: true } : nfx });
+      this.#unsavedPeersOnly = null;
     } catch {
-      // Not saved (the browser's storage refused): the choice still holds for this play.
+      // Not saved (the browser's storage refused): it holds for this page until a save succeeds.
+      this.#unsavedPeersOnly = on;
     }
   }
 

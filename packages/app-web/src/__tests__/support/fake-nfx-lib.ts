@@ -60,11 +60,12 @@ export class FakeLibSession implements NfxLibSession {
     return this;
   }
 
-  setSegmentSource(source: NfxSegmentSource): void {
+  /** Deleted by a test to play a library from before nfx 0109. */
+  setSegmentSource?: (source: NfxSegmentSource) => void = (source) => {
     if (this.refuseSegmentSource)
       throw new TypeError('nfx: segmentSource peers-only needs signaling');
     this.segmentSources.push(source);
-  }
+  };
 
   setLevel(index: number): void {
     if (!Number.isSafeInteger(index) || index < -1 || index >= this.levels.length) {
@@ -97,6 +98,10 @@ export class FakeNfxPlayer implements NfxPlayerLib {
   refuse: string | null = null;
   /** Levels each new session reports at once. */
   levels: NfxLevel[] = [];
+  /** Set to hold every `open` until it resolves. */
+  hold: Promise<void> | null = null;
+  /** Called with each new session before `open` resolves. */
+  onSession: ((s: FakeLibSession) => void) | null = null;
 
   init(options?: { readonly wasmUrl?: string }): Promise<void> {
     this.inits.push(options);
@@ -113,7 +118,8 @@ export class FakeNfxPlayer implements NfxPlayerLib {
     const session = new FakeLibSession((e) => options.onEvent?.(e));
     session.levels = [...this.levels];
     this.opens.push({ el, options, session });
-    return Promise.resolve(session);
+    this.onSession?.(session);
+    return (this.hold ?? Promise.resolve()).then(() => session);
   }
 
   get last(): FakeOpen {
