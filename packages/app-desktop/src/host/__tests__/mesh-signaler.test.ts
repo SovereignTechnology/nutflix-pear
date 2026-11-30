@@ -12,12 +12,13 @@ import { nfx, nostr, signer } from '@sovit/core';
 import { describe, expect, it } from 'vitest';
 
 import { memoryLogger } from '../log.js';
-import type { MeshRtc } from '../nfx/mesh-signaler.js';
+import type { MeshRtc, MeshSwarms } from '../nfx/mesh-signaler.js';
 import {
   ANSWER_TIMEOUT_S,
   ANSWERED_TIMEOUT_S,
   BACKOFF_S,
   DIRECTED_PER_WINDOW,
+  KEPT_DELAY_MS,
   MAX_EVENTS_PER_S,
   MAX_PENDING_ANSWERS,
   MAX_PENDING_OFFERS,
@@ -60,6 +61,8 @@ class FakeRtc implements MeshRtc {
   readonly accepts: { peer: number; answer: string }[] = [];
   readonly hangups: number[] = [];
   served: string[] = [];
+  /** Those of `served` that are a kept video's. */
+  kept: string[] = [];
   down = false;
   /** Offers and answers wait here until `release()`. */
   hold = false;
@@ -121,8 +124,8 @@ class FakeRtc implements MeshRtc {
     return Promise.resolve();
   }
 
-  swarms(): Promise<readonly string[]> {
-    return this.down ? this.fail() : Promise.resolve(this.served);
+  swarms(): Promise<MeshSwarms> {
+    return this.down ? this.fail() : Promise.resolve({ swarms: this.served, kept: this.kept });
   }
 }
 
@@ -133,6 +136,8 @@ interface World {
   random: number;
   /** While true the relay refuses every event. */
   refusing: boolean;
+  /** What a delayed send does; by default it runs at once. */
+  delay: (fn: () => void, ms: number) => void;
 }
 
 function world(): World {
@@ -143,6 +148,9 @@ function world(): World {
     now: 1_790_000_000,
     random: 0,
     refusing: false,
+    delay: (fn) => {
+      fn();
+    },
   };
   return w;
 }
@@ -172,7 +180,13 @@ function signalerIn(w: World, who: string, relays: () => readonly RelayUrl[] = (
     now: () => w.now,
     log,
     random: () => w.random,
-    timers: { setInterval: () => 0, clearInterval: () => undefined },
+    timers: {
+      setInterval: () => 0,
+      clearInterval: () => undefined,
+      delay: (fn, ms) => {
+        w.delay(fn, ms);
+      },
+    },
   });
   return {
     s,
@@ -901,6 +915,311 @@ describe('NfxMeshSignaler rooms, keys and relays', () => {
     s.stop();
     await settle();
     expect(sent(w, 'disconnect').map((e) => e.pubkey)).toEqual([seedKey]);
+  });
+
+  it('every kept room has a key of its own, and only its room’s events are signed with it', async () => {
+    const w = world();
+    const { s, rtc } = signalerIn(w, 'me');
+    const mine = `${SWARM}-published`;
+    const also = `${SWARM}-published-too`;
+    const one = `${SWARM}-kept-1`;
+    const two = `${SWARM}-kept-2`;
+    rtc.served = [mine, one, also, two];
+    rtc.kept = [one, two];
+    s.play('sid', SWARM);
+    s.start();
+    await settle();
+    s.tick();
+    await settle();
+    // Published rooms share the seeding key (the beacons list them anyway).
+    expect(s.keyIn(mine)).toBe(s.pubkey);
+    expect(s.keyIn(also)).toBe(s.pubkey);
+    const keys = [s.pubkey, s.keyIn(one), s.keyIn(two), s.keyIn(SWARM)];
+    expect(keys).not.toContain(null);
+    expect(new Set(keys).size).toBe(4);
+    // An offer in a kept room is answered with that room's key.
+    await send(
+      w,
+      from(s.keyIn(one)!, 'below', (k) =>
+        k.offer(nfx.meshRoom(one), s.keyIn(one)!, sdpOf('low', 1), w.now),
+      ),
+    );
+    expect(sent(w, 'answer').map((e) => e.pubkey)).toEqual([s.keyIn(one)]);
+    // Session ids are apart too.
+    const signed = [...sent(w, 'connect'), ...sent(w, 'answer')];
+    const roomsOf = new Map<string, Set<string | undefined>>();
+    const idsOf = new Map<string, Set<string | undefined>>();
+    for (const e of signed) {
+      const room = roomOf(e);
+      const d = e.tags.find((t) => t[0] === 'd')?.[1];
+      roomsOf.set(e.pubkey, (roomsOf.get(e.pubkey) ?? new Set()).add(room));
+      if (d !== undefined) idsOf.set(d, (idsOf.get(d) ?? new Set()).add(e.pubkey));
+    }
+    for (const [key, rooms] of roomsOf) expect(rooms.size).toBe(key === s.pubkey ? 2 : 1);
+    expect(roomsOf.size).toBe(4);
+    for (const by of idsOf.values()) expect(by.size).toBe(1);
+    s.stop();
+  });
+
+  it('a kept room is left without a goodbye, its connections end, and it comes back under a new key', async () => {
+    const w = world();
+    const { s, rtc } = signalerIn(w, 'me');
+    const one = `${SWARM}-kept-1`;
+    const two = `${SWARM}-kept-2`;
+    rtc.served = [one, two];
+    rtc.kept = [one, two];
+    s.start();
+    await settle();
+    s.tick();
+    await settle();
+    const before = s.keyIn(one)!;
+    await send(
+      w,
+      from(before, 'below', (k) => k.offer(nfx.meshRoom(one), before, sdpOf('low', 1), w.now)),
+    );
+    s.onPeer({ peer: 1, open: true });
+    // Both videos removed at once: two goodbyes in one second would tie the two keys together.
+    rtc.served = [];
+    rtc.kept = [];
+    w.now += SWARMS_EVERY_S;
+    s.tick();
+    await settle();
+    expect(rtc.hangups).toEqual([1]);
+    expect(s.keyIn(one)).toBeNull();
+    expect(sent(w, 'disconnect')).toEqual([]);
+    // Kept again: not the key it was left with.
+    rtc.served = [one];
+    rtc.kept = [one];
+    w.now += SWARMS_EVERY_S;
+    s.tick();
+    await settle();
+    expect(s.keyIn(one)).not.toBeNull();
+    expect(s.keyIn(one)).not.toBe(before);
+    s.stop();
+    await settle();
+    // The only key in use says no goodbye at stop either.
+    expect(sent(w, 'disconnect')).toEqual([]);
+  });
+
+  it('at stop a published room says goodbye and kept rooms do not', async () => {
+    const w = world();
+    const { s, rtc } = signalerIn(w, 'me');
+    const mine = `${SWARM}-published`;
+    rtc.served = [mine, `${SWARM}-kept-1`, `${SWARM}-kept-2`];
+    rtc.kept = [`${SWARM}-kept-1`, `${SWARM}-kept-2`];
+    s.start();
+    await settle();
+    s.tick();
+    await settle();
+    expect(sent(w, 'connect')).toHaveLength(3);
+    const seedKey = s.pubkey!;
+    s.stop();
+    await settle();
+    expect(sent(w, 'disconnect').map((e) => e.pubkey)).toEqual([seedKey]);
+  });
+
+  it('a kept room is announced at a random point of its first round, as a published one is', async () => {
+    const w = world();
+    const { s, rtc } = signalerIn(w, 'me');
+    rtc.served = [`${SWARM}-kept-1`, `${SWARM}-kept-2`];
+    rtc.kept = [...rtc.served];
+    w.random = 0.5;
+    s.start();
+    await settle();
+    s.tick();
+    expect(sent(w, 'connect')).toEqual([]);
+    w.now += PRESENCE_EVERY_S / 2 - 1;
+    s.tick();
+    expect(sent(w, 'connect')).toEqual([]);
+    w.now += 1;
+    s.tick();
+    expect(sent(w, 'connect')).toHaveLength(2);
+    s.stop();
+  });
+
+  it('kept rooms never announce all at once, not even after a wait for a relay', async () => {
+    const w = world();
+    let relays: readonly RelayUrl[] = [];
+    const { s, rtc } = signalerIn(w, 'me', () => relays);
+    rtc.served = [`${SWARM}-kept-1`, `${SWARM}-kept-2`, `${SWARM}-kept-3`];
+    rtc.kept = [...rtc.served];
+    w.random = 0.5;
+    s.start();
+    await settle();
+    s.tick();
+    // No relay for far longer than a round: every room is long overdue.
+    w.now += 10 * PRESENCE_EVERY_S;
+    s.tick();
+    await settle();
+    relays = RELAYS;
+    w.now += 1;
+    s.tick();
+    expect(sent(w, 'connect')).toEqual([]);
+    w.now += PRESENCE_EVERY_S / 2 - 1;
+    s.tick();
+    expect(sent(w, 'connect')).toEqual([]);
+    w.now += 1;
+    s.tick();
+    expect(sent(w, 'connect')).toHaveLength(3);
+    // Asleep for an hour: a whole round to come back in, not the ten seconds of other rooms.
+    w.now += 3600;
+    s.tick();
+    w.now += PRESENCE_JITTER_S / 2;
+    s.tick();
+    expect(sent(w, 'connect')).toHaveLength(3);
+    w.now += PRESENCE_EVERY_S / 2 - PRESENCE_JITTER_S / 2;
+    s.tick();
+    expect(sent(w, 'connect')).toHaveLength(6);
+    s.stop();
+  });
+
+  it('a kept room’s presence goes out up to a second late, and not at all once the room is left', async () => {
+    const w = world();
+    const { s, rtc, log } = signalerIn(w, 'me');
+    const mine = `${SWARM}-published`;
+    const one = `${SWARM}-kept-1`;
+    const two = `${SWARM}-kept-2`;
+    rtc.served = [mine, one, two];
+    rtc.kept = [one, two];
+    const waiting: { readonly fn: () => void; readonly ms: number }[] = [];
+    w.delay = (fn, ms) => {
+      waiting.push({ fn, ms });
+    };
+    s.start();
+    await settle();
+    w.random = 0.999;
+    s.tick();
+    // The published room's presence is out; the kept rooms' wait their own part of a second.
+    expect(sent(w, 'connect').map((e) => e.pubkey)).toEqual([s.pubkey]);
+    expect(waiting.map((x) => x.ms)).toEqual([KEPT_DELAY_MS - 1, KEPT_DELAY_MS - 1]);
+    const key = s.keyIn(one);
+    // Signed with the time it goes out, not the time it was due.
+    w.now += 1;
+    waiting[0]!.fn();
+    const connects = sent(w, 'connect', key!);
+    expect(connects.map((e) => e.created_at)).toEqual([w.now]);
+    // Two is removed before its presence goes: nothing is sent for it.
+    rtc.served = [mine, one];
+    rtc.kept = [one];
+    w.now += SWARMS_EVERY_S;
+    s.tick();
+    await settle();
+    const gone = s.keyIn(two);
+    expect(gone).toBeNull();
+    const before = sent(w, 'connect').length;
+    waiting[1]!.fn();
+    expect(sent(w, 'connect')).toHaveLength(before);
+    s.stop();
+    for (const x of waiting) x.fn();
+    expect(sent(w, 'connect')).toHaveLength(before);
+    // Nor was one tried with a wiped key.
+    expect(log.lines.filter((e) => e.level === 'warn')).toEqual([]);
+  });
+
+  it('a play in a kept room uses the room’s kept key; one that began before it was kept keeps its own', async () => {
+    const w = world();
+    const { s, rtc } = signalerIn(w, 'me');
+    const held = `${SWARM}-kept`;
+    rtc.served = [held];
+    rtc.kept = [held];
+    s.start();
+    await settle();
+    const kept = s.keyIn(held)!;
+    s.play('one', held);
+    expect(s.keyIn(held)).toBe(kept);
+    s.unplay('one');
+    expect(s.keyIn(held)).toBe(kept);
+    expect(sent(w, 'disconnect')).toEqual([]);
+    // A video watched first and kept while it plays: the play's key stays until the play ends,
+    // then a kept key of its own comes at a random later time.
+    s.play('two', SWARM);
+    const playing = s.keyIn(SWARM)!;
+    rtc.served = [held, SWARM];
+    rtc.kept = [held, SWARM];
+    w.now += SWARMS_EVERY_S;
+    s.tick();
+    await settle();
+    expect(s.keyIn(SWARM)).toBe(playing);
+    w.random = 0.5;
+    s.unplay('two');
+    await settle();
+    const own = s.keyIn(SWARM)!;
+    expect([playing, kept, s.pubkey]).not.toContain(own);
+    expect(sent(w, 'disconnect').map((e) => e.pubkey)).toEqual([playing]);
+    s.tick();
+    expect(sent(w, 'connect', own)).toEqual([]);
+    w.now += PRESENCE_EVERY_S / 2;
+    s.tick();
+    expect(sent(w, 'connect', own)).toHaveLength(1);
+    s.stop();
+  });
+
+  it('a room that becomes kept, or published, changes key and is announced later', async () => {
+    const w = world();
+    const { s, rtc } = signalerIn(w, 'me');
+    const swarm = `${SWARM}-x`;
+    rtc.served = [swarm];
+    s.start();
+    await settle();
+    s.tick();
+    expect(s.keyIn(swarm)).toBe(s.pubkey);
+    w.random = 0.5;
+    for (const kept of [true, false]) {
+      const before = s.keyIn(swarm)!;
+      rtc.kept = kept ? [swarm] : [];
+      w.now += SWARMS_EVERY_S;
+      s.tick();
+      await settle();
+      const after = s.keyIn(swarm)!;
+      expect(after).not.toBe(before);
+      expect(after === s.pubkey).toBe(!kept);
+      const said = sent(w, 'connect', after).length;
+      s.tick();
+      expect(sent(w, 'connect', after)).toHaveLength(said);
+      w.now += PRESENCE_EVERY_S / 2;
+      s.tick();
+      expect(sent(w, 'connect', after)).toHaveLength(said + 1);
+    }
+    // Only the published key said goodbye, when its room became a kept one.
+    expect(sent(w, 'disconnect').map((e) => e.pubkey)).toEqual([s.pubkey]);
+    s.stop();
+  });
+
+  it('32 kept rooms cost the relays what 32 published ones do: one subscription, 32 events a round', async () => {
+    const costs: unknown[] = [];
+    for (const keptToo of [false, true]) {
+      const w = world();
+      const both = [R1, R2];
+      const { s, rtc, held, opened } = signalerIn(w, 'me', () => both);
+      rtc.served = Array.from({ length: MAX_ROOMS }, (_, i) => `${SWARM}-${String(i)}`);
+      rtc.kept = keptToo ? [...rtc.served] : [];
+      s.start();
+      await settle();
+      s.tick();
+      await settle();
+      const round = sent(w, 'connect');
+      w.now += PRESENCE_EVERY_S;
+      s.tick();
+      await settle();
+      costs.push({
+        rooms: new Set(round.map(roomOf)).size,
+        events: round.length,
+        nextRound: sent(w, 'connect').length - round.length,
+        bytes: round.reduce((n, e) => n + JSON.stringify(e).length, 0),
+        held: both.map(held),
+        opened: both.map(opened),
+      });
+      expect(new Set(round.map((e) => e.pubkey)).size).toBe(keptToo ? MAX_ROOMS : 1);
+      s.stop();
+    }
+    expect(costs[0]).toMatchObject({
+      rooms: MAX_ROOMS,
+      events: MAX_ROOMS,
+      nextRound: MAX_ROOMS,
+      held: [1, 1],
+      opened: [1, 1],
+    });
+    expect(costs[1]).toEqual(costs[0]);
   });
 
   it('one failed poll of the served swarms changes nothing; three in a row end the seeding rooms', async () => {

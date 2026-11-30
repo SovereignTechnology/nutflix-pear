@@ -5,10 +5,14 @@
  * is the session: which rooms it is in, presence, who offers, and its bounds.
  *
  * - **Session keys:** random, in memory, never the user's key or the seeder key, wiped at `stop`.
- *   One for the rooms of what this app SEEDS (its beacons already say what it seeds), and a
- *   separate one for each PLAY session, so that what the user watches is not tied, for anyone
- *   reading the relays, to what they seed or to their other plays. Every event is signed when it
- *   is sent.
+ *   One for the rooms of what this app PUBLISHED (its beacons already say what it seeds), a
+ *   separate one for each PLAY session, and a separate one for each room of a KEPT video (watched
+ *   or downloaded, NFX-18). So what the user watches or keeps is not tied, by its keys, to what
+ *   they published, to their other plays or to what else they keep, for anyone reading the
+ *   relays. This does not hide it from the relays themselves (one subscription lists every room,
+ *   on one connection), from a peer that connects in several rooms (one address), or from
+ *   timing (fresh keys appear together when the app starts). Every event is signed when it is
+ *   sent.
  * - **Rooms** (one per stream swarm): the rendition of each open play session first, then the
  *   swarms the worker serves (`nfx.rtc.swarms`), at most `MAX_ROOMS`. No room is joined, and
  *   nothing is published, unless the host started the signaler (WebRTC on, a helper, a relay).
@@ -18,7 +22,11 @@
  *   event's id cannot make the pool drop the real event another relay delivers (§6.5); events
  *   are taken once here, by id, only after they verified.
  * - **Presence:** `connect` on joining a room and then every 20 to 30 s, to the relays it can
- *   hear on; `disconnect` on leaving and at `stop` (best effort, to the relays last used). Each
+ *   hear on; `disconnect` on leaving and at `stop` (best effort, to the relays last used), but
+ *   never from a kept room: goodbyes of several keys in one second would tie them together, so
+ *   its presence runs out instead (within 90 s; its connections end at once). A kept room's
+ *   presence also leaves up to a second late, at random: the clock's own beat would show on all
+ *   of them. Each
  *   room keeps its own randomized beat, a seeding room's first `connect` waits a random part of a
  *   round, rooms that all fell due together (a suspended machine, no relay) are spread again, and
  *   at `stop` only one key speaks: sessions of one app must not be told together by their timing.
@@ -76,6 +84,8 @@ export const DIRECTED_WINDOW_S = 30;
 export const PRESENCE_EVERY_S = 30;
 /** A round of presence comes up to this much early, at random per room and round. */
 export const PRESENCE_JITTER_S = 10;
+/** A kept room's presence goes out up to this much late, at random (milliseconds). */
+export const KEPT_DELAY_MS = 1000;
 /** Presence this overdue means the clock stood still: the rooms are spread again. */
 const PRESENCE_STALL_S = 2;
 export const ANSWER_TIMEOUT_S = 15;
@@ -111,7 +121,14 @@ export interface MeshRtc {
   answer(swarm: string, offer: string): Promise<{ readonly peer: number; readonly sdp: string }>;
   accept(peer: number, answer: string): Promise<void>;
   hangup(peer: number): Promise<void>;
-  swarms(): Promise<readonly string[]>;
+  swarms(): Promise<MeshSwarms>;
+}
+
+/** The web swarms served now. */
+export interface MeshSwarms {
+  readonly swarms: readonly string[];
+  /** Those of `swarms` that are a kept video's (NFX-18): each joined with a key of its own. */
+  readonly kept: readonly string[];
 }
 
 export interface MeshSignalerDeps {
@@ -138,6 +155,8 @@ export interface MeshSignalerDeps {
   readonly timers?: {
     readonly setInterval: (fn: () => void, ms: number) => unknown;
     readonly clearInterval: (h: unknown) => void;
+    /** Runs `fn` once, later (default: an `unref`ed `setTimeout`). */
+    readonly delay?: (fn: () => void, ms: number) => void;
   };
 }
 
@@ -180,9 +199,9 @@ interface Bucket {
 
 interface Room {
   readonly room: nfx.MeshRoom;
-  /** The session this room is joined as: the seeding one, or a play session's. */
+  /** The session this room is joined as: the seeding one, this kept room's, or a play's. */
   readonly key: signer.MeshSessionKey;
-  /** `SEED`, or the play session whose key it is. */
+  /** `SEED`, `KEPT` (the key is this room's alone), or the play session whose key it is. */
   readonly owner: string;
   readonly presence: Map<string, Presence>;
   readonly negotiations: Map<string, Negotiation>;
@@ -217,8 +236,14 @@ interface Sub {
   events: number;
 }
 
-/** A play session id is never this (session ids are not empty). */
+/** Owners of seeding rooms. A play session id is neither: session ids are 32 hex characters. */
 const SEED = '';
+const KEPT = 'kept';
+
+/** Whether `owner` is a play session's id. */
+function isPlay(owner: string): boolean {
+  return owner !== SEED && owner !== KEPT;
+}
 
 const realTimers = {
   // `unref`ed: the signaler is never what keeps the host process alive.
@@ -243,6 +268,8 @@ function remember<V>(m: Map<string, V>, k: string, v: V): void {
   m.set(k, v);
 }
 
+const NONE: MeshSwarms = { swarms: [], kept: [] };
+
 export class NfxMeshSignaler {
   private readonly d: MeshSignalerDeps;
   /** The seeding session's key; non-null while running. */
@@ -254,7 +281,7 @@ export class NfxMeshSignaler {
   private readonly rooms = new Map<string, Room>();
   /** Play session → its swarm. */
   private readonly playing = new Map<string, string>();
-  private seeded: readonly string[] = [];
+  private served: MeshSwarms = NONE;
   private seededAt = Number.NEGATIVE_INFINITY;
   /** Relay → its subscription. */
   private readonly subs = new Map<string, Sub>();
@@ -321,13 +348,14 @@ export class NfxMeshSignaler {
     if (this.timer !== null) (this.d.timers ?? realTimers).clearInterval(this.timer);
     this.timer = null;
     // Several keys saying goodbye in one second would tell an observer they are one app's: when
-    // more than one is in use, only the seeding key says it (a play's presence just expires).
+    // more than one is in use, only the seeding key says it (a play's presence just expires, and
+    // a kept room's always does, see `leave`).
     const keys = new Set([...this.rooms.values()].map((r) => r.key));
     for (const r of [...this.rooms.values()]) this.leave(r, keys.size === 1 || r.owner === SEED);
     for (const s of this.subs.values()) s.off();
     this.subs.clear();
     this.peers.clear();
-    this.seeded = [];
+    this.served = NONE;
     this.seedKey = null;
     seedKey.destroy();
     for (const k of this.playKeys.values()) k.destroy();
@@ -336,7 +364,7 @@ export class NfxMeshSignaler {
 
   /** A play session opened on `swarm` (its rendition's): join its room first. */
   play(sid: string, swarm: string): void {
-    if (sid === SEED) return;
+    if (!isPlay(sid)) return;
     this.playing.set(sid, swarm);
     // Announced at once: a play wants its peers now, not at the next second.
     if (this.seedKey !== null) this.tick();
@@ -399,10 +427,10 @@ export class NfxMeshSignaler {
     if (now - this.seededAt >= SWARMS_EVERY_S) {
       this.seededAt = now;
       this.d.rtc.swarms().then(
-        (swarms) => {
+        (served) => {
           if (this.seedKey !== seedKey) return;
           this.swarmFailures = 0;
-          this.seeded = swarms;
+          this.served = served;
           this.reconcile();
         },
         () => {
@@ -411,7 +439,7 @@ export class NfxMeshSignaler {
           if (this.seedKey !== seedKey) return;
           this.swarmFailures += 1;
           if (this.swarmFailures < SWARMS_FAILURES) return;
-          this.seeded = [];
+          this.served = NONE;
           this.reconcile();
         },
       );
@@ -422,13 +450,21 @@ export class NfxMeshSignaler {
     for (const r of this.rooms.values()) {
       if (hearing.length > 0 && now >= r.announceAt) {
         // Overdue (the machine slept, or no relay could hear): every room is due in this same
-        // second, so each takes a new random place instead.
-        if (Number.isFinite(r.announcedAt) && now - r.announceAt > PRESENCE_STALL_S)
-          r.announceAt = now + this.jitter(PRESENCE_JITTER_S);
+        // second, so each takes a new random place instead. Kept rooms take theirs from a whole
+        // round, even when they were never announced: many keys must not appear together.
+        const late = now - r.announceAt > PRESENCE_STALL_S;
+        if (late && (r.owner === KEPT || Number.isFinite(r.announcedAt)))
+          r.announceAt = now + this.jitter(r.owner === KEPT ? PRESENCE_EVERY_S : PRESENCE_JITTER_S);
         if (now >= r.announceAt) {
           r.announcedAt = now;
           r.announceAt = now + PRESENCE_EVERY_S - this.jitter(PRESENCE_JITTER_S);
-          this.send(hearing, () => r.key.presence('connect', r.room, now));
+          if (r.owner === KEPT) {
+            // Signed when it goes; nothing goes from a room left meanwhile (its key is wiped).
+            this.delayed(() => {
+              if (this.rooms.get(r.room.key) === r)
+                this.send(hearing, () => r.key.presence('connect', r.room, this.d.now()));
+            });
+          } else this.send(hearing, () => r.key.presence('connect', r.room, now));
         }
       }
       for (const [from, p] of r.presence) {
@@ -463,9 +499,11 @@ export class NfxMeshSignaler {
     const seedKey = this.seedKey;
     if (seedKey === null) return;
     // Room key → its swarm and whose room it is. A swarm this app seeds is the seeding session's
-    // even while it is played; a play-only one is its (first) play session's.
+    // (a kept one its own) even while it is played; a play-only one is its (first) play session's.
     const wanted = new Map<string, { readonly swarm: string; readonly owner: string }>();
-    const seededRooms = new Set(this.seeded.map((s) => this.roomKeyOf(s)));
+    const kept = new Set(this.served.kept);
+    const ownerOf = (s: string): string => (kept.has(s) ? KEPT : SEED);
+    const seededRooms = new Map(this.served.swarms.map((s) => [this.roomKeyOf(s), ownerOf(s)]));
     for (const [sid, swarm] of this.playing) {
       if (wanted.size >= MAX_ROOMS) break;
       const k = this.roomKeyOf(swarm);
@@ -473,13 +511,13 @@ export class NfxMeshSignaler {
       // A room a play is in stays that play's while it lasts, even once the swarm is seeded:
       // changing keys in a room would show both in it in the same second.
       const held = this.rooms.get(k)?.owner;
-      const stays = held !== undefined && held !== SEED && this.playing.get(held) === swarm;
-      wanted.set(k, { swarm, owner: stays ? held : seededRooms.has(k) ? SEED : sid });
+      const stays = held !== undefined && isPlay(held) && this.playing.get(held) === swarm;
+      wanted.set(k, { swarm, owner: stays ? held : (seededRooms.get(k) ?? sid) });
     }
-    for (const swarm of this.seeded) {
+    for (const swarm of this.served.swarms) {
       if (wanted.size >= MAX_ROOMS) break;
       const k = this.roomKeyOf(swarm);
-      if (!wanted.has(k)) wanted.set(k, { swarm, owner: SEED });
+      if (!wanted.has(k)) wanted.set(k, { swarm, owner: ownerOf(swarm) });
     }
     const relays = this.d.relays();
     if (relays.length > 0) this.relaysUsed = [...relays];
@@ -495,7 +533,8 @@ export class NfxMeshSignaler {
     for (const [k, w] of wanted) {
       if (this.rooms.has(k)) continue;
       let key = seedKey;
-      if (w.owner !== SEED) {
+      if (w.owner === KEPT) key = signer.MeshSessionKey.create();
+      else if (isPlay(w.owner)) {
         key = this.playKeys.get(w.owner) ?? signer.MeshSessionKey.create();
         this.playKeys.set(w.owner, key);
       }
@@ -517,7 +556,7 @@ export class NfxMeshSignaler {
         // A play wants its peers now: announced by the next tick, once the subscriptions below
         // are up. A seeding room takes a random place in the round, and so does any room one of
         // this app's keys just left: no key appears in a room in the very second another left it.
-        announceAt: w.owner === SEED || handed.has(k) ? now + this.jitter(PRESENCE_EVERY_S) : now,
+        announceAt: !isPlay(w.owner) || handed.has(k) ? now + this.jitter(PRESENCE_EVERY_S) : now,
       });
     }
     this.subscribe(relays, now);
@@ -593,7 +632,11 @@ export class NfxMeshSignaler {
     }
   }
 
-  /** Leave a room: its connections and negotiations end, and a `disconnect` goes out. */
+  /**
+   * Leave a room: its connections and negotiations end, and a `disconnect` goes out. A kept
+   * room is left without one (many may be left at once, and goodbyes sent together would tie
+   * their keys together) and its key is wiped.
+   */
   private leave(r: Room, tell: boolean): void {
     if (this.rooms.get(r.room.key) !== r) return;
     this.rooms.delete(r.room.key);
@@ -603,6 +646,10 @@ export class NfxMeshSignaler {
     }
     for (const c of r.connected.values()) this.hangup(c.peer);
     for (const [peer, at] of [...this.peers]) if (at.room === r.room.key) this.peers.delete(peer);
+    if (r.owner === KEPT) {
+      r.key.destroy();
+      return;
+    }
     // Only where a `connect` went: a room never announced has nobody to tell.
     if (!tell || !Number.isFinite(r.announcedAt)) return;
     const relays = this.d.relays();
@@ -745,6 +792,14 @@ export class NfxMeshSignaler {
   private jitter(below: number): number {
     const x = this.d.random?.() ?? randomInt(0, 1 << 30) / (1 << 30);
     return Math.min(below - 1, Math.max(0, Math.floor(x * below)));
+  }
+
+  /** Runs `fn` after a random part of `KEPT_DELAY_MS`. */
+  private delayed(fn: () => void): void {
+    const ms = this.jitter(KEPT_DELAY_MS);
+    const delay = this.d.timers?.delay;
+    if (delay !== undefined) delay(fn, ms);
+    else setTimeout(fn, ms).unref();
   }
 
   private begin(own: boolean, now: number, offerAt: number): Negotiation {

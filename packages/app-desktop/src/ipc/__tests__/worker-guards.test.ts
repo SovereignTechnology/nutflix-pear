@@ -319,7 +319,10 @@ const RESULTS: { readonly [M in WorkerMethod]: readonly WorkerMethodTable[M][1][
   'nfx.rtc.offer': [{ peer: 3, sdp: SDP }],
   'nfx.rtc.accept': [undefined],
   'nfx.rtc.hangup': [undefined],
-  'nfx.rtc.swarms': [{ swarms: [] }, { swarms: [RTC_SWARM, `${RTC_SWARM}x`] }],
+  'nfx.rtc.swarms': [
+    { swarms: [], kept: [] },
+    { swarms: [RTC_SWARM, `${RTC_SWARM}x`], kept: [`${RTC_SWARM}x`] },
+  ],
   'studio.ffmpeg': [
     { found: false },
     { found: true, path: '/usr/bin/ffmpeg', version: '8.1.2', os: 'linux' },
@@ -1164,15 +1167,20 @@ describe('#89: the WebRTC side (nfx.configure rtc, nfx.rtc.*)', () => {
 
   it('the served swarms are at most 64 distinct web swarm ids; a peer event is exact', () => {
     const swarms = validateWorkerResult['nfx.rtc.swarms'];
-    expect(
-      swarms({ swarms: Array.from({ length: 64 }, (_, i) => `${RTC_SWARM}${String(i)}`) }),
-    ).toBe(true);
-    expect(
-      swarms({ swarms: Array.from({ length: 65 }, (_, i) => `${RTC_SWARM}${String(i)}`) }),
-    ).toBe(false);
-    expect(swarms({ swarms: [RTC_SWARM, RTC_SWARM] })).toBe(false);
-    expect(swarms({ swarms: ['nfx/1/hyper/x'] })).toBe(false);
+    const ids = (n: number): string[] =>
+      Array.from({ length: n }, (_, i) => `${RTC_SWARM}${String(i)}`);
+    expect(swarms({ swarms: ids(64), kept: [] })).toBe(true);
+    expect(swarms({ swarms: ids(65), kept: [] })).toBe(false);
+    expect(swarms({ swarms: [RTC_SWARM, RTC_SWARM], kept: [] })).toBe(false);
+    expect(swarms({ swarms: ['nfx/1/hyper/x'], kept: [] })).toBe(false);
     expect(swarms({})).toBe(false);
+    // The kept ones are distinct and among the served ones; which they are is never left out.
+    expect(swarms({ swarms: ids(64), kept: ids(64) })).toBe(true);
+    expect(swarms({ swarms: [RTC_SWARM] })).toBe(false);
+    expect(swarms({ swarms: [], kept: [RTC_SWARM] })).toBe(false);
+    expect(swarms({ swarms: [RTC_SWARM], kept: [`${RTC_SWARM}x`] })).toBe(false);
+    expect(swarms({ swarms: [RTC_SWARM], kept: [RTC_SWARM, RTC_SWARM] })).toBe(false);
+    expect(swarms({ swarms: [RTC_SWARM], kept: [], extra: 1 })).toBe(false);
     expect(validateWorkerArgs['nfx.rtc.swarms']({ video: NFX_VIDEO })).toBe(false);
     const peer = validateWorkerEvent['nfx.rtc.peer'];
     const ok = { op: 'ev', e: 'nfx.rtc.peer', peer: 1, swarm: RTC_SWARM, dir: 'in', open: true };
