@@ -69,10 +69,12 @@ import { WebAdapterError, fail, unsupported } from '../errors.js';
 import { canonicalNfxAddress } from './address.js';
 import type { NfxPlayerLib } from '../nfx-lib.js';
 import {
+  DEFAULT_WEB_NFX,
   WEB_FALLBACK_ORIGIN,
   WEB_ICE_SERVERS,
   WEB_MESH_RELAYS,
   WEB_NFX_NETWORK,
+  WEB_SEGMENT_SOURCE,
 } from '../settings/defaults.js';
 import type { WebSettingsStore } from '../settings/store.js';
 import { beaconEndpoints, playOrigins } from './endpoints.js';
@@ -174,6 +176,8 @@ export class WebNetworkAdapter implements NetworkAdapter {
   readonly #beacons: NfxBeaconWatch;
   readonly #images: WebImages;
   readonly #sessions = new Set<WebNfxSession>();
+  /** The No HTTPS choice the browser refused to save: it holds for this page's later plays. */
+  #unsavedPeersOnly: boolean | null = null;
   #client: { readonly relays: Settings['relays']; readonly client: NostrClient } | null = null;
   #player: Promise<NfxPlayerLib> | null = null;
 
@@ -188,8 +192,11 @@ export class WebNetworkAdapter implements NetworkAdapter {
       { searchSupport: search.supports },
     );
     this.#beacons = new NfxBeaconWatch({
-      subscribe: (filter, relays, onEvent) =>
-        this.#nostr().subscribe([filter], onEvent, { relays }),
+      subscribe: (filter, relays, onEvent, onClose) =>
+        this.#nostr().subscribe([filter], onEvent, {
+          relays,
+          ...(onClose === undefined ? {} : { onClose }),
+        }),
       now: () => this.#now(),
       timers: o.timers,
     });
@@ -221,10 +228,24 @@ export class WebNetworkAdapter implements NetworkAdapter {
     return client;
   }
 
-  /** The relays beacons are read from: the scoped relays, or the read relays when there are none. */
+  /**
+   * The relays beacons are read from: the scoped relays and the read relays, together (ADR 0026,
+   * NFX-03 §5 as amended by nfx decision record 0111). Seeders announce on both, so a scoped relay
+   * that is down no longer hides every seeder.
+   */
   #beaconRelays(): readonly RelayUrl[] {
     const scoped = this.#settings().nfx?.scopedRelays ?? [];
-    return scoped.length > 0 ? scoped : this.#nostr().readRelays;
+    return [...new Set([...scoped, ...this.#nostr().readRelays])];
+  }
+
+  /** Every relay the catalog reads (scoped and read) failed its last connection attempt. */
+  #noRelayReached(): boolean {
+    const pool = this.#o.pool;
+    if (pool.unreachable === undefined) return false;
+    const all = [
+      ...new Set([...(this.#settings().nfx?.scopedRelays ?? []), ...this.#nostr().readRelays]),
+    ];
+    return all.length > 0 && pool.unreachable(all).length === all.length;
   }
 
   /** A relay read: `relay-down` when there is no relay to ask or none answered. */
@@ -282,9 +303,16 @@ export class WebNetworkAdapter implements NetworkAdapter {
     switch (q.source) {
       case 'network':
       case 'tags':
-      case 'author':
+      case 'author': {
         if (q.author !== undefined && !isHex64(q.author)) fail('invalid-argument', 'not a pubkey');
-        return this.#read(() => this.#catalog.feed(q, null));
+        const page = await this.#read(() => this.#catalog.feed(q, null));
+        // An unreachable relay answers nothing, which reads as an empty network. Say which it was
+        // (NFX-04 §4 as amended by nfx decision record 0111): nothing here, and no relay reached.
+        if (page.items.length === 0 && this.#noRelayReached()) {
+          fail('relay-down', 'no relay could be reached');
+        }
+        return page;
+      }
       case 'subscriptions':
       case 'trending':
       case 'shorts':
@@ -345,6 +373,11 @@ export class WebNetworkAdapter implements NetworkAdapter {
       renditions:
         allowed === undefined || rendition === undefined ? allowed : preferring(allowed, rendition),
       meshRelays: this.#settings().nfx?.meshRelays ?? WEB_MESH_RELAYS,
+      // ADR 0025: peers first; peers only where the viewer switched HTTPS off (stats for nerds).
+      segmentSource: this.#peersOnly() ? 'peers-only' : WEB_SEGMENT_SOURCE,
+      onPeersOnly: (on) => {
+        this.#keepPeersOnly(on);
+      },
       iceServers: WEB_ICE_SERVERS,
       pin: rendition,
       player: () => this.#playerReady(),
@@ -463,9 +496,29 @@ export class WebNetworkAdapter implements NetworkAdapter {
 
   updateSettings(patch: Partial<Settings>): Promise<Settings> {
     try {
-      return Promise.resolve(this.#o.settings.update(patch));
+      const next = this.#o.settings.update(patch);
+      // What was saved last is the choice.
+      if (patch.nfx !== undefined) this.#unsavedPeersOnly = null;
+      return Promise.resolve(next);
     } catch (e) {
       return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+    }
+  }
+
+  /** Whether plays take segments from peers only: the viewer's choice, saved or not. */
+  #peersOnly(): boolean {
+    return this.#unsavedPeersOnly ?? this.#settings().nfx?.peersOnly === true;
+  }
+
+  /** The switch in stats for nerds, kept for later plays (contracts v20). */
+  #keepPeersOnly(on: boolean): void {
+    const { peersOnly: _was, ...nfx } = this.#settings().nfx ?? DEFAULT_WEB_NFX;
+    try {
+      this.#o.settings.update({ nfx: on ? { ...nfx, peersOnly: true } : nfx });
+      this.#unsavedPeersOnly = null;
+    } catch {
+      // Not saved (the browser's storage refused): it holds for this page until a save succeeds.
+      this.#unsavedPeersOnly = on;
     }
   }
 
