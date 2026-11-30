@@ -15,9 +15,10 @@ downloaded history will seed to viewers". He settled the details the same day:
 - there is a Download button, and browsers get all of this too.
 
 It is contracts **v21**. It amends [ADR 0020](0020-speak-nfx.md): free videos are no longer served
-only while the paid seeder is on, and a fresh install announces what it keeps. The rule shared by
-every Nutflix app is nfx's NFX-18 ("Keeping and seeding what is watched", Draft) and its decision
-0110, which amends nfx's L4 ("seeding is opt-in").
+only while the paid seeder is on, and a fresh install serves what it keeps, findable over WebRTC
+(beacons for kept videos come later: see Consequences). The rule shared by every Nutflix app is
+nfx's NFX-18 ("Keeping and seeding what is watched", Draft) and its decision 0110, which amends
+nfx's L4 ("seeding is opt-in").
 
 This record covers the desktop app's free videos: the history, keeping, serving and the settings.
 Download, paid videos and the web client come in later changes under the same contract version.
@@ -38,7 +39,8 @@ The pieces below this layer already exist:
 
 - the store keeps a video by rendition, with the reasons it is kept (P1);
 - the worker serves the store without a mint (P3a);
-- partial seeders are announced by rendition (P2, P3b);
+- a beacon can name a partial seeder's renditions (P2), and the worker serves by rendition (P3b);
+  the host's beacons still list whole videos only;
 - the worker finishes a played rendition and resumes it after a restart (P3c, `NfxKeeping`).
 
 What was missing is the layer that decides when to keep a video and shows the user what happens.
@@ -74,7 +76,9 @@ What was missing is the layer that decides when to keep a video and shows the us
 3. **Free videos are seeded while NFX is on and `NfxSettings.seed` is not off** (absent = on). The
    paid seeder's switch (`seeding.enabled`) has no say over free videos since v21. The same gate
    decides serving in the worker (NFX-12, iroh, WebRTC) and beacons in the host. Switching it off
-   stops all of them at once. The files stay and still play.
+   stops all of them at once. The files stay and still play. The host's beacons list whole videos
+   only for now (what the user published), because they say `chunks: "all"`; a video kept by
+   watching is found only in its WebRTC room.
 
 4. **What a kept video is doing is shown.** `NetworkAdapter.kept` lists it as `fetching`,
    `waiting`, `seeding`, `kept` (seeding is off) or `failed` with a short reason. It also offers
@@ -107,9 +111,14 @@ What was missing is the layer that decides when to keep a video and shows the us
 
 ## Consequences
 
-- **A public list of what a user keeps.** A signed-in desktop app announces each video it seeds
-  about once a minute, under its seeder key, to the scoped relays, and the viewers who fetch from it
-  see its IP address. The notice and the Seed switch say so, and the switch stops it at once. The
+- **What others can see of what a user keeps.** The viewers who fetch from the app see its IP
+  address. A signed-in desktop app announces each video it published about once a minute, under its
+  seeder key, to the scoped relays. The videos its user watched are not announced yet: they are
+  found only in their WebRTC rooms, signed in or out. All of those rooms, and the published videos'
+  too (at most 32 rooms at a time), are joined under one random session key, new each run. Anyone
+  reading the signaling relays can therefore list what that key seeds, and may tie the list to the
+  seeder key when the user also published videos. One key per seeded video would avoid that; this
+  change does not do it. The notice and the Seed switch say so, and the switch stops it at once. The
   iroh helper hands out no LAN, loopback or CGNAT address (#160). Free videos hide local
   addresses on HyperDHT too, on dials and in the listener's replies (`localAddressesByBind`, #173).
   The paid network's own HyperDHT connections keep hyperdht's defaults, which name them, so the

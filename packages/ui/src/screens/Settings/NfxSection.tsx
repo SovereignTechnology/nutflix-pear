@@ -356,7 +356,7 @@ export function NfxSection({
         <SwitchRow
           id={`${id}-seed`}
           label="Seed free videos"
-          description="Sends the free videos on this device (the ones you published, and the ones you watched for a minute) to other viewers, and announces them on the scoped relays below. Off: nothing is announced or sent; what is kept stays here and still plays."
+          description="Sends the free videos on this device (the ones you published, and the ones you watched for a minute) to other viewers. The published ones are announced on the scoped relays below; viewers find the watched ones only over WebRTC. Off: nothing is announced or sent; what is kept stays here and still plays."
           checked={seedOn}
           disabled={!nfx.enabled}
           busy={pending.has('nfx')}
@@ -365,9 +365,11 @@ export function NfxSection({
       ) : null}
       {keeps && nfx.enabled && seedOn ? (
         <Note tone="warning" id={`${id}-seed-notice`}>
-          While you are signed in, this app announces each video it seeds about once a minute, under
-          your key, so anyone reading the scoped relays can see which videos you keep. The viewers
-          who fetch from you see your IP address.
+          While you are signed in, this app announces each free video you published about once a
+          minute, under your seeder key. The ones you watched are not announced yet: viewers find
+          them only over WebRTC, where anyone reading the signaling relays can see one random key,
+          new each run, in the rooms of the videos you seed. The viewers who fetch from you see your
+          IP address.
         </Note>
       ) : null}
       {show.webrtc ? (

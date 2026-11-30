@@ -595,8 +595,9 @@ function KeepNotice({
     <div className="nf-nfxwatch__notice" role="note">
       <p className="nf-nfxwatch__notice-text">
         A free video you watch for a minute goes into your history and stays on this device, which
-        then seeds it to other viewers. They see your IP address, and while you are signed in this
-        app announces which videos you seed. You can turn either off in Settings.
+        then seeds it to other viewers. They see your IP address, and anyone reading the signaling
+        relays can see that one random key seeds these videos over WebRTC. You can turn either off
+        in Settings.
       </p>
       <div className="nf-nfxwatch__notice-actions">
         <Button size="sm" variant="primary" onClick={dismiss}>

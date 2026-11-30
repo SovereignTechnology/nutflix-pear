@@ -16,9 +16,12 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   peers (its WebRTC is off or kept to a proxy) is told so under the player, and a play that waits
   for a peer says "Waiting for peers…". The desktop app is unchanged.
 - **Free videos are seeded by their own switch, on by default,** no longer by the paid seeding
-  switch. Seeding free videos off stops all announcing at once; kept videos stay and still play.
-  While it is on and you are signed in, the app announces each video it seeds about once a minute
-  under its seeder key, and the viewers who fetch from you see your IP address.
+  switch. Seeding free videos off stops all of it at once; kept videos stay and still play. While
+  it is on, the viewers who fetch from you see your IP address. While you are signed in, the app
+  announces each free video you published about once a minute under its seeder key. The videos you
+  watched are not announced yet: viewers find them only over WebRTC, signed in or out, where anyone
+  reading the signaling relays can see one random key, new each run, in the rooms of the videos
+  you seed.
 - **History off records nothing,** for paid videos too; it deletes nothing.
 
 ### Added

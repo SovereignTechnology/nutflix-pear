@@ -124,7 +124,7 @@ export class NfxKeepingHost {
     if (!this.keepsWatched()) return null;
     const d = videoOfAddress(video.id);
     if (d === null) fail('invalid-argument', 'not an NFX address');
-    // The author first: without it the kept video could be neither listed nor beaconed.
+    // The author first: without it the kept video could not be listed (nor, later, beaconed).
     await this.d.seeded?.add({ video: d, author: video.author, root: video.root });
     await this.d.history.markWatched(video.id);
     // The video is in the history now. A worker that will not keep it (over the cap, the hour's

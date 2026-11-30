@@ -608,7 +608,8 @@ export interface NfxSettings {
   readonly peersOnly?: boolean;
   /**
    * v21 (ADR 0027, NFX-18): seed free videos: those the user published, watched or downloaded are
-   * served to other viewers, and announced by beacons and over WebRTC. Absent = `true` (the
+   * served to other viewers: the published ones announced by beacons, the kept ones found only
+   * over WebRTC for now. Absent = `true` (the
    * maintainer's decision of 2026-11-26: on by default, with a notice). `false`: nothing is
    * served or announced, at once; kept videos stay on the device. It needs `enabled`. Before v21
    * free videos were served only with `Settings.seeding.enabled`. A stored v10 to v20 `nfx` stays

@@ -5,10 +5,10 @@
  * is the session: which rooms it is in, presence, who offers, and its bounds.
  *
  * - **Session keys:** random, in memory, never the user's key or the seeder key, wiped at `stop`.
- *   One for the rooms of what this app SEEDS (its beacons already say what it seeds), and a
- *   separate one for each PLAY session, so that what the user watches is not tied, for anyone
- *   reading the relays, to what they seed or to their other plays. Every event is signed when it
- *   is sent.
+ *   One for the rooms of what this app SEEDS (its beacons say what it published; what it keeps
+ *   from watching is not beaconed yet, so this key ties those together), and a separate one for
+ *   each PLAY session, so that what the user watches is not tied, for anyone reading the relays,
+ *   to what they seed or to their other plays. Every event is signed when it is sent.
  * - **Rooms** (one per stream swarm): the rendition of each open play session first, then the
  *   swarms the worker serves (`nfx.rtc.swarms`), at most `MAX_ROOMS`. No room is joined, and
  *   nothing is published, unless the host started the signaler (WebRTC on, a helper, a relay).

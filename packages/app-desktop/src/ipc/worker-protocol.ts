@@ -114,8 +114,9 @@ export interface WorkerInit {
 export interface NfxConfigureArgs {
   readonly enabled: boolean;
   /**
-   * Contracts v21 (ADR 0027): serve and announce the NFX store (published, watched and downloaded
-   * videos). Absent = `true`. Before v21 the worker served it only while `seeding` was on.
+   * Contracts v21 (ADR 0027): serve the NFX store (published, watched and downloaded videos; only
+   * the published ones are beaconed for now). Absent = `true`. Before v21 the worker served it only
+   * while `seeding` was on.
    */
   readonly seed?: boolean;
   /** The only relays the iroh helper uses and beacons name (NFX-06 §1); at most 4, unique. */

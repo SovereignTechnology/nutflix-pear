@@ -65,9 +65,11 @@ With NFX on, the app also trades video with web browsers over WebRTC (since 0.1.
 peers it connects to see your IP address, as does the network's STUN server
 (`relay.nutflix.xyz:3478`), and the signaling relays (the network's own `wss://relay.nutflix.xyz`,
 then `relay.primal.net` and `relay.ditto.pub`) learn which videos you seed or watch.
-Free videos you publish or watch for a minute are seeded by default (since contracts v21): while
-you are signed in, the app announces each one about once a minute on the scoped relays, so anyone
-reading them can see which videos you keep, and the viewers who fetch from you see your IP address.
+Free videos you publish or watch for a minute are seeded by default (since contracts v21), and the
+viewers who fetch from you see your IP address. While you are signed in, the app announces each one
+you published about once a minute on the scoped relays. The ones you watched are not announced yet:
+viewers find them only over WebRTC, where anyone reading the signaling relays can see one random
+key, new each run, in the rooms of the videos you seed.
 You can change the relays and mints in Settings, switch NFX or seeding free videos off or change
 NFX's relays in Settings › NFX network, and stop keeping a history in Settings › Playback.
 
