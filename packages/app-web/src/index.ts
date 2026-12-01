@@ -24,7 +24,7 @@ export {
   WEB_MESH_RELAYS,
   WEB_NFX_NETWORK,
   WEB_SCOPED_RELAY,
-  WEB_STUN_URL,
+  WEB_STUN_URLS,
 } from './settings/defaults.js';
 export { isWebSettingsPatch } from './settings/validate.js';
 export {
