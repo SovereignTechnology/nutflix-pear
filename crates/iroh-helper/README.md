@@ -120,7 +120,7 @@ run concurrently (at most 16; one more gets `busy`), except `init`, which runs a
 | `stats` | | `rss_hwm_kib`, `store_bytes` |
 
 - `init` waits up to 10 s for the home relay when relays are given. Without `secret` the node has
-  a fresh key, so its id changes at every start, as nutflixd's does (`nfxd` before its 0.1.5, and
+  a fresh key, so its id changes at every start, as nutflixd's does (`nfxd` before its 0.2.0, and
   at the commits this repository's CI pins). Empty `relays` means no relay at all, never n0's. The
   portmapper (UPnP, PCP, NAT-PMP) is off unless `portmapper` is true. `addrs` and every ticket name
   the relays and only global direct addresses (the rule `rtc/candidates.rs` shows the WebRTC side's

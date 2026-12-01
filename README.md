@@ -87,7 +87,7 @@ Settings › NFX network.
 That is the protocol the app speaks for paid videos. For free videos it also speaks
 [NFX](https://github.com/SovereignTechnology/nutflix), the protocol suite nutflix speaks, so the
 two share one network ([ADR 0020](docs/decisions/0020-speak-nfx.md)): over iroh through the
-bundled helper with nutflixd (`nfxd` before its 0.1.5, and at the commits this repository's CI
+bundled helper with nutflixd (`nfxd` before its 0.2.0, and at the commits this repository's CI
 pins) and other apps ([ADR 0021](docs/decisions/0021-speak-iroh-through-a-helper.md)), over
 HyperDHT between Nutflix apps, and over WebRTC with web browsers, signaled over Nostr
 ([ADR 0023](docs/decisions/0023-webrtc-in-the-helper.md)). The protocol above stays as it is.

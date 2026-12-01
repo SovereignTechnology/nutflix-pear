@@ -75,7 +75,7 @@ export const RELEASE_D_TAG = 'nutflix-desktop';
  * with `--d` (default the desktop's); any other `d` is refused, and a notice for one product never
  * verifies as another's.
  *
- * The node has two: `nutflixd` from its 0.1.5 (nutflixd and nutflix-package, in
+ * The node has two: `nutflixd` from its 0.2.0 (nutflixd and nutflix-package, in
  * nutflixd-<version>-linux-x64.tar.gz), and `nfx` up to 0.1.4, when the node was nfxd and its
  * tarball nfx-<version>-linux-x64.tar.gz (2026-11-06). Both stay, so a notice already published
  * still verifies, and neither verifies as the other.

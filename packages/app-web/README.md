@@ -20,7 +20,7 @@ The desktop app's interface in a browser, working like a Nostr client, for free 
 - **Video over WebRTC.** The web player of nutflix (formerly nfx), as a library pinned by commit
   and sha256 in `nfx-web.lock`, plays a video with hls.js and p2p-media-loader: segments come from
   other viewers and from native peers (nutflixd's mesh endpoint, the desktop app; nutflixd is
-  `nfxd` before its 0.1.5, and at the commits this repository's CI pins), signalled over ordinary
+  `nfxd` before its 0.2.0, and at the commits this repository's CI pins), signalled over ordinary
   Nostr relays (NFX-10 §6, pear #89; no tracker), with SovTech's own STUN server and two public ones
   (Cloudflare's and Google's) for when ours is unreachable.
   In the first version the hash list, playlists and init segments come over HTTPS, and so do
