@@ -2,7 +2,8 @@
  * NFX-18 (plan P3): the worker's keep jobs (`nfx/keeping.ts`) over a real NFX store in a temp
  * directory, with fakes for the plays and the network: the minute rule, the play's spool taken at
  * its close, two jobs at once and the rest in order, one while a play is open, the hour's budget,
- * a drop that stops its job, a failure and its retry, a resume after a restart, NFX off.
+ * a drop that stops its job, a failure and its retry, a resume after a restart, NFX off; keeps of
+ * one video at once, a fill in line that another play asks for, a run that ends late.
  */
 import { randomBytes } from 'node:crypto';
 
@@ -76,6 +77,8 @@ class Net {
   readonly fetched: { readonly video: string; readonly sha: string }[] = [];
   readonly closed: string[] = [];
   readonly failing = new Set<string>();
+  /** While set, a fetcher's close ends its fetches at once but settles only with this. */
+  closeGate: Promise<void> | null = null;
   auto = false;
   maxInFlight = 0;
   maxPerVideo = 0;
@@ -124,7 +127,7 @@ class Net {
         closed = true;
         this.closed.push(key);
         for (const c of [...mine]) c.reject(new NfxFetchError(['closed']));
-        return Promise.resolve();
+        return this.closeGate ?? Promise.resolve();
       },
     };
   }
@@ -183,6 +186,67 @@ function play(
       });
     },
   };
+}
+
+/** A promise and its release. */
+function gate(): { readonly wait: Promise<void>; open(): void } {
+  let open = (): void => undefined;
+  const wait = new Promise<void>((r) => {
+    open = r;
+  });
+  return {
+    wait,
+    open: () => {
+      open();
+    },
+  };
+}
+
+/** A budget in the test's hands: `start` waits for `saving`, `spend` answers `allow`. */
+function fakeBudget(o: {
+  readonly saving?: Promise<void>;
+  readonly allow?: (bytes: number) => boolean;
+}): { readonly budget: KeepBudget; readonly spent: number[] } {
+  const spent: number[] = [];
+  const budget = {
+    start: async () => {
+      await o.saving;
+      return true;
+    },
+    spend: (bytes: number) => {
+      if (o.allow !== undefined && !o.allow(bytes)) return Promise.resolve(false);
+      spent.push(bytes);
+      return Promise.resolve(true);
+    },
+    flush: () => Promise.resolve(),
+  };
+  return { budget: budget as unknown as KeepBudget, spent };
+}
+
+/** `nfx.keep.resume` of `v` at 720p. */
+function resume(keeping: NfxKeeping, v: TestNfxVideo): void {
+  keeping.resume({
+    video: v.video,
+    root: v.root,
+    segs: v.segs,
+    rendition: '720p',
+    peers: [ENDPOINT],
+    iroh: [],
+  });
+}
+
+/** `v`'s 720p begun in an earlier run: filling, with no job. */
+async function begunBefore(store: NfxStore, v: TestNfxVideo): Promise<void> {
+  const begun = await store.beginKeep({
+    video: addrOf(v),
+    root: v.root,
+    segs: BigInt(v.segs),
+    hashListBytes: v.files.get(v.root)!,
+    rendition: '720p',
+    playlistBytes: v.files.get(playlistOf(v, '720p'))!,
+    reason: 'watched',
+  });
+  expect(begun.ok).toBe(true);
 }
 
 const teardown: (() => Promise<void>)[] = [];
@@ -468,5 +532,191 @@ describe('NFX-18: keep jobs', () => {
     await expect(s.keeping.keepPlay(play(V1).view, 'watched')).rejects.toMatchObject({
       code: 'backend-down',
     });
+  });
+
+  it('two keeps of one new video at once take one start; other videos take their own', async () => {
+    const s = await setup({ starts: 2 });
+    const kept = await Promise.all([
+      s.keeping.keepPlay(play(V0).view, 'watched'),
+      s.keeping.keepPlay(play(V0).view, 'downloaded'),
+      s.keeping.keepPlay(play(V1).view, 'watched'),
+    ]);
+    expect(kept).toEqual([{ state: 'filling' }, { state: 'filling' }, { state: 'filling' }]);
+    expect(s.entry(V0)?.reasons.toSorted()).toEqual(['downloaded', 'watched']);
+    await expect(s.keeping.keepPlay(play(V2).view, 'watched')).rejects.toMatchObject({
+      code: 'rate-limited',
+    });
+    // One that is refused does not hold up the next.
+    const two = await setup();
+    const answers = await Promise.allSettled([
+      two.keeping.keepPlay(play(V0, { openForMs: 0 }).view, 'watched'),
+      two.keeping.keepPlay(play(V0).view, 'watched'),
+    ]);
+    expect(answers.map((a) => a.status)).toEqual(['rejected', 'fulfilled']);
+  });
+
+  it('NFX switched off, or the worker closing, while the start is saved: nothing begins', async () => {
+    for (const how of ['off', 'close'] as const) {
+      const saving = gate();
+      const s = await setup({ budget: fakeBudget({ saving: saving.wait }).budget });
+      const asked = s.keeping.keepPlay(play(V0).view, 'watched');
+      const refused = expect(asked).rejects.toMatchObject({
+        code: how === 'off' ? 'forbidden' : 'backend-down',
+      });
+      await sleep(5);
+      if (how === 'off') s.keeping.setOn(false);
+      else await s.keeping.close();
+      saving.open();
+      await refused;
+      expect(s.store.keptVideos()).toEqual([]);
+    }
+  });
+
+  it('a fill in line, or stopped by the hour, waits for a play that asks for it', async () => {
+    const s = await setup({ maxJobs: 1 });
+    await keepAndClose(s.keeping, V0);
+    await keepAndClose(s.keeping, V1);
+    await until(() => s.net.calls.length === 1, 'a fetch');
+    const [one, two] = [play(V1), play(V1)];
+    for (const p of [one, two])
+      expect(await s.keeping.keepPlay(p.view, 'watched')).toEqual({ state: 'filling' });
+    await s.net.finish(s.store, V0);
+    await sleep(30);
+    expect(s.net.calls).toEqual([]);
+    expect(s.entry(V1)?.job).toEqual({ state: 'waiting' });
+    await one.close();
+    await sleep(30);
+    expect(s.net.calls).toEqual([]);
+    // The last of them closed: back in line.
+    await two.close();
+    await s.net.finish(s.store, V1);
+
+    let left = false;
+    const b = await setup({ budget: fakeBudget({ allow: () => left }).budget, budgetRetryMs: 20 });
+    await keepAndClose(b.keeping, V0);
+    await until(() => b.net.closed.length > 0, 'a run the hour stopped');
+    const p = play(V0);
+    await b.keeping.keepPlay(p.view, 'watched');
+    left = true;
+    await sleep(80);
+    expect(b.net.calls).toEqual([]);
+    await p.close();
+    await b.net.finish(b.store, V0);
+  });
+
+  it('a job that fetches goes on when another play asks, and takes its files', async () => {
+    const s = await setup();
+    await keepAndClose(s.keeping, V0);
+    await until(() => s.net.calls.length === 1, 'a fetch');
+    const seg = V0.segmentShas[3]!;
+    const p = play(V0, {}, new Map([[seg, V0.files.get(seg)!]]));
+    await s.keeping.keepPlay(p.view, 'watched');
+    expect(s.entry(V0)?.job).toEqual({ state: 'fetching' });
+    await p.close();
+    await s.net.finish(s.store, V0);
+    expect(s.entry(V0)?.held).toEqual(['720p']);
+  });
+
+  it("says so when a closed play's files advance a fill that still waits", async () => {
+    const s = await setup();
+    const seg = V0.segmentShas[0]!;
+    const first = play(V0, {}, new Map([[seg, V0.files.get(seg)!]]));
+    const second = play(V0);
+    for (const p of [first, second]) await s.keeping.keepPlay(p.view, 'watched');
+    await sleep(40);
+    s.changed.splice(0);
+    const done = s.entry(V0)!.filling!.done;
+    await first.close();
+    expect(s.entry(V0)).toMatchObject({ filling: { done: done + 1 }, job: { state: 'waiting' } });
+    await until(() => s.changed.includes(V0.video), 'nfx.keep.changed');
+  });
+
+  it("a resumed job's hash list and playlist are spent from the hour; one had is not asked again", async () => {
+    const listSize = V0.files.get(V0.root)!.byteLength;
+    const playlistSha = playlistOf(V0, '720p');
+    const playlistSize = V0.files.get(playlistSha)!.byteLength;
+    let left = 0;
+    const b = fakeBudget({
+      allow: (bytes) => {
+        if (bytes > left) return false;
+        left -= bytes;
+        return true;
+      },
+    });
+    const s = await setup({ budget: b.budget, budgetRetryMs: 20 });
+    s.net.auto = true;
+    await begunBefore(s.store, V0);
+    resume(s.keeping, V0);
+    await sleep(60);
+    expect(s.net.fetched).toEqual([]);
+    expect(s.entry(V0)?.job).toEqual({ state: 'waiting' });
+    // Enough for the hash list alone.
+    left = listSize;
+    await until(() => s.net.fetched.length > 0, 'the hash list');
+    await sleep(60);
+    expect(s.net.fetched.map((f) => f.sha)).toEqual([V0.root]);
+    expect(b.spent).toEqual([listSize]);
+    expect(s.entry(V0)?.job).toEqual({ state: 'waiting' });
+    left = Number.MAX_SAFE_INTEGER;
+    await until(() => s.entry(V0)?.job?.state === 'held', 'held');
+    expect(s.net.fetched.map((f) => f.sha).filter((sha) => sha === V0.root)).toHaveLength(1);
+    expect(b.spent.slice(0, 2)).toEqual([listSize, playlistSize]);
+    expect(s.net.fetched[1]?.sha).toBe(playlistSha);
+
+    // A budget that cannot be saved fails the job, with nothing fetched.
+    const bad = {
+      spend: () => Promise.reject(new Error('disk full')),
+      flush: () => Promise.resolve(),
+    };
+    const f = await setup({ budget: bad as unknown as KeepBudget });
+    f.net.auto = true;
+    await begunBefore(f.store, V0);
+    resume(f.keeping, V0);
+    await until(() => f.entry(V0)?.job?.state === 'failed', 'failed');
+    expect(f.entry(V0)?.job).toEqual({ state: 'failed', error: 'store' });
+    expect(f.net.fetched).toEqual([]);
+  });
+
+  it('the younger of two resumed jobs waits for its turn before its playlist too', async () => {
+    const s = await setup();
+    for (const v of [V0, V1]) {
+      await begunBefore(s.store, v);
+      resume(s.keeping, v);
+    }
+    await until(() => s.net.calls.length === 2, 'two hash lists');
+    s.playing(true);
+    for (const c of s.net.calls.filter((x) => x.video === V1.video)) c.resolve();
+    await sleep(30);
+    expect(s.net.inFlight()).toEqual([V0.video]);
+    expect(s.net.fetched.map((x) => x.sha)).toEqual([V1.root]);
+    await s.net.finish(s.store, V0);
+    await s.net.finish(s.store, V1);
+  });
+
+  it('off and on again while a run still closes: one run at a time, and the new one can be stopped', async () => {
+    const s = await setup();
+    await keepAndClose(s.keeping, V0);
+    await until(() => s.net.calls.length === 1, 'a fetch');
+    const closing = gate();
+    s.net.closeGate = closing.wait;
+    s.keeping.setOn(false);
+    await until(() => s.entry(V0)?.job?.state === 'waiting', 'put back');
+    s.keeping.setOn(true);
+    await sleep(30);
+    // Its last run has not gone yet.
+    expect(s.net.calls).toEqual([]);
+    s.net.closeGate = null;
+    closing.open();
+    await until(() => s.net.calls.length === 1, 'a fetch again');
+    expect(s.entry(V0)?.job).toEqual({ state: 'fetching' });
+    s.keeping.setOn(false);
+    await until(() => s.entry(V0)?.job?.state === 'waiting', 'put back again');
+    expect(s.net.calls).toEqual([]);
+    s.keeping.setOn(true);
+    await until(() => s.net.calls.length === 1, 'a fetch once more');
+    // A drop stops it as well.
+    expect(await s.keeping.drop(V0.video, 'watched')).toBe(true);
+    await until(() => s.net.calls.length === 0, 'stopped');
+    expect(s.keeping.list()).toEqual([]);
   });
 });

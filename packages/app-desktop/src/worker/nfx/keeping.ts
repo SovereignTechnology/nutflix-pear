@@ -6,19 +6,22 @@
  * - `nfx.play.keep` (`keepPlay`): for `watched`, only once the play has been open a minute by the
  *   worker's monotonic clock and its player has read a minute of media. The host counts played
  *   seconds too; this is the worker's own check. A video not kept yet takes one of the hour's
- *   starts (`KeepBudget`), or the keep is refused `rate-limited`.
+ *   starts (`KeepBudget`), or the keep is refused `rate-limited`. Keeps of one video are admitted
+ *   one after another, so two at once take one start.
  * - The keep begins at once (`NfxStore.beginKeep`: its files named and counted against the cap,
  *   the hash list and playlist written). The play's spooled files go to the store when it
  *   closes, before its spool is deleted; the rest are fetched after that, by a job over the
  *   play's sources. Nothing is fetched for a keep while its own play is open: the player fetches
- *   those files itself, and fetching each twice would only compete for the same seeders.
+ *   those files itself, and fetching each twice would only compete for the same seeders. (A job
+ *   already fetching when another play of its video asks goes on, and takes that play's files.)
  * - At most `MAX_KEEP_JOBS` jobs run at once, the rest wait in order. While any play is open only
  *   the oldest running job goes on (a job fetches one file at a time); the other waits at its next
  *   file, and no job starts.
  * - A job fetches through `NfxWatching.fetcherFor` (built as a play's fetcher is, and outliving
  *   the play). Each file is checked by its transport and again by the store; one larger than
  *   `MAX_NFX_PLAY_FILE_BYTES` is refused before it is fetched. Its bytes are spent from the hour's
- *   budget first; with none left the job waits and is tried again later.
+ *   budget first (a resumed job's hash list and playlist too); with none left the job waits and is
+ *   tried again later.
  * - After a restart a filling record is resumed only when the host names sources for it
  *   (`nfx.keep.resume`), never on its own; a failed job is retried the same way.
  * - Dropping a video's last reason (`nfx.keep.drop`) stops its job first, so a job never brings
@@ -112,6 +115,8 @@ interface Job {
   readonly seq: number;
   sources: NfxSources;
   begin: JobBegin | null;
+  /** A resumed job's hash list, verified, while its playlist is still to be fetched. */
+  hashList: Uint8Array | null;
   state: JobState;
   error: NfxKeepFailure | null;
   /** The plays (session ids) it waits for. */
@@ -222,6 +227,8 @@ export class NfxKeeping {
   private readonly eventMs: number;
   /** By video address: at most one job each. */
   private readonly jobs = new Map<string, Job>();
+  /** By video address: the last keep being admitted; settles (never rejects) when it is done. */
+  private readonly admitting = new Map<string, Promise<void>>();
   private queue: Job[] = [];
   /** In the order they started: the first may go on while a play is open. */
   private running: Job[] = [];
@@ -248,6 +255,26 @@ export class NfxKeeping {
     play: NfxPlayKeep,
     reason: NfxKeepReason,
   ): Promise<{ readonly state: NfxKeepStateWire }> {
+    // One at a time per video: the second keep of a new one sees the first's record.
+    const key = play.sources.video.toString();
+    const before = this.admitting.get(key) ?? Promise.resolve();
+    const mine = before.then(() => this.admit(play, reason));
+    const done = mine.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.admitting.set(key, done);
+    try {
+      return await mine;
+    } finally {
+      if (this.admitting.get(key) === done) this.admitting.delete(key);
+    }
+  }
+
+  private async admit(
+    play: NfxPlayKeep,
+    reason: NfxKeepReason,
+  ): Promise<{ readonly state: NfxKeepStateWire }> {
     this.assertOn();
     if (
       reason === 'watched' &&
@@ -267,6 +294,8 @@ export class NfxKeeping {
       const started = await this.d.budget.start().catch(() => null);
       if (started === null) fail('backend-down', 'could not save the keep budget');
       if (!started) fail('rate-limited', 'no more new videos may be kept within this hour');
+      // Switched off while that was saved: nothing begins (the start stays counted).
+      this.assertOn();
     }
     const begun = await store.beginKeep({
       video,
@@ -290,8 +319,9 @@ export class NfxKeeping {
       });
       this.jobs.set(key, job);
     }
-    // A job not started yet waits for this play too; one started takes its spool all the same.
-    const waiting = job.state === 'play' ? job : null;
+    // A job not fetching now waits for this play too, out of the line if it was in it; one that
+    // is fetching takes the play's spool all the same.
+    const waiting = job.state === 'running' ? null : job;
     const { fillId } = begun;
     const handed = play.keepOnClose(async (spool) => {
       try {
@@ -301,8 +331,8 @@ export class NfxKeeping {
       }
     });
     if (waiting !== null) {
-      if (handed) waiting.plays.add(play.sid);
-      else if (waiting.plays.size === 0) this.enqueue(waiting);
+      if (handed) this.waitFor(waiting, play.sid);
+      else if (waiting.state === 'play' && waiting.plays.size === 0) this.enqueue(waiting);
     }
     return { state: 'filling' };
   }
@@ -436,6 +466,7 @@ export class NfxKeeping {
       seq: this.seq++,
       sources,
       begin,
+      hashList: null,
       state,
       error: null,
       plays: new Set(),
@@ -443,6 +474,15 @@ export class NfxKeeping {
       stopping: null,
       done: null,
     };
+  }
+
+  /** `job` starts only once play `sid` has closed. */
+  private waitFor(job: Job, sid: string): void {
+    job.plays.add(sid);
+    if (job.state === 'play') return;
+    this.queue = this.queue.filter((j) => j !== job);
+    job.state = 'play';
+    this.changed(job.key);
   }
 
   /** Play `sid`, which `job` waited for, closed: the job starts once the last one has. */
@@ -463,6 +503,7 @@ export class NfxKeeping {
       const bytes = await spool.read(sha);
       if (bytes === null) continue;
       const put = await this.d.store.putKeptFile(video, fillId, sha, bytes);
+      if (put.ok) this.changed(video.toString());
       // No longer this fill (dropped, begun again, or held meanwhile): nothing more to take.
       if (!put.ok && put.error === 'unknown') return;
     }
@@ -492,8 +533,12 @@ export class NfxKeeping {
     this.releaseTurns();
     if (this.closing !== null || !this.on) return;
     while (this.running.length < this.limit()) {
-      const job = this.queue.shift();
+      // A job put back while its last run still closes starts again only once that run is gone:
+      // the two would share one stop and one place among the running.
+      const at = this.queue.findIndex((j) => j.abort === null);
+      const job = this.queue[at];
       if (job === undefined) return;
+      this.queue.splice(at, 1);
       this.start(job);
     }
   }
@@ -542,10 +587,13 @@ export class NfxKeeping {
     try {
       let begin = job.begin;
       if (begin === null) {
-        await this.turn(job);
-        const got = await this.fetchBegin(job, fetcher);
+        const got = await this.fetchBegin(job, fetcher, signal);
         if (signal.aborted) {
           this.stopped(job);
+          return;
+        }
+        if (got === 'budget') {
+          this.settle(job, 'budget');
           return;
         }
         if (typeof got === 'string') {
@@ -554,6 +602,7 @@ export class NfxKeeping {
         }
         begin = got;
         job.begin = got;
+        job.hashList = null;
       } else {
         fetcher.learn?.(job.root, begin.hashListBytes);
         fetcher.learn?.(begin.playlistSha, begin.playlistBytes);
@@ -595,27 +644,57 @@ export class NfxKeeping {
 
   /**
    * A resumed job's hash list and playlist, from its sources: the hash list checked against the
-   * manifest, the playlist found in it (the store checks both again). Else why not.
+   * manifest, the playlist found in it (the store checks both again). Else why not; `budget`: the
+   * hour has no bytes left for the next one (a hash list had is not fetched again).
    */
-  private async fetchBegin(job: Job, fetcher: NfxFetcher): Promise<JobBegin | NfxKeepFailure> {
+  private async fetchBegin(
+    job: Job,
+    fetcher: NfxFetcher,
+    signal: KeepSignal,
+  ): Promise<JobBegin | NfxKeepFailure | 'budget'> {
     const size = this.d.store.keptOf(job.video)?.meta.find((f) => f.sha256 === job.root)?.size;
     if (size === undefined) return 'store';
-    let hashListBytes: Uint8Array;
-    try {
-      hashListBytes = await fetcher.fetch(job.root, size, true);
-    } catch {
-      return 'fetch';
-    }
+    let hashListBytes = job.hashList;
+    if (hashListBytes === null) {
+      const got = await this.fetchMeta(job, fetcher, signal, job.root, size);
+      if (typeof got === 'string') return got;
+      hashListBytes = got;
+    } else fetcher.learn?.(job.root, hashListBytes);
     const verified = nfx.verifyHashList(hashListBytes, job.root, job.video, BigInt(job.segs));
     if (!verified.ok) return 'invalid';
+    job.hashList = hashListBytes;
     const list = verified.value;
     const rendition = list.renditions.find((r) => r.id === job.rendition);
     const entry = list.files.find((f) => f.role === 'playlist' && f.name === rendition?.playlist);
     if (entry === undefined) return 'invalid';
     if (entry.size > BigInt(this.maxFileBytes)) return 'too-large';
+    const got = await this.fetchMeta(job, fetcher, signal, entry.sha256, Number(entry.size));
+    if (typeof got === 'string') return got;
+    return { hashListBytes, playlistSha: entry.sha256, playlistBytes: got };
+  }
+
+  /** One of those two files: in the job's turn, and spent from the hour's budget first. */
+  private async fetchMeta(
+    job: Job,
+    fetcher: NfxFetcher,
+    signal: KeepSignal,
+    sha: string,
+    size: number,
+  ): Promise<Uint8Array | NfxKeepFailure | 'budget'> {
+    // Stopped: `run` reads the signal before this answer.
+    const stopped = (): boolean => signal.aborted;
+    await this.turn(job);
+    if (stopped()) return 'fetch';
+    let spent: boolean;
     try {
-      const playlistBytes = await fetcher.fetch(entry.sha256, Number(entry.size), true);
-      return { hashListBytes, playlistSha: entry.sha256, playlistBytes };
+      spent = await this.d.budget.spend(size);
+    } catch {
+      return 'store';
+    }
+    if (!spent) return 'budget';
+    if (stopped()) return 'fetch';
+    try {
+      return await fetcher.fetch(sha, size, true);
     } catch {
       return 'fetch';
     }
@@ -691,7 +770,10 @@ export class NfxKeeping {
     if (this.jobs.get(job.key) !== job || this.closing !== null) return;
     job.state = state;
     job.error = error;
-    if (state === 'held' || state === 'failed') job.begin = null;
+    if (state === 'held' || state === 'failed') {
+      job.begin = null;
+      job.hashList = null;
+    }
     if (state === 'queued') this.insert(job);
     if (state === 'budget') this.retryLater();
     this.changed(job.key);

@@ -88,6 +88,8 @@ export const MAX_NFX_PLAY_FILE_BYTES = 64 * 1024 * 1024;
 export const NFX_FETCH_CONCURRENCY = 4;
 /** How long a read waits for a segment that has not arrived yet. */
 export const NFX_READ_WAIT_MS = 30_000;
+/** NFX-18: stretches read of one segment that are remembered; one more, apart, is not counted. */
+const MAX_READ_RANGES = 64;
 /** Segments past the one being read that are always fetched, whatever `prefetchSeconds` says. */
 const MIN_AHEAD_SEGMENTS = 2;
 
@@ -200,8 +202,10 @@ export class NfxWatchSession {
   private dirReady: Promise<void> | null = null;
   /** NFX-18: set once `open` answered. */
   private kept: NfxWatchKeepable | null = null;
-  /** NFX-18: the segments the player has read, and their media time in all (ms). */
+  /** NFX-18: the segments the player has read whole, and their media time in all (ms). */
   private readonly readSegments = new Set<number>();
+  /** NFX-18: what it read of the others: stretches `[from, to)` that do not touch. */
+  private readonly readRanges = new Map<number, readonly (readonly [number, number])[]>();
   private readMs = 0;
   /** NFX-18: takes the spooled files at `close`, before the spool goes. */
   private handOver: ((spool: NfxSpool) => Promise<void>) | null = null;
@@ -264,7 +268,7 @@ export class NfxWatchSession {
     return this.kept;
   }
 
-  /** NFX-18: the media the player has read (ms): each segment read counted once, by duration. */
+  /** NFX-18: the media the player has read (ms): each segment read whole, once, by duration. */
   get mediaReadMs(): number {
     return this.readMs;
   }
@@ -410,7 +414,7 @@ export class NfxWatchSession {
         ? (await this.o.fs.readFile(path)).subarray(offset, offset + piece.length)
         : await this.o.fs.readRange(path, offset, piece.length);
     if (bytes.byteLength !== piece.length) throw new Error('nfx: a short read from the spool');
-    if (i !== undefined) this.countRead(i);
+    if (i !== undefined) this.countRead(i, piece.offset, piece.length, part.size);
     return bytes;
   }
 
@@ -457,9 +461,27 @@ export class NfxWatchSession {
     }
   }
 
-  /** NFX-18: the player read segment `i`; its media time counts once. */
-  private countRead(i: number): void {
+  /**
+   * NFX-18: the player read `length` bytes at `offset` of segment `i`, of `size` bytes; its media
+   * time counts once every byte has been read.
+   */
+  private countRead(i: number, offset: number, length: number, size: number): void {
     if (this.readSegments.has(i)) return;
+    let from = offset;
+    let to = offset + length;
+    const apart: (readonly [number, number])[] = [];
+    for (const r of this.readRanges.get(i) ?? []) {
+      if (r[1] < from || r[0] > to) apart.push(r);
+      else {
+        from = Math.min(from, r[0]);
+        to = Math.max(to, r[1]);
+      }
+    }
+    if (from > 0 || to < size) {
+      if (apart.length < MAX_READ_RANGES) this.readRanges.set(i, [...apart, [from, to]]);
+      return;
+    }
+    this.readRanges.delete(i);
     this.readSegments.add(i);
     this.readMs += this.plan?.segments[i]?.durMs ?? 0;
   }
