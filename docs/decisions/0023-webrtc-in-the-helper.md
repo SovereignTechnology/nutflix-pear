@@ -98,7 +98,9 @@ trickle candidates), and both directions.
   position; the host adds the Nostr signaling once nfx #71 defines it.
 - Settings gain a WebRTC switch, on by default, with a disclosure: browser peers see the user's
   IP address, and so does the network's STUN server, which the helper asks every 25 s while its
-  WebRTC side runs (contracts v17: `NfxSettings.webrtc?`, `stunServers?`). The side starts only
+  WebRTC side runs (contracts v17: `NfxSettings.webrtc?`, `stunServers?`). Since 2026-11-30 the
+  default list also names two public servers (ADR 0022 item 4, as amended that day), asked in the
+  same round. A stored list is kept; settings without one take the default. The side starts only
   with a helper to run it and a relay to signal on: without signaling nobody could reach it.
 - The signaling relays learn which videos the user seeds or watches (a room key maps back to a
   rendition for anyone with the catalogue) and the user's IP address. They never see an SDP: it

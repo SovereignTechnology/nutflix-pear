@@ -275,22 +275,33 @@ impl RtcHandle {
             }
             Some(_) => return Err(fail("bad-request", "root must be absolute")),
         };
-        let mut servers = Vec::new();
         for s in &cfg.stun {
             if s.len() > 300 || !s.contains(':') {
                 return Err(fail("bad-request", format!("{s:?} is not host:port")));
             }
-            // A name that does not resolve (in time) is skipped: the side still starts, without
-            // a mapping.
-            if let Ok(Ok(mut addrs)) =
-                tokio::time::timeout(DNS_WAIT, tokio::net::lookup_host(s.as_str())).await
-                && let Some(a) = addrs.next()
-            {
-                servers.push(a);
-            }
         }
-        let local = local_addr(cfg.bind, servers.first().copied())?;
-        servers.retain(|s| s.is_ipv4() == local.is_ipv4());
+        // All names at once, in the order given: one that does not resolve (in time) is skipped
+        // and delays the start by DNS_WAIT at most, however many do. The side still starts,
+        // without a mapping.
+        let lookups: Vec<_> = cfg
+            .stun
+            .iter()
+            .cloned()
+            .map(|s| {
+                tokio::spawn(async move {
+                    match tokio::time::timeout(DNS_WAIT, tokio::net::lookup_host(s)).await {
+                        Ok(Ok(addrs)) => addrs.collect::<Vec<_>>(),
+                        _ => Vec::new(),
+                    }
+                })
+            })
+            .collect();
+        let mut resolved = Vec::with_capacity(lookups.len());
+        for l in lookups {
+            resolved.push(l.await.unwrap_or_default());
+        }
+        let local = local_addr(cfg.bind, resolved.iter().flatten().next().copied())?;
+        let servers = servers_for(&resolved, local.is_ipv4());
         let socket = UdpSocket::bind(local)
             .await
             .map_err(|e| fail("io", format!("bind: {e}")))?;
@@ -544,6 +555,16 @@ fn local_addr(
         .map_err(|e| fail("io", format!("route: {e}")))?
         .ip();
     Ok(SocketAddr::new(ip, port))
+}
+
+/// The address to ask at each STUN server: its first one the socket can reach (one socket, one
+/// family). Keeping only a name's first address would drop every server that lists IPv6 first
+/// when the socket is IPv4, and with it the servers meant to stand in for one that is down.
+fn servers_for(resolved: &[Vec<SocketAddr>], v4: bool) -> Vec<SocketAddr> {
+    resolved
+        .iter()
+        .filter_map(|addrs| addrs.iter().find(|a| a.is_ipv4() == v4).copied())
+        .collect()
 }
 
 /// One round of Binding requests at start, waiting up to [`STUN_WAIT`] for the first answer.

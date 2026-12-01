@@ -9,6 +9,13 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ### Changed
 
+- **STUN is a list** (ADR 0022 item 4, amended; the maintainer's decision of 2026-11-26). The web
+  client, and the desktop app's default, ask `relay.nutflix.xyz:3478` and then two public servers,
+  `stun.cloudflare.com:3478` and `stun.l.google.com:19302`, so a viewer behind a home router can
+  still be reached when ours is down. Those two third parties see your IP address; Settings says so.
+  A list already saved in the app's settings is kept; settings without one take the new default.
+  The desktop helper now resolves the names at once and asks each server in the socket's address
+  family, so one that is down or dual-stack no longer costs the others.
 - **The web client takes its video from peers first** (ADR 0025, the maintainer's decision of
   2026-11-26). On web.nutflix.xyz and the nsite, each segment comes over WebRTC from a peer that
   holds it, and over HTTPS only as a rescue, when no peer delivers it in time. Stats for nerds
@@ -31,6 +38,16 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   app's own DHT node and on the paid swarm's when free videos use it. The iroh helper already gave
   out none. The cost: two apps on one machine, or two machines behind a router without NAT
   loopback, may not reach each other over HyperDHT, and use another source.
+
+### CI
+
+- **The interop runs judge the app against nfx 0.1.4** (nfx 78eb6a8, the commit cut for it):
+  `nfx-exit`, `nfx-exit-two-host` and `spike-iroh` build nfxd from it, where they built 0.1.2's
+  (491d35e). The app and its tests are unchanged.
+- **`nfx-web-e2e` moves to the same nfx commit.** It runs nfx's own web player against that nfxd, so
+  it judges nfx and not this app. All four workflows check nfx out as
+  `SovereignTechnology/nutflix`, the repository's name since its 2026-11-26 rename. The toolchain
+  (Rust 1.98.0) and wasm-pack (0.15.1) are the ones that commit's own CI pins, unchanged.
 
 ## [0.1.4] - 2026-11-26
 

@@ -173,7 +173,9 @@ belongs to one swarm, the NFX-10 §2 stream swarm id the worker gives. The `rtc-
 - **`rtc-init`** binds `bind`, or, without a specific IP there, the address the default route to
   the first STUN server leaves from (found without sending anything). It sends one Binding request
   to each STUN server from that socket and waits up to 3 s for an answer; the mapping is refreshed
-  every 25 s (every 3 s while unknown). A STUN name that does not resolve in 3 s is skipped.
+  every 25 s (every 3 s while unknown). The first answer is the mapping, so a server that is down
+  costs nothing while another answers. The names are resolved at once; one that does not resolve in
+  3 s is skipped, and each is asked at its first address of the socket's family.
   `rtc-stop` closes every connection at once; requests still in flight then fail `not-ready`.
 - **Serving.** `rtc-serve` names, per segment id (its position after `#EXTINF` in the rendition
   playlist, NFX-10 §2), the file that holds it and its size; page a long table with `append`

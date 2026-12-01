@@ -120,6 +120,8 @@ export async function keepRendition(input: KeepJobInput): Promise<KeepJobResult>
       if (put.error !== 'mismatch') return failed(put.error, put.message);
     }
     if (aborted()) return stopped('aborted');
+    // Arrived meanwhile from elsewhere (a play's spool at its close): nothing to pay or fetch.
+    if (!store.keepMissing(video).some((f) => f.sha256 === file.sha256)) continue;
     try {
       if (input.spend !== undefined && !(await input.spend(file.size))) {
         return stopped(aborted() ? 'aborted' : 'budget');
