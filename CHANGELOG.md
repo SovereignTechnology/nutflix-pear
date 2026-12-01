@@ -33,10 +33,12 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 ### CI
 
 - **The interop runs judge the app against nfx 0.1.4** (nfx 78eb6a8, the commit cut for it):
-  `nfx-exit`, `nfx-exit-two-host`, `spike-iroh` and `nfx-web-e2e` build nfxd from it, where they
-  built 0.1.2's (491d35e). They check nfx out as `SovereignTechnology/nutflix`, the repository's
-  name since its 2026-11-26 rename. The toolchain (Rust 1.98.0) and wasm-pack (0.15.1) are the ones
-  that commit's own CI pins, unchanged. The app and its tests are unchanged.
+  `nfx-exit`, `nfx-exit-two-host` and `spike-iroh` build nfxd from it, where they built 0.1.2's
+  (491d35e). The app and its tests are unchanged.
+- **`nfx-web-e2e` moves to the same nfx commit.** It runs nfx's own web player against that nfxd, so
+  it judges nfx and not this app. All four workflows check nfx out as
+  `SovereignTechnology/nutflix`, the repository's name since its 2026-11-26 rename. The toolchain
+  (Rust 1.98.0) and wasm-pack (0.15.1) are the ones that commit's own CI pins, unchanged.
 
 ## [0.1.4] - 2026-11-26
 
