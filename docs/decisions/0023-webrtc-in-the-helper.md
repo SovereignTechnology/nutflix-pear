@@ -51,11 +51,15 @@ trickle candidates), and both directions.
      downloaded, NFX-18) is not what it published. Each kept room has a key of its own; the
      per-run key stays for published videos, which the beacons list anyway. A kept room is left
      without a `disconnect` (its presence runs out within 90 s, its connections end at once) and
-     joined at a random point of a round, and each of its presence events leaves up to a second
-     late at random, since several keys moving in one second, or on one beat, tell an observer
-     they are one app's. Not hidden: the list of rooms from the signaling relays themselves
-     (one subscription, one connection), the address from a peer that connects in several rooms,
-     and the timing of an app start, when its keys appear within about half a minute.
+     joined at a random point of a round, since several keys moving in one second tell an
+     observer they are one app's. For the same reason every event of presence, of whichever key,
+     leaves up to a second late by a draw of its own (the clock's one-second beat would be common
+     to all keys of one app), except a play's first `connect`, which goes when the user opens the
+     play, and the goodbyes of a stop; and a published room that only lost its place to a play is
+     left without a `disconnect`. Not hidden: the list of rooms from the signaling relays
+     themselves (one subscription, one connection), the address from a peer that connects in
+     several rooms, and timing to the second: an app start, when its keys appear within about
+     half a minute, and a play that begins as another ends.
    - **An open room is treated as hostile.** Anyone can derive a room and sign valid events in
      it with any number of keys. So every negotiation that ends unopened costs its peer a
      backoff; worker calls come from token buckets, one set for this side's offers and one for

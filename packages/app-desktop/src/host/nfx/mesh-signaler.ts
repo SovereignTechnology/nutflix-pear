@@ -11,8 +11,9 @@
  *   they published, to their other plays or to what else they keep, for anyone reading the
  *   relays. This does not hide it from the relays themselves (one subscription lists every room,
  *   on one connection), from a peer that connects in several rooms (one address), or from
- *   timing (fresh keys appear together when the app starts). Every event is signed when it is
- *   sent.
+ *   timing to the second (fresh keys appear together when the app starts; a play that begins as
+ *   another ends shows one key leave and one arrive). Every event is signed when it is sent; a
+ *   `disconnect` up to a second before.
  * - **Rooms** (one per stream swarm): the rendition of each open play session first, then the
  *   swarms the worker serves (`nfx.rtc.swarms`), at most `MAX_ROOMS`. No room is joined, and
  *   nothing is published, unless the host started the signaler (WebRTC on, a helper, a relay).
@@ -23,10 +24,12 @@
  *   are taken once here, by id, only after they verified.
  * - **Presence:** `connect` on joining a room and then every 20 to 30 s, to the relays it can
  *   hear on; `disconnect` on leaving and at `stop` (best effort, to the relays last used), but
- *   never from a kept room: goodbyes of several keys in one second would tie them together, so
- *   its presence runs out instead (within 90 s; its connections end at once). A kept room's
- *   presence also leaves up to a second late, at random: the clock's own beat would show on all
- *   of them. Each
+ *   never from a kept room (goodbyes of several keys in one second would tie them together) nor
+ *   from a seeded room that only lost its place to a play (the two would speak at once): that
+ *   presence runs out instead (within 90 s; its connections end at once). Everything of it leaves
+ *   up to a second late, each event by its own draw: the clock's own beat would show on every key
+ *   of this app. The exceptions are a play's first `connect`, sent when the user opens it and so
+ *   off that beat, and the goodbyes of `stop`. Each
  *   room keeps its own randomized beat, a seeding room's first `connect` waits a random part of a
  *   round, rooms that all fell due together (a suspended machine, no relay) are spread again, and
  *   at `stop` only one key speaks: sessions of one app must not be told together by their timing.
@@ -84,8 +87,11 @@ export const DIRECTED_WINDOW_S = 30;
 export const PRESENCE_EVERY_S = 30;
 /** A round of presence comes up to this much early, at random per room and round. */
 export const PRESENCE_JITTER_S = 10;
-/** A kept room's presence goes out up to this much late, at random (milliseconds). */
-export const KEPT_DELAY_MS = 1000;
+/**
+ * What the clock makes due goes out up to this much late, each event by its own draw
+ * (milliseconds). As long as the clock's step, so nothing of the step's phase shows.
+ */
+export const PRESENCE_DELAY_MS = 1000;
 /** Presence this overdue means the clock stood still: the rooms are spread again. */
 const PRESENCE_STALL_S = 2;
 export const ANSWER_TIMEOUT_S = 15;
@@ -216,7 +222,7 @@ interface Room {
   readonly answers: Bucket;
   /** Cancelled negotiations whose worker call has not settled (still counted in the caps). */
   readonly zombies: Set<Negotiation>;
-  /** When `connect` last went out (Unix seconds); `-Infinity` before the first. */
+  /** When `connect` last went out (Unix seconds); `-Infinity` before the first has. */
   announcedAt: number;
   /** When the next `connect` is due. */
   announceAt: number;
@@ -351,7 +357,8 @@ export class NfxMeshSignaler {
     // more than one is in use, only the seeding key says it (a play's presence just expires, and
     // a kept room's always does, see `leave`).
     const keys = new Set([...this.rooms.values()].map((r) => r.key));
-    for (const r of [...this.rooms.values()]) this.leave(r, keys.size === 1 || r.owner === SEED);
+    for (const r of [...this.rooms.values()])
+      this.leave(r, keys.size === 1 || r.owner === SEED ? 'now' : 'none');
     for (const s of this.subs.values()) s.off();
     this.subs.clear();
     this.peers.clear();
@@ -367,7 +374,7 @@ export class NfxMeshSignaler {
     if (!isPlay(sid)) return;
     this.playing.set(sid, swarm);
     // Announced at once: a play wants its peers now, not at the next second.
-    if (this.seedKey !== null) this.tick();
+    if (this.seedKey !== null) this.run(sid);
   }
 
   /** That play session closed: its room is left and its key wiped. */
@@ -421,6 +428,11 @@ export class NfxMeshSignaler {
 
   /** The clock: served swarms, subscriptions, presence, timeouts. Public so tests can drive it. */
   tick(): void {
+    this.run(null);
+  }
+
+  /** One step of the clock, or of a play session opened just now (`opened`). */
+  private run(opened: string | null): void {
     const seedKey = this.seedKey;
     if (seedKey === null) return;
     const now = this.d.now();
@@ -456,15 +468,17 @@ export class NfxMeshSignaler {
         if (late && (r.owner === KEPT || Number.isFinite(r.announcedAt)))
           r.announceAt = now + this.jitter(r.owner === KEPT ? PRESENCE_EVERY_S : PRESENCE_JITTER_S);
         if (now >= r.announceAt) {
-          r.announcedAt = now;
           r.announceAt = now + PRESENCE_EVERY_S - this.jitter(PRESENCE_JITTER_S);
-          if (r.owner === KEPT) {
-            // Signed when it goes; nothing goes from a room left meanwhile (its key is wiped).
-            this.delayed(() => {
-              if (this.rooms.get(r.room.key) === r)
-                this.send(hearing, () => r.key.presence('connect', r.room, this.d.now()));
-            });
-          } else this.send(hearing, () => r.key.presence('connect', r.room, now));
+          // Signed when it goes; nothing goes from a room left meanwhile (its key may be wiped).
+          const connect = (): void => {
+            if (this.rooms.get(r.room.key) !== r) return;
+            const at = this.d.now();
+            r.announcedAt = at;
+            this.send(hearing, () => r.key.presence('connect', r.room, at));
+          };
+          // The user's own moment shows nothing of the clock's beat; every other one would.
+          if (r.owner === opened && !Number.isFinite(r.announcedAt)) connect();
+          else this.delayed(connect);
         }
       }
       for (const [from, p] of r.presence) {
@@ -527,7 +541,10 @@ export class NfxMeshSignaler {
     for (const [k, r] of [...this.rooms]) {
       // Left, or to be joined again as another session (its play session closed).
       if (wanted.get(k)?.owner === r.owner) continue;
-      this.leave(r, true);
+      // A published room that only lost its place (a play took it) goes without a word: its key
+      // would speak as the play's does, and the beacons say whose key it is.
+      const pushedOut = r.owner === SEED && !wanted.has(k) && seededRooms.has(k);
+      this.leave(r, pushedOut ? 'none' : 'late');
       if (wanted.has(k)) handed.add(k);
     }
     for (const [k, w] of wanted) {
@@ -633,11 +650,12 @@ export class NfxMeshSignaler {
   }
 
   /**
-   * Leave a room: its connections and negotiations end, and a `disconnect` goes out. A kept
-   * room is left without one (many may be left at once, and goodbyes sent together would tie
-   * their keys together) and its key is wiped.
+   * Leave a room: its connections and negotiations end, and a `disconnect` goes out `now` or
+   * `late` (a random part of a second). A kept room is left without one whatever is asked (many
+   * may be left at once, and goodbyes sent together would tie their keys together) and its key
+   * is wiped.
    */
-  private leave(r: Room, tell: boolean): void {
+  private leave(r: Room, goodbye: 'now' | 'late' | 'none'): void {
     if (this.rooms.get(r.room.key) !== r) return;
     this.rooms.delete(r.room.key);
     for (const n of r.negotiations.values()) {
@@ -651,11 +669,23 @@ export class NfxMeshSignaler {
       return;
     }
     // Only where a `connect` went: a room never announced has nobody to tell.
-    if (!tell || !Number.isFinite(r.announcedAt)) return;
+    if (goodbye === 'none' || !Number.isFinite(r.announcedAt)) return;
     const relays = this.d.relays();
     const to = relays.length > 0 ? relays : this.relaysUsed;
-    const now = this.d.now();
-    if (to.length > 0) this.send(to, () => r.key.presence('disconnect', r.room, now));
+    if (to.length === 0) return;
+    const event = this.sign(() => r.key.presence('disconnect', r.room, this.d.now()));
+    if (event === null) return;
+    if (goodbye === 'now') {
+      this.put(to, event);
+      return;
+    }
+    // Signed already: a play's key is wiped as soon as its room is left. Not sent once this
+    // session has ended (only one key speaks then), nor after that key came back to the room.
+    const { seedKey } = this;
+    this.delayed(() => {
+      if (this.seedKey !== seedKey || this.rooms.get(r.room.key)?.key === r.key) return;
+      this.put(to, event);
+    });
   }
 
   /** The room key of `swarm` (derivation cached: it is a hash chain and a point multiplication). */
@@ -794,9 +824,9 @@ export class NfxMeshSignaler {
     return Math.min(below - 1, Math.max(0, Math.floor(x * below)));
   }
 
-  /** Runs `fn` after a random part of `KEPT_DELAY_MS`. */
+  /** Runs `fn` after a random part of `PRESENCE_DELAY_MS`. */
   private delayed(fn: () => void): void {
-    const ms = this.jitter(KEPT_DELAY_MS);
+    const ms = this.jitter(PRESENCE_DELAY_MS);
     const delay = this.d.timers?.delay;
     if (delay !== undefined) delay(fn, ms);
     else setTimeout(fn, ms).unref();
@@ -989,12 +1019,27 @@ export class NfxMeshSignaler {
     if (peer !== null) this.d.rtc.hangup(peer).catch(() => undefined);
   }
 
-  /** Sign now and send; a failure is the relays' and is not retried (the event would be stale). */
+  /** Sign now and send. */
   private send(relays: readonly RelayUrl[], make: () => NostrEvent): void {
+    const event = this.sign(make);
+    if (event !== null) this.put(relays, event);
+  }
+
+  private sign(make: () => NostrEvent): NostrEvent | null {
     try {
-      this.d.publish(relays, make()).catch(() => undefined);
+      return make();
     } catch {
       this.d.log.warn('nfx mesh: an event could not be signed');
+      return null;
+    }
+  }
+
+  /** A failure is the relays' and is not retried (the event would be stale). */
+  private put(relays: readonly RelayUrl[], event: NostrEvent): void {
+    try {
+      this.d.publish(relays, event).catch(() => undefined);
+    } catch {
+      this.d.log.warn('nfx mesh: an event could not be sent');
     }
   }
 }

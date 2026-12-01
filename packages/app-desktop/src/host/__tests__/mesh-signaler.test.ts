@@ -18,7 +18,6 @@ import {
   ANSWERED_TIMEOUT_S,
   BACKOFF_S,
   DIRECTED_PER_WINDOW,
-  KEPT_DELAY_MS,
   MAX_EVENTS_PER_S,
   MAX_PENDING_ANSWERS,
   MAX_PENDING_OFFERS,
@@ -27,6 +26,7 @@ import {
   MAX_ROOMS,
   NfxMeshSignaler,
   OPEN_TIMEOUT_S,
+  PRESENCE_DELAY_MS,
   PRESENCE_EVERY_S,
   PRESENCE_JITTER_S,
   ROOM_CALL_BURST,
@@ -242,6 +242,15 @@ const sent = (w: World, t: string, by?: string): NostrEvent[] =>
     );
 
 const roomOf = (e: NostrEvent): string | undefined => e.tags.find((t) => t[0] === 'P')?.[1];
+
+/** From now on delayed sends wait here instead of running at once. */
+function holdDelays(w: World): { readonly fn: () => void; readonly ms: number }[] {
+  const waiting: { readonly fn: () => void; readonly ms: number }[] = [];
+  w.delay = (fn, ms) => {
+    waiting.push({ fn, ms });
+  };
+  return waiting;
+}
 
 describe('NfxMeshSignaler: two sessions meet (NFX-10 §6.6)', () => {
   it('announce, the lower key offers, the higher answers, and both hand the SDP to the worker', async () => {
@@ -1073,47 +1082,227 @@ describe('NfxMeshSignaler rooms, keys and relays', () => {
     s.stop();
   });
 
-  it('a kept room’s presence goes out up to a second late, and not at all once the room is left', async () => {
+  it('a room’s presence goes out up to a second late, and not at all once the room is left', async () => {
     const w = world();
     const { s, rtc, log } = signalerIn(w, 'me');
     const mine = `${SWARM}-published`;
+    const pulled = `${SWARM}-published-2`;
     const one = `${SWARM}-kept-1`;
     const two = `${SWARM}-kept-2`;
-    rtc.served = [mine, one, two];
+    rtc.served = [mine, pulled, one, two];
     rtc.kept = [one, two];
-    const waiting: { readonly fn: () => void; readonly ms: number }[] = [];
-    w.delay = (fn, ms) => {
-      waiting.push({ fn, ms });
-    };
+    const waiting = holdDelays(w);
     s.start();
     await settle();
     w.random = 0.999;
     s.tick();
-    // The published room's presence is out; the kept rooms' wait their own part of a second.
-    expect(sent(w, 'connect').map((e) => e.pubkey)).toEqual([s.pubkey]);
-    expect(waiting.map((x) => x.ms)).toEqual([KEPT_DELAY_MS - 1, KEPT_DELAY_MS - 1]);
-    const key = s.keyIn(one);
+    // Each waits its own part of a second, published or kept.
+    expect(sent(w, 'connect')).toEqual([]);
+    expect(waiting.map((x) => x.ms)).toEqual(Array(4).fill(PRESENCE_DELAY_MS - 1));
+    const [first, second, third, fourth] = waiting;
     // Signed with the time it goes out, not the time it was due.
     w.now += 1;
-    waiting[0]!.fn();
-    const connects = sent(w, 'connect', key!);
-    expect(connects.map((e) => e.created_at)).toEqual([w.now]);
-    // Two is removed before its presence goes: nothing is sent for it.
+    first!.fn();
+    third!.fn();
+    expect(sent(w, 'connect').map((e) => [e.pubkey, roomOf(e), e.created_at])).toEqual([
+      [s.pubkey, nfx.meshRoom(mine).key, w.now],
+      [s.keyIn(one), nfx.meshRoom(one).key, w.now],
+    ]);
+    // The others are removed before their presence goes: nothing is sent for them, not even a
+    // goodbye for what was never announced.
     rtc.served = [mine, one];
     rtc.kept = [one];
     w.now += SWARMS_EVERY_S;
     s.tick();
     await settle();
-    const gone = s.keyIn(two);
-    expect(gone).toBeNull();
-    const before = sent(w, 'connect').length;
-    waiting[1]!.fn();
-    expect(sent(w, 'connect')).toHaveLength(before);
+    expect([s.keyIn(pulled), s.keyIn(two)]).toEqual([null, null]);
+    second!.fn();
+    fourth!.fn();
+    expect(sent(w, 'connect')).toHaveLength(2);
+    expect(sent(w, 'disconnect')).toEqual([]);
     s.stop();
     for (const x of waiting) x.fn();
-    expect(sent(w, 'connect')).toHaveLength(before);
+    expect(sent(w, 'connect')).toHaveLength(2);
     // Nor was one tried with a wiped key.
     expect(log.lines.filter((e) => e.level === 'warn')).toEqual([]);
+  });
+
+  it('nothing leaves on the clock’s beat: every key’s presence takes a draw of its own, all over the second', async () => {
+    const w = world();
+    const { s, rtc } = signalerIn(w, 'me');
+    const mine = `${SWARM}-published`;
+    const held = `${SWARM}-kept`;
+    rtc.served = [mine, held];
+    rtc.kept = [held];
+    /** Session key → how late each of its events was. */
+    const late = new Map<string, number[]>();
+    w.delay = (fn, ms) => {
+      const before = w.pool.published.length;
+      fn();
+      for (const p of w.pool.published.slice(before))
+        late.set(p.event.pubkey, [...(late.get(p.event.pubkey) ?? []), ms]);
+    };
+    s.play('sid', SWARM);
+    s.start();
+    await settle();
+    // A fixed sequence that covers [0, 1) evenly.
+    let x = 0;
+    Object.defineProperty(w, 'random', {
+      get: () => {
+        x = (x + 0.618034) % 1;
+        return x;
+      },
+    });
+    for (let i = 0; i < 40 * PRESENCE_EVERY_S; i += 1) {
+      w.now += 1;
+      s.tick();
+    }
+    await settle();
+    const all = sent(w, 'connect').length;
+    expect([...late.values()].reduce((n, ms) => n + ms.length, 0)).toBe(all);
+    expect([...late.keys()].sort()).toEqual([s.pubkey!, s.keyIn(held)!, s.keyIn(SWARM)!].sort());
+    for (const ms of late.values()) {
+      expect(ms.length).toBeGreaterThan(30);
+      // In each tenth of the second, and never past it.
+      expect(new Set(ms.map((v) => Math.floor(v / (PRESENCE_DELAY_MS / 10)))).size).toBe(10);
+      expect(Math.max(...ms)).toBeLessThan(PRESENCE_DELAY_MS);
+    }
+    s.stop();
+  });
+
+  it('only a play’s first hello goes at once, when the user opens it; what else is due then waits', async () => {
+    const w = world();
+    const { s, rtc } = signalerIn(w, 'me');
+    const mine = `${SWARM}-published`;
+    const early = `${SWARM}-early`;
+    rtc.served = [mine];
+    const waiting = holdDelays(w);
+    s.play('before', early);
+    s.start();
+    await settle();
+    // Opened before the start: it goes with the clock, so it waits as well.
+    expect(sent(w, 'connect')).toEqual([]);
+    expect(waiting).toHaveLength(1);
+    s.play('sid', SWARM);
+    const key = s.keyIn(SWARM)!;
+    expect(sent(w, 'connect').map((e) => e.pubkey)).toEqual([key]);
+    // The published room fell due in that same call: not sent with it.
+    expect(waiting).toHaveLength(2);
+    // The play's second round waits like any other, even when the session says again it plays.
+    w.now += PRESENCE_EVERY_S;
+    s.play('sid', SWARM);
+    expect(sent(w, 'connect', key)).toHaveLength(1);
+    for (const x of waiting.splice(0)) x.fn();
+    expect(sent(w, 'connect', key)).toHaveLength(2);
+    // Opened again by another session while its room stands: nothing more is said.
+    const said = sent(w, 'connect').length;
+    s.play('again', SWARM);
+    expect(sent(w, 'connect')).toHaveLength(said);
+    s.stop();
+  });
+
+  it('a goodbye goes up to a second late, not after the session ended, nor once its key is back', async () => {
+    const w = world();
+    const { s, rtc, log } = signalerIn(w, 'me');
+    const mine = `${SWARM}-published`;
+    const back = `${SWARM}-back`;
+    rtc.served = [mine, back];
+    s.play('sid', SWARM);
+    s.start();
+    await settle();
+    s.tick();
+    await settle();
+    expect(sent(w, 'connect')).toHaveLength(3);
+    const key = s.keyIn(SWARM)!;
+    const waiting = holdDelays(w);
+    w.random = 0.25;
+    // The play's key is wiped at once; its goodbye was signed before that.
+    const closed = w.now;
+    s.unplay('sid');
+    expect(sent(w, 'disconnect')).toEqual([]);
+    expect(waiting.map((x) => x.ms)).toEqual([PRESENCE_DELAY_MS / 4]);
+    w.now += 1;
+    for (const x of waiting.splice(0)) x.fn();
+    expect(sent(w, 'disconnect').map((e) => [e.pubkey, roomOf(e), e.created_at])).toEqual([
+      [key, ROOM.key, closed],
+    ]);
+    // A published video goes and is back before its goodbye went: the goodbye would end it again.
+    const round = async (served: readonly string[]): Promise<void> => {
+      rtc.served = [...served];
+      w.now += SWARMS_EVERY_S;
+      // Presence waits for nothing here: only goodbyes are held.
+      const hold = w.delay;
+      w.delay = () => undefined;
+      s.tick();
+      w.delay = hold;
+      await settle();
+    };
+    await round([mine]);
+    expect(waiting).toHaveLength(1);
+    await round([mine, back]);
+    expect(s.keyIn(back)).toBe(s.pubkey);
+    for (const x of waiting.splice(0)) x.fn();
+    expect(sent(w, 'disconnect')).toHaveLength(1);
+    // And one still waiting when the session ends is not sent: at stop only one key speaks, once.
+    await round([back]);
+    expect(waiting).toHaveLength(1);
+    s.stop();
+    await settle();
+    const atStop = sent(w, 'disconnect').map(roomOf);
+    for (const x of waiting.splice(0)) x.fn();
+    await settle();
+    expect(sent(w, 'disconnect').map(roomOf)).toEqual(atStop);
+    expect(atStop).not.toContain(nfx.meshRoom(mine).key);
+    expect(log.lines.filter((e) => e.level === 'warn')).toEqual([]);
+  });
+
+  it('a published room that loses its place to a play goes without a word; one taken down says goodbye', async () => {
+    const w = world();
+    const { s, rtc } = signalerIn(w, 'me');
+    rtc.served = Array.from({ length: MAX_ROOMS }, (_, i) => `${SWARM}-${String(i)}`);
+    s.start();
+    await settle();
+    s.tick();
+    await settle();
+    expect(sent(w, 'connect')).toHaveLength(MAX_ROOMS);
+    const last = rtc.served.at(-1)!;
+    s.play('sid', SWARM);
+    await settle();
+    expect(s.keyIn(last)).toBeNull();
+    expect(sent(w, 'disconnect')).toEqual([]);
+    const key = s.keyIn(SWARM)!;
+    // The play ends and the room is joined again; the play's own goodbye still goes.
+    s.unplay('sid');
+    await settle();
+    expect(s.keyIn(last)).toBe(s.pubkey);
+    expect(sent(w, 'disconnect').map((e) => e.pubkey)).toEqual([key]);
+    // Taken down, it says goodbye.
+    s.tick();
+    rtc.served = rtc.served.slice(0, -1);
+    w.now += SWARMS_EVERY_S;
+    s.tick();
+    await settle();
+    expect(sent(w, 'disconnect').map(roomOf)).toEqual([ROOM.key, nfx.meshRoom(last).key]);
+    s.stop();
+  });
+
+  it('a play that ends in a full list says goodbye, even of a video this app publishes', async () => {
+    const w = world();
+    const { s, rtc } = signalerIn(w, 'me');
+    s.play('sid', SWARM);
+    s.start();
+    await settle();
+    const key = s.keyIn(SWARM)!;
+    // Published while it plays, and past the rooms' limit: not joined again when the play ends.
+    rtc.served = [...Array.from({ length: MAX_ROOMS }, (_, i) => `${SWARM}-${String(i)}`), SWARM];
+    w.now += SWARMS_EVERY_S;
+    s.tick();
+    await settle();
+    s.unplay('sid');
+    await settle();
+    expect(s.keyIn(SWARM)).toBeNull();
+    expect(sent(w, 'disconnect').map((e) => e.pubkey)).toEqual([key]);
+    s.stop();
   });
 
   it('a play in a kept room uses the room’s kept key; one that began before it was kept keeps its own', async () => {
