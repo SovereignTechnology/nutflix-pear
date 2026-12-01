@@ -32,7 +32,7 @@
     "nostr-tools": "2.26.0",
     "protomux": "3.13.1",
     "sodium-universal": "5.0.1",
-    "ws": "8.22.2"
+    "ws": "8.23.0"
   },
   "devDependencies": {
     "@hyperswarm/secret-stream": "6.9.2",
