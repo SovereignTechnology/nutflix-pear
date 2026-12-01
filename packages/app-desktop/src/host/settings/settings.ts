@@ -42,9 +42,16 @@ const FILE_V = 1 as const;
  * web client uses (relay.nutflix.xyz:3478, nfxd `--stun`, ADR 0022 item 4). Named
  * relay.nutflix.xyz since 2026-11-18 (the maintainer): the same address and STUN responder as
  * web.nutflix.xyz, under the network's own relay name.
+ *
+ * Two public servers follow it since 2026-11-30 (the maintainer's decision of 2026-11-26), so the
+ * app still learns its public address when ours is unreachable. The helper asks all of them in each
+ * round and uses the first answer, so all of them see the user's IP address. A stored list is kept
+ * as it is, the old one-server default included; a stored `nfx` without a list takes this one.
  */
 export const DEFAULT_NFX_STUN_SERVERS: readonly StunServer[] = Object.freeze([
   'relay.nutflix.xyz:3478' as StunServer,
+  'stun.cloudflare.com:3478' as StunServer,
+  'stun.l.google.com:19302' as StunServer,
 ]);
 /**
  * Contracts v18 (the maintainer, 2026-11-15): WebRTC connections are signaled over Nostr relays

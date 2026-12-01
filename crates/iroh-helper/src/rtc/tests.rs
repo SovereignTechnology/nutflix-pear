@@ -296,6 +296,51 @@ async fn the_public_mapping_comes_from_stun() {
     srv.abort();
 }
 
+#[test]
+fn each_stun_server_is_asked_in_the_sockets_family() {
+    let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+    let (ours, public4, public6) = (a("1.2.3.4:3478"), a("5.6.7.8:3478"), a("[2606::1]:3478"));
+    // A dual-stack name that lists IPv6 first keeps its IPv4 address; one that did not resolve,
+    // and one without the family, is left out. The order given is kept.
+    let resolved = [vec![ours], vec![public6, public4], vec![], vec![public6]];
+    assert_eq!(servers_for(&resolved, true), [ours, public4]);
+    assert_eq!(servers_for(&resolved, false), [public6, public6]);
+    assert!(servers_for(&[], true).is_empty());
+}
+
+/// The list stands in for one server that is down: the first never answers, the second does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_stun_server_does_not_cost_the_mapping() {
+    let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let at = server.local_addr().unwrap();
+    let public: SocketAddr = "1.2.3.4:40000".parse().unwrap();
+    let srv = tokio::spawn(async move {
+        let mut buf = [0u8; 512];
+        while let Ok((n, from)) = server.recv_from(&mut buf).await {
+            if n >= 20 && buf[0..2] == [0, 1] {
+                let tx: stun::TxId = buf[8..20].try_into().unwrap();
+                let r = stun::tests::response(&tx, public, None);
+                let _ = server.send_to(&r, from).await;
+            }
+        }
+    });
+    let t = std::time::Instant::now();
+    let h = RtcHandle::start(Config {
+        bind: Some("127.0.0.1:0".parse().unwrap()),
+        stun: vec![silent.local_addr().unwrap().to_string(), at.to_string()],
+        allow_private: false,
+        root: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(h.mapped, Some(public));
+    // The first answer ends the round; the silent server is not waited out.
+    assert!(t.elapsed() < STUN_WAIT);
+    h.stop().await;
+    srv.abort();
+}
+
 #[tokio::test]
 async fn start_needs_an_address() {
     let err = RtcHandle::start(Config {

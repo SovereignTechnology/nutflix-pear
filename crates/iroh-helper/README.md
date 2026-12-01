@@ -107,7 +107,7 @@ run concurrently (at most 16; one more gets `busy`), except `init`, which runs a
 
 | op | fields | reply |
 |---|---|---|
-| `init` | `secret?` (64 hex), `relays` (http(s) URLs), `relay_only?`, `portmapper?`, `relay_cas?` (≤ 4 DER CAs, hex) | `node`, `relay`, `addrs` |
+| `init` | `secret?` (64 hex), `relays` (http(s) URLs), `relay_only?`, `portmapper?`, `local_addrs?`, `relay_cas?` (≤ 4 DER CAs, hex) | `node`, `relay`, `addrs` |
 | `addr` | | `node`, `relay`, `addrs` |
 | `import` | `path` (absolute) | `hash` (BLAKE3, 64 hex), `size` |
 | `seq` | `members` (BLAKE3 hashes, each stored here), `tag` | `hash`, `ticket` (a HashSeq `BlobTicket` naming this node) |
@@ -122,11 +122,16 @@ run concurrently (at most 16; one more gets `busy`), except `init`, which runs a
 - `init` waits up to 10 s for the home relay when relays are given. Without `secret` the node has
   a fresh key, so its id changes at every start, as nutflixd's does (`nfxd` before its 0.1.5, and
   at the commits this repository's CI pins). Empty `relays` means no relay at all, never n0's. The
-  portmapper (UPnP, PCP, NAT-PMP) is off unless `portmapper` is true. A malformed `init` is
-  answered "malformed init" and nothing more, so no field's value (the secret) comes back in an
-  error. `relay_cas` adds trust anchors for the relays' TLS beside iroh's embedded (Mozilla)
-  roots, for a network whose relays use a private CA; iroh never uses them for its own
-  connections, which the endpoint keys authenticate.
+  portmapper (UPnP, PCP, NAT-PMP) is off unless `portmapper` is true. `addrs` and every ticket name
+  the relays and only global direct addresses (the rule `rtc/candidates.rs` shows the WebRTC side's
+  own candidates by): a LAN, loopback, link-local or CGNAT address is never handed out unless
+  `local_addrs` is true (tests, same-LAN runs), so what a seeder announces never maps its user's
+  network (NFX-18). A peer behind the same NAT reaches it through the relay, and hole punching
+  finds the direct path once connected (iroh then tells that one peer its addresses, as any direct
+  connection would). A malformed `init` is answered "malformed init" and nothing more, so no
+  field's value (the secret) comes back in an error. `relay_cas` adds trust anchors for the relays'
+  TLS beside iroh's embedded (Mozilla) roots, for a network whose relays use a private CA; iroh
+  never uses them for its own connections, which the endpoint keys authenticate.
 - `dial` keeps the given direct addresses (none with `relay_only`) and only the relays in its own
   map; with nothing left it fails `dial-failed`. Connections time out after 15 s.
 - `get` makes one ranged request for at most `ceil(max / 1024)` chunks, as nfx-node does: a blob
@@ -168,7 +173,9 @@ belongs to one swarm, the NFX-10 §2 stream swarm id the worker gives. The `rtc-
 - **`rtc-init`** binds `bind`, or, without a specific IP there, the address the default route to
   the first STUN server leaves from (found without sending anything). It sends one Binding request
   to each STUN server from that socket and waits up to 3 s for an answer; the mapping is refreshed
-  every 25 s (every 3 s while unknown). A STUN name that does not resolve in 3 s is skipped.
+  every 25 s (every 3 s while unknown). The first answer is the mapping, so a server that is down
+  costs nothing while another answers. The names are resolved at once; one that does not resolve in
+  3 s is skipped, and each is asked at its first address of the socket's family.
   `rtc-stop` closes every connection at once; requests still in flight then fail `not-ready`.
 - **Serving.** `rtc-serve` names, per segment id (its position after `#EXTINF` in the rendition
   playlist, NFX-10 §2), the file that holds it and its size; page a long table with `append`
