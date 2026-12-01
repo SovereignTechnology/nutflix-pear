@@ -202,25 +202,61 @@ function gate(): { readonly wait: Promise<void>; open(): void } {
   };
 }
 
+interface FakeBudget {
+  readonly budget: KeepBudget;
+  readonly spent: number[];
+  /** What `spend` refused. */
+  readonly refused: number[];
+  /** Starts asked for, and spends that wait for `paying`. */
+  starts: number;
+  waiting: number;
+  /** While set, a spend that is allowed settles only with this. */
+  paying: Promise<void> | null;
+}
+
 /** A budget in the test's hands: `start` waits for `saving`, `spend` answers `allow`. */
-function fakeBudget(o: {
-  readonly saving?: Promise<void>;
-  readonly allow?: (bytes: number) => boolean;
-}): { readonly budget: KeepBudget; readonly spent: number[] } {
-  const spent: number[] = [];
+function fakeBudget(
+  o: { readonly saving?: Promise<void>; readonly allow?: (bytes: number) => boolean } = {},
+): FakeBudget {
+  const f: Omit<FakeBudget, 'budget'> = {
+    spent: [],
+    refused: [],
+    starts: 0,
+    waiting: 0,
+    paying: null,
+  };
   const budget = {
     start: async () => {
+      f.starts += 1;
       await o.saving;
       return true;
     },
-    spend: (bytes: number) => {
-      if (o.allow !== undefined && !o.allow(bytes)) return Promise.resolve(false);
-      spent.push(bytes);
-      return Promise.resolve(true);
+    spend: async (bytes: number) => {
+      if (o.allow !== undefined && !o.allow(bytes)) {
+        f.refused.push(bytes);
+        return false;
+      }
+      f.spent.push(bytes);
+      if (f.paying !== null) {
+        f.waiting += 1;
+        await f.paying;
+        f.waiting -= 1;
+      }
+      return true;
     },
     flush: () => Promise.resolve(),
   };
-  return { budget: budget as unknown as KeepBudget, spent };
+  return Object.assign(f, { budget: budget as unknown as KeepBudget });
+}
+
+/** What `keeping` holds inside, so that a test waits for a decision and not for a time. */
+function inner(keeping: NfxKeeping): {
+  readonly running: readonly unknown[];
+  readonly turns: ReadonlyMap<unknown, unknown>;
+  readonly eventTimer: unknown;
+  readonly jobs: ReadonlyMap<string, { readonly state: string }>;
+} {
+  return keeping as unknown as ReturnType<typeof inner>;
 }
 
 /** `nfx.keep.resume` of `v` at 720p. */
@@ -235,15 +271,15 @@ function resume(keeping: NfxKeeping, v: TestNfxVideo): void {
   });
 }
 
-/** `v`'s 720p begun in an earlier run: filling, with no job. */
-async function begunBefore(store: NfxStore, v: TestNfxVideo): Promise<void> {
+/** `v`'s 720p (or `rendition`) begun in an earlier run: filling, with no job. */
+async function begunBefore(store: NfxStore, v: TestNfxVideo, rendition = '720p'): Promise<void> {
   const begun = await store.beginKeep({
     video: addrOf(v),
     root: v.root,
     segs: BigInt(v.segs),
     hashListBytes: v.files.get(v.root)!,
-    rendition: '720p',
-    playlistBytes: v.files.get(playlistOf(v, '720p'))!,
+    rendition,
+    playlistBytes: v.files.get(playlistOf(v, rendition))!,
     reason: 'watched',
   });
   expect(begun.ok).toBe(true);
@@ -380,7 +416,8 @@ describe('NFX-18: keep jobs', () => {
   });
 
   it('yields to playback: one job while a play is open, the other at its next file', async () => {
-    const s = await setup();
+    const b = fakeBudget();
+    const s = await setup({ budget: b.budget });
     s.playing(true);
     for (const v of [V0, V1]) await keepAndClose(s.keeping, v);
     await until(() => s.net.calls.length === 1, 'one fetch');
@@ -393,8 +430,10 @@ describe('NFX-18: keep jobs', () => {
     // A play opens again: the second job's file in flight lands, and it waits for its turn.
     s.playing(true);
     for (const c of s.net.calls.filter((x) => x.video === V1.video)) c.resolve();
-    await sleep(30);
+    await until(() => inner(s.keeping).turns.size === 1, 'a job that waits its turn');
     expect(s.net.inFlight()).toEqual([V0.video]);
+    // Nothing is spent for a file before its turn: only what was fetched, and V0's in flight.
+    expect(b.spent).toHaveLength(s.net.fetched.length + 1);
     await s.net.finish(s.store, V0);
     await until(() => s.net.inFlight().includes(V1.video), 'the second job again');
     await s.net.finish(s.store, V1);
@@ -558,18 +597,60 @@ describe('NFX-18: keep jobs', () => {
   it('NFX switched off, or the worker closing, while the start is saved: nothing begins', async () => {
     for (const how of ['off', 'close'] as const) {
       const saving = gate();
-      const s = await setup({ budget: fakeBudget({ saving: saving.wait }).budget });
+      const b = fakeBudget({ saving: saving.wait });
+      const s = await setup({ budget: b.budget });
       const asked = s.keeping.keepPlay(play(V0).view, 'watched');
       const refused = expect(asked).rejects.toMatchObject({
         code: how === 'off' ? 'forbidden' : 'backend-down',
       });
-      await sleep(5);
+      await until(() => b.starts > 0, 'the start');
+      const closed = how === 'close' ? s.keeping.close() : null;
       if (how === 'off') s.keeping.setOn(false);
-      else await s.keeping.close();
       saving.open();
       await refused;
+      await closed;
       expect(s.store.keptVideos()).toEqual([]);
     }
+  });
+
+  it('close waits for a keep being saved, whose play then hands its files over', async () => {
+    const s = await setup();
+    const saving = gate();
+    const begin = s.store.beginKeep.bind(s.store);
+    let asked = false;
+    s.store.beginKeep = async (input) => {
+      asked = true;
+      await saving.wait;
+      return begin(input);
+    };
+    const seg = V0.segmentShas[0]!;
+    const p = play(V0, {}, new Map([[seg, V0.files.get(seg)!]]));
+    const kept = s.keeping.keepPlay(p.view, 'watched');
+    await until(() => asked, 'the keep');
+    setTimeout(() => {
+      saving.open();
+    }, 20);
+    await s.keeping.close();
+    // As the worker does next: its plays close.
+    await p.close();
+    expect(await kept).toEqual({ state: 'filling' });
+    expect(s.store.keepMissing(addrOf(V0)).map((f) => f.sha256)).not.toContain(seg);
+  });
+
+  it('a rendition already held gains a reason while another one fills; one not held waits', async () => {
+    const s = await setup();
+    s.net.auto = true;
+    await keepAndClose(s.keeping, V0);
+    await until(() => s.entry(V0)?.job?.state === 'held', 'held');
+    await begunBefore(s.store, V0, '360p');
+    expect(await s.keeping.keepPlay(play(V0).view, 'downloaded')).toEqual({ state: 'held' });
+    expect(s.entry(V0)?.reasons.toSorted()).toEqual(['downloaded', 'watched']);
+    expect(s.entry(V0)?.filling?.rendition).toBe('360p');
+
+    await begunBefore(s.store, V1, '360p');
+    await expect(s.keeping.keepPlay(play(V1).view, 'downloaded')).rejects.toMatchObject({
+      code: 'rate-limited',
+    });
   });
 
   it('a fill in line, or stopped by the hour, waits for a play that asks for it', async () => {
@@ -581,25 +662,26 @@ describe('NFX-18: keep jobs', () => {
     for (const p of [one, two])
       expect(await s.keeping.keepPlay(p.view, 'watched')).toEqual({ state: 'filling' });
     await s.net.finish(s.store, V0);
-    await sleep(30);
-    expect(s.net.calls).toEqual([]);
+    // Its run is gone and the next in line was looked for: there is none.
+    await until(() => inner(s.keeping).running.length === 0, 'the end of the run');
     expect(s.entry(V1)?.job).toEqual({ state: 'waiting' });
     await one.close();
-    await sleep(30);
-    expect(s.net.calls).toEqual([]);
+    expect(inner(s.keeping).running).toEqual([]);
     // The last of them closed: back in line.
     await two.close();
     await s.net.finish(s.store, V1);
 
     let left = false;
-    const b = await setup({ budget: fakeBudget({ allow: () => left }).budget, budgetRetryMs: 20 });
+    const b = await setup({ budget: fakeBudget({ allow: () => left }).budget });
+    const state = (): string | undefined => inner(b.keeping).jobs.get(V0.video)?.state;
     await keepAndClose(b.keeping, V0);
-    await until(() => b.net.closed.length > 0, 'a run the hour stopped');
+    await until(() => state() === 'budget', 'a run the hour stopped');
+    await until(() => inner(b.keeping).running.length === 0, 'the end of the run');
     const p = play(V0);
     await b.keeping.keepPlay(p.view, 'watched');
+    // Not one the hour's retry takes back.
+    expect(state()).toBe('play');
     left = true;
-    await sleep(80);
-    expect(b.net.calls).toEqual([]);
     await p.close();
     await b.net.finish(b.store, V0);
   });
@@ -623,7 +705,7 @@ describe('NFX-18: keep jobs', () => {
     const first = play(V0, {}, new Map([[seg, V0.files.get(seg)!]]));
     const second = play(V0);
     for (const p of [first, second]) await s.keeping.keepPlay(p.view, 'watched');
-    await sleep(40);
+    await until(() => inner(s.keeping).eventTimer === null, 'the events so far');
     s.changed.splice(0);
     const done = s.entry(V0)!.filling!.done;
     await first.close();
@@ -646,17 +728,18 @@ describe('NFX-18: keep jobs', () => {
     const s = await setup({ budget: b.budget, budgetRetryMs: 20 });
     s.net.auto = true;
     await begunBefore(s.store, V0);
+    const state = (): string | undefined => s.entry(V0)?.job?.state;
     resume(s.keeping, V0);
-    await sleep(60);
+    // Refused, and refused again at the retry.
+    await until(() => b.refused.length >= 2, 'two refusals');
+    await until(() => state() === 'waiting', 'waiting');
     expect(s.net.fetched).toEqual([]);
-    expect(s.entry(V0)?.job).toEqual({ state: 'waiting' });
     // Enough for the hash list alone.
     left = listSize;
-    await until(() => s.net.fetched.length > 0, 'the hash list');
-    await sleep(60);
+    await until(() => b.refused.includes(playlistSize), 'the playlist refused');
+    await until(() => state() === 'waiting', 'waiting again');
     expect(s.net.fetched.map((f) => f.sha)).toEqual([V0.root]);
     expect(b.spent).toEqual([listSize]);
-    expect(s.entry(V0)?.job).toEqual({ state: 'waiting' });
     left = Number.MAX_SAFE_INTEGER;
     await until(() => s.entry(V0)?.job?.state === 'held', 'held');
     expect(s.net.fetched.map((f) => f.sha).filter((sha) => sha === V0.root)).toHaveLength(1);
@@ -678,7 +761,8 @@ describe('NFX-18: keep jobs', () => {
   });
 
   it('the younger of two resumed jobs waits for its turn before its playlist too', async () => {
-    const s = await setup();
+    const b = fakeBudget();
+    const s = await setup({ budget: b.budget });
     for (const v of [V0, V1]) {
       await begunBefore(s.store, v);
       resume(s.keeping, v);
@@ -686,11 +770,41 @@ describe('NFX-18: keep jobs', () => {
     await until(() => s.net.calls.length === 2, 'two hash lists');
     s.playing(true);
     for (const c of s.net.calls.filter((x) => x.video === V1.video)) c.resolve();
-    await sleep(30);
+    await until(() => inner(s.keeping).turns.size === 1, 'a job that waits its turn');
     expect(s.net.inFlight()).toEqual([V0.video]);
     expect(s.net.fetched.map((x) => x.sha)).toEqual([V1.root]);
+    // The two hash lists: nothing is spent for the playlist before its turn.
+    expect(b.spent).toHaveLength(2);
     await s.net.finish(s.store, V0);
     await s.net.finish(s.store, V1);
+  });
+
+  it('a play that opens while bytes are spent: the younger job waits, and spends them once', async () => {
+    for (const how of ['begun', 'resumed'] as const) {
+      const b = fakeBudget();
+      const s = await setup({ budget: b.budget });
+      for (const v of [V0, V1]) {
+        if (how === 'begun') await keepAndClose(s.keeping, v);
+        else {
+          await begunBefore(s.store, v);
+          resume(s.keeping, v);
+        }
+      }
+      await until(() => s.net.calls.length === 2, 'two fetches');
+      const paying = gate();
+      b.paying = paying.wait;
+      for (const c of s.net.calls.filter((x) => x.video === V1.video)) c.resolve();
+      await until(() => b.waiting === 1, 'a spend');
+      s.playing(true);
+      b.paying = null;
+      paying.open();
+      await until(() => inner(s.keeping).turns.size === 1, 'a job that waits its turn');
+      expect(s.net.inFlight()).toEqual([V0.video]);
+      await s.net.finish(s.store, V0);
+      await s.net.finish(s.store, V1);
+      // Every fetch was paid for, and once.
+      expect(b.spent).toHaveLength(s.net.fetched.length);
+    }
   });
 
   it('off and on again while a run still closes: one run at a time, and the new one can be stopped', async () => {
@@ -702,8 +816,8 @@ describe('NFX-18: keep jobs', () => {
     s.keeping.setOn(false);
     await until(() => s.entry(V0)?.job?.state === 'waiting', 'put back');
     s.keeping.setOn(true);
-    await sleep(30);
     // Its last run has not gone yet.
+    expect(inner(s.keeping).running).toHaveLength(1);
     expect(s.net.calls).toEqual([]);
     s.net.closeGate = null;
     closing.open();

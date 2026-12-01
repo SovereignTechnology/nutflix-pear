@@ -286,7 +286,9 @@ export class NfxKeeping {
     const key = video.toString();
     const record = store.keptOf(video);
     const filling = record?.filling ?? null;
-    if (filling !== null && filling.rendition !== play.rendition)
+    // One already held only gains the reason, whatever else is filling.
+    const held = record !== undefined && Object.hasOwn(record.held, play.rendition);
+    if (filling !== null && filling.rendition !== play.rendition && !held)
       fail('rate-limited', 'another rendition of this video is being kept');
     // A video not kept yet is one of the hour's starts, counted before the keep begins.
     if (record === undefined && store.get(video) === undefined) {
@@ -434,7 +436,10 @@ export class NfxKeeping {
     this.pump();
   }
 
-  /** Stop every job (fillings stay, to be resumed) and save the budget. Never throws. */
+  /**
+   * Stop every job (fillings stay, to be resumed) and save the budget. A keep being saved is
+   * waited for, so its play, closed after this, still hands its files over. Never throws.
+   */
   close(): Promise<void> {
     this.closing ??= (async () => {
       if (this.eventTimer !== null) clearTimeout(this.eventTimer);
@@ -443,7 +448,10 @@ export class NfxKeeping {
       this.budgetTimer = null;
       const running = [...this.running];
       for (const job of running) this.stop(job, 'end');
-      await Promise.allSettled(running.map((j) => j.done ?? Promise.resolve()));
+      await Promise.allSettled([
+        ...this.admitting.values(),
+        ...running.map((j) => j.done ?? Promise.resolve()),
+      ]);
       await this.d.budget.flush().catch(() => undefined);
     })();
     return this.closing;
@@ -627,7 +635,11 @@ export class NfxKeeping {
         playlistBytes: begin.playlistBytes,
         reason,
         held: (sha) => this.held(job, sha),
-        fetch: (file, s) => fetchFile(fetcher, file, s),
+        fetch: async (file, s) => {
+          // A play may have opened while the bytes were spent; they stay spent meanwhile.
+          await this.turn(job);
+          return fetchFile(fetcher, file, s);
+        },
         spend: async (bytes) => !signal.aborted && (await this.d.budget.spend(bytes)),
         signal,
         maxFileBytes: this.maxFileBytes,
@@ -692,6 +704,8 @@ export class NfxKeeping {
       return 'store';
     }
     if (!spent) return 'budget';
+    // A play may have opened while they were spent; they stay spent meanwhile.
+    await this.turn(job);
     if (stopped()) return 'fetch';
     try {
       return await fetcher.fetch(sha, size, true);
