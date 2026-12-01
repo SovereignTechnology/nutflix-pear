@@ -136,8 +136,11 @@ describe('NFX-18: keeping what is watched', () => {
 
     await w.call('nfx.play.close', { sid: s });
     expect(existsSync(join(d.dir, 'tmp', NFX_PLAY_DIR, s))).toBe(false);
+    // Served a moment before its job is done (its record is saved between): the job is waited for.
     const deadline = Date.now() + 30_000;
-    while (store.servedRenditions(addr.value) === undefined) {
+    const job = async (): Promise<unknown> =>
+      (await w.call('nfx.keep.list', {})).videos[0]?.job?.state;
+    while ((await job()) !== 'held') {
       if (Date.now() > deadline) throw new Error('the rendition was never held');
       await sleep(100);
     }
