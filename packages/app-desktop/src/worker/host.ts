@@ -578,7 +578,8 @@ export class WorkerHost {
       store: nfxStore,
       budget,
       fetcherFor: (sources) => watch.fetcherFor(sources),
-      playing: () => watch.size > 0,
+      // A paid play too, until it is closed to the host.
+      playing: () => watch.size > 0 || [...this.sessions.values()].some((s) => !s.closed),
       spooled: (video, sha) => watch.spooled(video, sha),
       changed: (video) => {
         this.o.emit({ op: 'ev', e: 'nfx.keep.changed', video });
@@ -961,6 +962,7 @@ export class WorkerHost {
       closing: null,
     };
     this.sessions.set(a.sid, s);
+    this.nfxKeeping?.wake();
     this.lastSidForCore.set(core, s);
     live.log.info('play session opened', { core, prefetchBlocks: gate.prefetchBlocks });
     return { key: core, link };
@@ -1034,6 +1036,7 @@ export class WorkerHost {
     if (s === undefined) return Promise.resolve(0);
     if (s.closing !== null) return s.closing;
     s.closed = true;
+    this.nfxKeeping?.wake();
     s.gate.close();
     this.live?.server.unregister(sid);
     const payer = this.net?.payer;

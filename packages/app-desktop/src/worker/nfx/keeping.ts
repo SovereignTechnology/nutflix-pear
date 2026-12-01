@@ -339,10 +339,24 @@ export class NfxKeeping {
     return { state: 'filling' };
   }
 
-  /** `nfx.keep.resume`: go on fetching a filling rendition from these sources. */
+  /**
+   * `nfx.keep.resume`: go on fetching a filling rendition from these sources. While a keep of the
+   * video is being admitted, once it is: its job waits for its play, and only takes the sources.
+   */
   resume(a: NfxKeepResumeArgs): void {
     this.assertOn();
     const video = parseVideo(a.video);
+    const admitting = this.admitting.get(video.toString());
+    if (admitting !== undefined) {
+      void admitting.then(() => {
+        try {
+          this.resume(a);
+        } catch {
+          // Off, shutting down, or no longer filling: nothing to go on with.
+        }
+      });
+      return;
+    }
     const record = this.d.store.keptOf(video);
     if (record?.root !== a.root || record.segs !== String(a.segs))
       fail('not-found', 'that video is not kept');
@@ -637,7 +651,7 @@ export class NfxKeeping {
         held: (sha) => this.held(job, sha),
         fetch: async (file, s) => {
           // A play may have opened while the bytes were spent; they stay spent meanwhile.
-          await this.turn(job);
+          while (!this.mayGo(job)) await this.turn(job);
           return fetchFile(fetcher, file, s);
         },
         spend: async (bytes) => !signal.aborted && (await this.d.budget.spend(bytes)),
@@ -695,7 +709,7 @@ export class NfxKeeping {
   ): Promise<Uint8Array | NfxKeepFailure | 'budget'> {
     // Stopped: `run` reads the signal before this answer.
     const stopped = (): boolean => signal.aborted;
-    await this.turn(job);
+    while (!this.mayGo(job)) await this.turn(job);
     if (stopped()) return 'fetch';
     let spent: boolean;
     try {
@@ -705,7 +719,7 @@ export class NfxKeeping {
     }
     if (!spent) return 'budget';
     // A play may have opened while they were spent; they stay spent meanwhile.
-    await this.turn(job);
+    while (!this.mayGo(job)) await this.turn(job);
     if (stopped()) return 'fetch';
     try {
       return await fetcher.fetch(sha, size, true);
@@ -719,12 +733,12 @@ export class NfxKeeping {
    * the file from an open play's spool if one has it.
    */
   private async held(job: Job, sha: string): Promise<Uint8Array | null> {
-    await this.turn(job);
+    while (!this.mayGo(job)) await this.turn(job);
     return (await this.d.spooled?.(job.key, sha)) ?? null;
   }
 
+  /** Settles once `job` may have its turn: the caller looks again (`mayGo`). */
   private turn(job: Job): Promise<void> {
-    if (this.mayGo(job)) return Promise.resolve();
     return new Promise((resolve) => {
       this.turns.set(job, () => {
         resolve();

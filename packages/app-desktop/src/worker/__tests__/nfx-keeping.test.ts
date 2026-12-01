@@ -77,6 +77,8 @@ class Net {
   readonly fetched: { readonly video: string; readonly sha: string }[] = [];
   readonly closed: string[] = [];
   readonly failing = new Set<string>();
+  /** Called as a fetch starts, with its video. */
+  atFetch: ((video: string) => void) | null = null;
   /** While set, a fetcher's close ends its fetches at once but settles only with this. */
   closeGate: Promise<void> | null = null;
   auto = false;
@@ -99,6 +101,7 @@ class Net {
             reject(new NfxFetchError(['closed']));
             return;
           }
+          this.atFetch?.(key);
           const call: Call = {
             video: key,
             sha,
@@ -254,7 +257,7 @@ function inner(keeping: NfxKeeping): {
   readonly running: readonly unknown[];
   readonly turns: ReadonlyMap<unknown, unknown>;
   readonly eventTimer: unknown;
-  readonly jobs: ReadonlyMap<string, { readonly state: string }>;
+  readonly jobs: ReadonlyMap<string, { readonly state: string; readonly sources: unknown }>;
 } {
   return keeping as unknown as ReturnType<typeof inner>;
 }
@@ -452,8 +455,7 @@ describe('NFX-18: keep jobs', () => {
     const s = await setup({ bytes: 1, budgetRetryMs: 60_000 });
     s.net.auto = true;
     await keepAndClose(s.keeping, V0);
-    await until(() => s.changed.includes(V0.video), 'nfx.keep.changed');
-    await sleep(80);
+    await until(() => inner(s.keeping).jobs.get(V0.video)?.state === 'budget', 'the refusal');
     expect(s.entry(V0)?.job).toEqual({ state: 'waiting' });
     expect(s.net.fetched).toEqual([]);
     expect(s.store.servedRenditions(addrOf(V0))).toBeUndefined();
@@ -697,6 +699,90 @@ describe('NFX-18: keep jobs', () => {
     await p.close();
     await s.net.finish(s.store, V0);
     expect(s.entry(V0)?.held).toEqual(['720p']);
+    // Handed over while the job ran: not fetched (or paid for) again.
+    expect(s.net.fetched.map((f) => f.sha)).not.toContain(seg);
+  });
+
+  it('a resume while a keep of the video is being admitted waits for it', async () => {
+    const s = await setup();
+    const saving = gate();
+    const begin = s.store.beginKeep.bind(s.store);
+    let asked = false;
+    s.store.beginKeep = async (input) => {
+      const r = await begin(input);
+      asked = true;
+      await saving.wait;
+      return r;
+    };
+    const p = play(V0);
+    const kept = s.keeping.keepPlay(p.view, 'watched');
+    await until(() => asked, 'the record');
+    resume(s.keeping, V0);
+    expect(inner(s.keeping).running).toEqual([]);
+    saving.open();
+    expect(await kept).toEqual({ state: 'filling' });
+    // Its job waits for the play, and has the resume's sources.
+    await until(
+      () => inner(s.keeping).jobs.get(V0.video)?.sources !== p.view.sources,
+      'the sources',
+    );
+    expect(inner(s.keeping).jobs.get(V0.video)?.state).toBe('play');
+    expect(inner(s.keeping).running).toEqual([]);
+
+    // A keep that fails leaves the fill begun before to the resume.
+    s.store.beginKeep = begin;
+    await begunBefore(s.store, V1);
+    const failing = gate();
+    asked = false;
+    s.store.beginKeep = async (input) => {
+      asked = true;
+      await failing.wait;
+      s.store.beginKeep = begin;
+      return { ok: false, error: 'io', message: 'could not record', video: input.video } as never;
+    };
+    const refused = expect(s.keeping.keepPlay(play(V1).view, 'watched')).rejects.toThrow();
+    await until(() => asked, 'the keep');
+    resume(s.keeping, V1);
+    failing.open();
+    await refused;
+    await s.net.finish(s.store, V1);
+  });
+
+  it('a play that opens at any moment after the bytes were spent: the younger job asks for nothing', async () => {
+    for (const how of ['begun', 'resumed'] as const) {
+      for (let hops = 0; hops <= 20; hops += 1) {
+        const b = fakeBudget();
+        const s = await setup({ budget: b.budget });
+        for (const v of [V0, V1]) {
+          if (how === 'begun') await keepAndClose(s.keeping, v);
+          else {
+            await begunBefore(s.store, v);
+            resume(s.keeping, v);
+          }
+        }
+        await until(() => s.net.calls.length === 2, 'two fetches');
+        const paying = gate();
+        b.paying = paying.wait;
+        for (const c of s.net.calls.filter((x) => x.video === V1.video)) c.resolve();
+        await until(() => b.waiting === 1, 'a spend');
+        let open = false;
+        const late: number[] = [];
+        s.net.atFetch = (video) => {
+          if (open && video === V1.video) late.push(hops);
+        };
+        b.paying = null;
+        paying.open();
+        for (let i = 0; i < hops; i += 1) await Promise.resolve();
+        open = true;
+        s.playing(true);
+        // Either it was fetching before the play opened, or it waits for its turn.
+        await until(
+          () => inner(s.keeping).turns.size === 1 || s.net.inFlight().includes(V1.video),
+          'a decision',
+        );
+        expect(late).toEqual([]);
+      }
+    }
   });
 
   it("says so when a closed play's files advance a fill that still waits", async () => {
