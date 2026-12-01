@@ -185,9 +185,13 @@ describe('SettingsStore (atomic JSON in userData)', () => {
       network: 'nfx:testnet:1',
       scopedRelays: ['wss://relay.nutflix.xyz'],
       irohRelays: ['https://iroh.nutflix.xyz/'],
-      // ADR 0023: WebRTC with browsers on, from the network's own STUN server.
+      // ADR 0023: WebRTC with browsers on. STUN: the network's own server, then two public ones.
       webrtc: true,
-      stunServers: ['relay.nutflix.xyz:3478'],
+      stunServers: [
+        'relay.nutflix.xyz:3478',
+        'stun.cloudflare.com:3478',
+        'stun.l.google.com:19302',
+      ],
       // Contracts v18: the relays WebRTC is signaled on (NFX-10 §6).
       meshRelays: [...DEFAULT_NFX_MESH_RELAYS],
     });

@@ -79,7 +79,13 @@ describe('defaults (ADR 0022 items 4 to 6)', () => {
       meshRelays: ['wss://relay.nutflix.xyz', 'wss://relay.primal.net', 'wss://relay.ditto.pub'],
     });
     expect(DEFAULT_WEB_SETTINGS.nfx?.irohRelays).toBeUndefined();
-    expect(WEB_ICE_SERVERS).toEqual([{ urls: ['stun:relay.nutflix.xyz:3478'] }]);
+    // Our own STUN server first, then two public ones (ADR 0022 item 4, 2026-11-30); nfx's player
+    // takes at most 4.
+    expect(WEB_ICE_SERVERS).toEqual([
+      { urls: ['stun:relay.nutflix.xyz:3478'] },
+      { urls: ['stun:stun.cloudflare.com:3478'] },
+      { urls: ['stun:stun.l.google.com:19302'] },
+    ]);
     expect(DEFAULT_WEB_SETTINGS.loadRemoteImages).toBe(false);
     expect(DEFAULT_WEB_SETTINGS.seeding.enabled).toBe(false);
     expect(DEFAULT_WEB_SETTINGS.defaultMints).toEqual([]);
@@ -194,8 +200,16 @@ describe('isWebSettingsPatch', () => {
     ['a signaling relay with a bare /', { nfx: { ...nfx, meshRelays: ['wss://relay.example/'] } }],
     // Pear #89: trackers are gone from the web's settings.
     ['a list of trackers', { nfx: { ...nfx, trackers: ['wss://web.nutflix.xyz/tracker'] } }],
+    // Contracts v20: the No HTTPS switch is a boolean.
+    ['peers only as text', { nfx: { ...nfx, peersOnly: 'yes' } }],
+    ['peers only as a number', { nfx: { ...nfx, peersOnly: 1 } }],
   ])('refuses %s', (_name, patch) => {
     expect(isWebSettingsPatch(patch)).toBe(false);
+  });
+
+  it('contracts v20: takes the No HTTPS switch, on or off', () => {
+    expect(isWebSettingsPatch({ nfx: { ...nfx, peersOnly: true } })).toBe(true);
+    expect(isWebSettingsPatch({ nfx: { ...nfx, peersOnly: false } })).toBe(true);
   });
 
   it('never throws, whatever a getter does', () => {

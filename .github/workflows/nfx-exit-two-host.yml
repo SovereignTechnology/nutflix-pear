@@ -69,8 +69,8 @@ concurrency:
 
 env:
   RUST_VERSION: '1.98.0'
-  # nfx 0.1.4's release commit (#120): the nfxd code that release ships.
-  NFX_SHA: '226fd79ac1a83fa42a4f0dae2ea089126030105e'
+  # nfx 0.1.4's release commit (#148): the nfxd code that release ships.
+  NFX_SHA: '78eb6a83494bdb3b666b400d347eebeb12054fc4'
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: '0'
   NFX_SCOPED_RELAYS: ${{ inputs.scoped_relays }}

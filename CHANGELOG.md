@@ -7,9 +7,32 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ## [Unreleased]
 
+### Changed
+
+- **STUN is a list** (ADR 0022 item 4, amended; the maintainer's decision of 2026-11-26). The web
+  client, and the desktop app's default, ask `relay.nutflix.xyz:3478` and then two public servers,
+  `stun.cloudflare.com:3478` and `stun.l.google.com:19302`, so a viewer behind a home router can
+  still be reached when ours is down. Those two third parties see your IP address; Settings says so.
+  A list already saved in the app's settings is kept; settings without one take the new default.
+  The desktop helper now resolves the names at once and asks each server in the socket's address
+  family, so one that is down or dual-stack no longer costs the others.
+- **The web client takes its video from peers first** (ADR 0025, the maintainer's decision of
+  2026-11-26). On web.nutflix.xyz and the nsite, each segment comes over WebRTC from a peer that
+  holds it, and over HTTPS only as a rescue, when no peer delivers it in time. Stats for nerds
+  says where segments come from and how many were rescued. A browser that cannot connect to
+  peers (its WebRTC is off or kept to a proxy) is told so under the player, and a play that waits
+  for a peer says "Waiting for peers…". The desktop app is unchanged.
+
+### Added
+
+- **A "No HTTPS" switch in stats for nerds, on the web client** (ADR 0025). On, the video comes
+  from peers only: nothing more is fetched over HTTPS for it, and playback waits when no peer
+  delivers. It takes effect at once and is remembered in that browser. The start of each video
+  still loads a few small files over HTTPS; that goes away when nfx can send them over WebRTC.
+
 ### CI
 
-- **The interop runs judge the app against nfx 0.1.4** (nfx 226fd79, its release commit):
+- **The interop runs judge the app against nfx 0.1.4** (nfx 78eb6a8, the commit cut for it):
   `nfx-exit`, `nfx-exit-two-host`, `spike-iroh` and `nfx-web-e2e` build nfxd from it, where they
   built 0.1.2's (491d35e). They check nfx out as `SovereignTechnology/nutflix`, the repository's
   name since its 2026-11-26 rename. The toolchain (Rust 1.98.0) and wasm-pack (0.15.1) are the ones

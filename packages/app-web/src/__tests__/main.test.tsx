@@ -142,7 +142,7 @@ describe('the web shell (ADR 0022)', () => {
     expect(headings).toEqual(['Appearance', 'Playback and performance', 'Relays', 'NFX network']);
     const notice = container.querySelector('[id$="-nfx-mesh-notice"]');
     expect(notice?.textContent).toContain(
-      'The signaling relays below and the peers you meet see your IP address',
+      "The signaling relays below, the peers you meet and the STUN servers (the network's own, Cloudflare's and Google's) see your IP address",
     );
     expect(container.querySelector('[id$="-appearance-remote-images"]')).toBeNull();
     expect(container.querySelector('[id$="-nfx-enabled"]')).toBeNull();
