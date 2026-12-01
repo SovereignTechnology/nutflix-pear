@@ -35,7 +35,7 @@
     "hypercore-blob-server": "1.15.1",
     "protomux": "3.13.1",
     "streamx": "2.28.1",
-    "ws": "8.22.2"
+    "ws": "8.23.0"
   },
   "devDependencies": {
     "@types/ws": "8.18.2",
