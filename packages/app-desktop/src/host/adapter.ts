@@ -319,7 +319,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
         hangup: async (peer) => {
           await this.o.worker('nfx.rtc.hangup', { peer });
         },
-        swarms: async () => (await this.o.worker('nfx.rtc.swarms', {})).swarms,
+        swarms: () => this.o.worker('nfx.rtc.swarms', {}),
       },
       now: () => this.now(),
       log: this.log.child('nfx-mesh'),

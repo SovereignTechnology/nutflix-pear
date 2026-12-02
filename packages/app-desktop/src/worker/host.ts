@@ -440,7 +440,10 @@ export class WorkerHost {
         await this.rtcStep(null, (h) => h.rtcHangup(req.a.peer));
         return undefined;
       case 'nfx.rtc.swarms':
-        return { swarms: this.nfxRtcSeeding?.allSwarms() ?? [] };
+        return {
+          swarms: this.nfxRtcSeeding?.allSwarms() ?? [],
+          kept: this.nfxRtcSeeding?.keptSwarms() ?? [],
+        };
       case 'studio.ffmpeg':
         return this.probe(req.a.recheck, req.a.path);
       case 'studio.upload':
