@@ -281,6 +281,58 @@ describe('NfxWatchSession', () => {
     await expect(s.open()).rejects.toMatchObject({ code: 'unsupported-input' });
   });
 
+  it('NFX-18: a segment counts as read once all its bytes were, in whatever pieces', async () => {
+    const v = testNfxVideo(segments(5));
+    const s = session(v, await spoolDir(), memoryFetcher(v.files));
+    const opened = await s.open();
+    await until(() => s.readySegments === 5, 'the segments');
+    const read = async (at: number, length: number): Promise<void> => {
+      for (const p of nfx.locate(opened.layout, at, length)) await s.read(p);
+    };
+    const at = (i: number): number => v.segmentAt[i]!;
+    const size = (i: number): number => (v.segmentAt[i + 1] ?? v.expected.length) - at(i);
+    // A byte of each, the first or the last: none was read.
+    for (let i = 0; i < 5; i += 1) {
+      await read(at(i), 1);
+      await read(at(i) + size(i) - 1, 1);
+    }
+    expect(s.mediaReadMs).toBe(0);
+    // The rest of segment 0, in pieces that overlap and come out of order.
+    const half = Math.floor(size(0) / 2);
+    await read(at(0) + half - 2, size(0) - half + 2);
+    expect(s.mediaReadMs).toBe(0);
+    await read(at(0), half - 2);
+    expect(s.mediaReadMs).toBe(2000);
+    // Read again, it counts no more.
+    await read(at(0), size(0));
+    expect(s.mediaReadMs).toBe(2000);
+    // The same bytes over and over are the same bytes.
+    for (let k = 0; k < 5; k += 1) await read(at(1), size(1) - 3);
+    expect(s.mediaReadMs).toBe(2000);
+    await read(at(1) + size(1) - 3, 3);
+    expect(s.mediaReadMs).toBe(4000);
+    // Across segments, as a player reads.
+    await read(at(2), size(2) + size(3));
+    expect(s.mediaReadMs).toBe(8000);
+  });
+
+  it('NFX-18: a segment read in very many stretches apart is not remembered without end', async () => {
+    const v = testNfxVideo([segment(0, 4000)]);
+    const s = session(v, await spoolDir(), memoryFetcher(v.files));
+    const opened = await s.open();
+    const [start] = v.segmentAt as [number];
+    const size = v.expected.length - start;
+    for (let k = 0; k < 400; k += 1)
+      for (const p of nfx.locate(opened.layout, start + 2 * k, 1)) await s.read(p);
+    const kept = (s as unknown as { readonly readRanges: Map<number, readonly unknown[]> })
+      .readRanges;
+    expect(kept.get(0)).toHaveLength(64);
+    // Read whole after that, it counts.
+    for (const p of nfx.locate(opened.layout, start, size)) await s.read(p);
+    expect(s.mediaReadMs).toBe(2000);
+    expect(kept.size).toBe(0);
+  });
+
   it('close refuses a waiting read, abandons the fetches and deletes the spool', async () => {
     const v = testNfxVideo();
     const dir = await spoolDir();
