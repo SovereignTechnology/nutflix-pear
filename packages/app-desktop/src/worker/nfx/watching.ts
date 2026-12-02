@@ -40,7 +40,7 @@
 import type { NfxPlayStats, PlaySourceAddress, PlaySourceStat } from '@sovit/core';
 import { nfx } from '@sovit/core';
 import type { Logger, NfxDht, PeerKeyPair, SeederCrypto, SeederFs } from '@sovit/seeder';
-import { fromHex } from '@sovit/seeder';
+import { fromHex, isLoopbackTestnet, localAddressesByBind } from '@sovit/seeder';
 import DHT from 'hyperdht';
 
 import { IpcError } from '../../ipc/errors.js';
@@ -111,8 +111,12 @@ export interface NfxWatchingRtc {
 }
 
 export interface NfxWatchingDeps {
-  /** The legacy swarm's DHT node while there is one (payment providers present), else `null`. */
-  readonly swarmDht: () => NfxDht | null;
+  /**
+   * The legacy swarm's DHT node while there is one (payment providers present), else `null`. The
+   * node itself: plays and the listener get a view of it that hides this machine's local
+   * addresses (`localAddressesByBind`).
+   */
+  readonly swarmDht: () => DHT | null;
   /** The bootstrap for the own DHT node (`null`: HyperDHT's public bootstrap). */
   readonly bootstrap: readonly BootstrapNode[] | null;
   /** A key pair derived by name from the seeder's Corestore, or `null` without a seeder. */
@@ -193,6 +197,8 @@ export class NfxWatching {
   private server: NfxRangeServer | null = null;
   private ownDht: DHT | null = null;
   private ownReady: Promise<DHT> | null = null;
+  /** The no-local-addresses view of each node handed out, one per node. */
+  private readonly views = new WeakMap<DHT, NfxDht>();
   private closing: Promise<void> | null = null;
 
   constructor(d: NfxWatchingDeps) {
@@ -515,15 +521,38 @@ export class NfxWatching {
    */
   dht(): Promise<NfxDht> {
     const swarm = this.d.swarmDht();
-    if (swarm !== null) return Promise.resolve(swarm);
+    if (swarm !== null) return Promise.resolve(this.view(swarm));
     if (this.closing !== null) return Promise.reject(new Error('nfx: shutting down'));
     this.ownReady ??= this.startOwnDht();
-    return this.ownReady;
+    return this.ownReady.then((d) => this.view(d));
+  }
+
+  /**
+   * NFX-18 §4: no local address of this machine (LAN, VPN, container bridges) goes to a peer, in
+   * a dial (`localConnection`) or a listener's handshake reply (`shareLocalAddress`). Except on a
+   * node bound to 127.0.0.1 (a loopback testnet: this machine's own processes), whose defaults
+   * leak nothing and which needs them to carry data (`@sovit/seeder`'s `no-local-addresses.ts`).
+   */
+  private view(node: DHT): NfxDht {
+    let v = this.views.get(node);
+    if (v === undefined) {
+      v = localAddressesByBind(node);
+      this.views.set(node, v);
+    }
+    return v;
   }
 
   private async startOwnDht(): Promise<DHT> {
     const bootstrap = this.d.bootstrap;
-    const dht = new DHT(bootstrap === null ? {} : { bootstrap });
+    // A network whose every bootstrap is 127.0.0.1 is this machine's own processes: bind there,
+    // as the legacy swarm's node does (`PeerNode`'s `loopbackOnly`), so its peers bind alike.
+    const dht = new DHT(
+      bootstrap === null
+        ? {}
+        : isLoopbackTestnet(bootstrap)
+          ? { bootstrap, host: '127.0.0.1' }
+          : { bootstrap },
+    );
     this.ownDht = dht;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
