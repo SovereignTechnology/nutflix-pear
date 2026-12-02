@@ -46,6 +46,8 @@ interface Served {
   /** `servedKey`: its root and the renditions served. */
   readonly key: string;
   readonly swarms: readonly string[];
+  /** Kept (NFX-18: watched or downloaded), not a whole video this device published. */
+  readonly kept: boolean;
 }
 
 /** Why a video will not be served over WebRTC (until the next helper): logged once. */
@@ -108,6 +110,11 @@ export class NfxRtcSeeding {
   /** Every swarm served now. */
   allSwarms(): string[] {
     return [...this.served.values()].flatMap((s) => s.swarms);
+  }
+
+  /** Those of `allSwarms` that are a kept video's. */
+  keptSwarms(): string[] {
+    return [...this.served.values()].flatMap((s) => (s.kept ? s.swarms : []));
   }
 
   /** Serve (`on`) or stop serving. Never throws; serving goes on in the background. */
@@ -248,7 +255,7 @@ export class NfxRtcSeeding {
       }
       done.push(swarm);
     }
-    return { key: servedKey(r), swarms: done };
+    return { key: servedKey(r), swarms: done, kept: r.renditions !== 'all' };
   }
 
   /** A whole stored file of `video`: its hash list or a playlist (at most 16 MiB). */

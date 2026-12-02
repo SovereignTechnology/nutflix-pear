@@ -455,6 +455,8 @@ describe('NfxRtcSeeding (#89)', () => {
     ]);
     expect(s.videos).toBe(1);
     expect(s.allSwarms()).toEqual(s.swarms(v.video));
+    // A published (whole) video is not a kept one.
+    expect(s.keptSwarms()).toEqual([]);
     expect(s.swarms(v.video)).toEqual([
       addr(v).webStreamSwarmId('360p'),
       addr(v).webStreamSwarmId('720p'),
@@ -478,6 +480,7 @@ describe('NfxRtcSeeding (#89)', () => {
     const helper = node.helper!;
     expect(helper.serves.map((x) => x.swarm)).toEqual([addr(v).webStreamSwarmId('720p')]);
     expect(s.swarms(v.video)).toEqual([addr(v).webStreamSwarmId('720p')]);
+    expect(s.keptSwarms()).toEqual([addr(v).webStreamSwarmId('720p')]);
     // The same set: nothing again.
     await again(s);
     expect(helper.serves).toHaveLength(1);
