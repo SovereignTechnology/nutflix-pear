@@ -37,6 +37,8 @@ function rig(o: { me?: NostrPubkey | null; dir?: string } = {}) {
     published: (readonly nostr.NfxHistoryEntry[])[];
     /** Whose each publish was. */
     by: NostrPubkey[];
+    /** The `after` each publish was asked to be later than. */
+    after: (UnixSeconds | undefined)[];
     /** Set: the next read waits for `release()`, then answers what `read` is at that moment. */
     hold: boolean;
     release: () => void;
@@ -44,6 +46,7 @@ function rig(o: { me?: NostrPubkey | null; dir?: string } = {}) {
     read: { state: 'none', entries: [] },
     published: [],
     by: [],
+    after: [],
     hold: false,
     release: () => undefined,
   };
@@ -60,11 +63,13 @@ function rig(o: { me?: NostrPubkey | null; dir?: string } = {}) {
         };
       });
     },
-    publish: (user, entries) => {
+    publish: (user, entries, after) => {
       relay.published.push(entries);
       relay.by.push(user);
-      relay.read = { state: 'ok', entries };
-      return Promise.resolve();
+      relay.after.push(after);
+      const at = (after === undefined || clock > after ? clock : after + 1) as UnixSeconds;
+      relay.read = { state: 'ok', entries, at };
+      return Promise.resolve(at);
     },
     now: () => (clock += 10) as UnixSeconds,
     log: silentLogger,
@@ -111,16 +116,34 @@ describe('NfxHistory (ADR 0027)', () => {
     expect(await h.entries()).toEqual([]);
   });
 
-  it('signed in: the private event; a list it cannot read is never written over', async () => {
+  it('signed in: the private event; a change to a list it cannot read is refused', async () => {
     const { h, relay } = rig({ me: ME });
     await h.markWatched(A);
     expect(relay.published).toHaveLength(1);
     expect(relay.published[0]?.map((e) => e.address)).toEqual([A]);
     relay.read = { state: 'unreadable', entries: [] };
-    await h.markWatched(B);
-    await h.record(A, 50);
-    await h.forget(A);
+    // Refused, not resolved: a caller (the keep, Remove) must not go on as if it were made.
+    await expect(h.markWatched(B)).rejects.toThrow('cannot be read');
+    await expect(h.record(A, 50)).rejects.toThrow('cannot be read');
+    await expect(h.forget(A)).rejects.toThrow('cannot be read');
     expect(relay.published).toHaveLength(1);
+    // Readable again: the chain still works.
+    relay.read = { state: 'ok', entries: [] };
+    await h.markWatched(B);
+    expect(relay.published).toHaveLength(2);
+  });
+
+  it('a change is later than the newest list known, read or published (no tie in one second)', async () => {
+    const { h, relay } = rig({ me: ME });
+    // A list dated ahead of this clock (another device's, or a change earlier in this second).
+    relay.read = { state: 'ok', entries: [], at: 5000 as UnixSeconds };
+    await h.markWatched(A);
+    expect(relay.after).toEqual([5000]);
+    // The relays then answer none: the next change is still later than the one just published.
+    relay.read = { state: 'none', entries: [] };
+    await h.markWatched(B);
+    expect(relay.after).toEqual([5000, 5001]);
+    expect(relay.published.at(-1)?.map((e) => e.address)).toEqual([B, A]);
   });
 
   it('signed in: a relay that returns nothing after a read does not empty the history', async () => {
@@ -244,7 +267,7 @@ describe('NfxHistory (ADR 0027)', () => {
       publish: (_user, entries) => {
         if (fail) return Promise.reject(new Error('relay-down'));
         published.push(entries);
-        return Promise.resolve();
+        return Promise.resolve(5 as UnixSeconds);
       },
       now: () => 5 as UnixSeconds,
       log: silentLogger,
@@ -268,7 +291,7 @@ describe('NfxHistory (ADR 0027)', () => {
       publish: (_user, entries) => {
         if (fail) return Promise.reject(new Error('relay-down'));
         published.push(entries);
-        return Promise.resolve();
+        return Promise.resolve(5 as UnixSeconds);
       },
       now: () => 5 as UnixSeconds,
       log: silentLogger,

@@ -521,9 +521,14 @@ export function Shell({
           navigate={navigate}
           {...(sections === undefined ? {} : { sections })}
         />
+        {/* Settings and Library show the signed-in user's own state: a new signer remounts them. */}
         <main
           className="nf-shell__main"
-          key={route.name === 'settings' ? `${screenKey}:${String(signerGen)}` : screenKey}
+          key={
+            route.name === 'settings' || route.name === 'library'
+              ? `${screenKey}:${String(signerGen)}`
+              : screenKey
+          }
         >
           {screen}
         </main>

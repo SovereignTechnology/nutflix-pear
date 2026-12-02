@@ -252,6 +252,8 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
   private readonly mesh: NfxMeshSignaler;
   /** Contracts v21 (ADR 0027): the NFX history, and keeping what is watched. */
   private readonly nfxHistory: NfxHistory;
+  /** The paid history's changes, one at a time (`paidHistory`). */
+  private paidHistoryChain: Promise<unknown> = Promise.resolve();
   private readonly keeping: NfxKeepingHost;
   private keepResume: ReturnType<typeof setTimeout> | null = null;
   /** Slice 5c: the seeder key of the current user and network, opened on first need. */
@@ -348,10 +350,10 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
           return unreadable;
         }
       },
-      publish: (user, entries) =>
+      publish: (user, entries, after) =>
         this.write(async (c, me) => {
           if (me !== user) throw new Error('nfx history: the signed-in user changed');
-          await nostr.publishNfxHistory(c, entries);
+          return nostr.publishNfxHistory(c, entries, after);
         }),
       now: () => this.now(),
       log: this.log.child('nfx-history'),
@@ -574,6 +576,25 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     } catch (e) {
       throw this.mapNostrError(e);
     }
+  }
+
+  /**
+   * One read-modify-write of the paid (NIP-71) history, after the one before it has published, so
+   * a progress save and a removal never both start from one list and undo each other. It is for
+   * the user signed in when it was asked for: refused if another user (or nobody) is by its turn.
+   */
+  private paidHistory(fn: (c: nostr.NostrClient) => Promise<void>): Promise<void> {
+    const asked = this.o.identity.signer()?.getPublicKey();
+    void asked?.catch(() => undefined);
+    const run = this.paidHistoryChain.then(() =>
+      this.write(async (c, me) => {
+        if (asked === undefined || (await asked) !== me)
+          fail('no-signer', 'the signed-in user changed');
+        await fn(c);
+      }),
+    );
+    this.paidHistoryChain = run.catch(() => undefined);
+    return run;
   }
 
   private hex(bytes: number): string {
@@ -860,7 +881,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     // Contracts v21 (ADR 0027): nothing is recorded while the user keeps no history.
     recordProgress: async (videoId: NostrEventId, positionSec: number): Promise<void> => {
       if (this.o.settings.get().history === false) return;
-      await this.write((c) => nostr.recordProgress(c, videoId, positionSec));
+      await this.paidHistory((c) => nostr.recordProgress(c, videoId, positionSec));
     },
     watchLater: (): Promise<readonly VideoManifest[]> =>
       this.read(async (c) =>
@@ -912,7 +933,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
         await this.keeping.forget(video as NfxAddress);
         return;
       }
-      await this.write((c) => nostr.forgetHistory(c, video as NostrEventId));
+      await this.paidHistory((c) => nostr.forgetHistory(c, video as NostrEventId));
     },
   };
 

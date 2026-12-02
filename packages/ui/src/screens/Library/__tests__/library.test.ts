@@ -1097,6 +1097,40 @@ describe('Library — profiles', () => {
       expect(reads).toHaveBeenCalledTimes(1);
     });
 
+    it('a keep that changes while the list loads is shown as it is now', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      adapter.setKept({ video: NFX_A.id, reasons: ['watched'], state: 'seeding', held: ['720p'] });
+      const real = adapter.library.nfxHistory.bind(adapter.library);
+      let release = (): void => undefined;
+      vi.spyOn(adapter.library, 'nfxHistory').mockImplementation(
+        (...args: Parameters<typeof real>) =>
+          new Promise((resolve, reject) => {
+            release = () => {
+              real(...args).then(resolve, reject);
+            };
+          }),
+      );
+      const { r } = mount(adapter);
+      // `kept.list` answered (seeding); the history is still loading.
+      await flush();
+      adapter.setKept({
+        video: NFX_A.id,
+        reasons: ['watched'],
+        state: 'failed',
+        held: [],
+        error: 'No seeder sent a file it needed.',
+      });
+      // Its refresh comes and finds no list to update.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      });
+      release();
+      await flush();
+      expect(r.get('.nf-library__kept').textContent).toBe('Failed');
+      expect(r.get(`[aria-label="Retry keeping ${NFX_A.title}"]`)).toBeTruthy();
+    });
+
     it('a failed paid-history read does not hide the free videos', async () => {
       const { adapter } = adapterWith({ nfx: true });
       adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);

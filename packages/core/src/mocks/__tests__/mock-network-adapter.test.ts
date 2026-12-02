@@ -64,6 +64,19 @@ describe('MockNetworkAdapter', () => {
     expect((await a.kept.list()).map((k) => [k.video, k.reasons])).toEqual([[v, ['downloaded']]]);
   });
 
+  it('v21: with the history off a paid play records no position; existing ones stay', async () => {
+    const a = new MockNetworkAdapter();
+    const [v0, v1] = [VIDEOS[0]!.id, VIDEOS[1]!.id];
+    await a.library.recordProgress(v0, 30);
+    await a.updateSettings({ history: false });
+    await a.library.recordProgress(v1, 40);
+    await a.library.recordProgress(v0, 99);
+    await a.updateSettings({ history: true });
+    expect((await a.library.history()).items.map((i) => [i.video.id, i.positionSec])).toEqual([
+      [v0, 30],
+    ]);
+  });
+
   it('v21: marking a free play watched keeps a saved resume position', async () => {
     const a = new MockNetworkAdapter({ nfx: true });
     await a.updateSettings({

@@ -3,7 +3,9 @@
  *
  * - **A minute played** (counted from the element's `timeupdate`s while it plays; a seek or a
  *   stall counts nothing) and the session is marked watched (`NfxPlaySession.markWatched`): the
- *   video goes into the history and is kept. The host and the worker check the minute again.
+ *   video goes into the history and is kept. A minute of the video and a minute of time both:
+ *   faster than 1× the first comes sooner, and the worker checks both (the play open a minute, a
+ *   minute of media read), so asking at the first would be refused for good.
  * - **The position** is recorded (`library.recordNfxProgress`) when the viewer pauses, at the end,
  *   and when the player goes — only once the video is in the history, so a video left within a
  *   minute leaves nothing. A pause, the end or the player going while `markWatched` is pending
@@ -49,7 +51,9 @@ export function useKeepWatched({
     const keptApi = adapter.kept;
     let alive = true;
     let last: number | null = null;
+    /** Seconds of the video played, and seconds of time spent playing them. */
     let played = 0;
+    let playedTime = 0;
     let askAt = PLAYED_TO_KEEP_SEC;
     let asking = false;
     /** `markWatched` answered: no second call for this session. */
@@ -85,10 +89,14 @@ export function useKeepWatched({
       const t = el.currentTime;
       if (last !== null && !el.paused && !el.seeking) {
         const step = t - last;
-        if (step > 0 && step <= MAX_TICK_SEC) played += step;
+        const rate = el.playbackRate > 0 ? el.playbackRate : 1;
+        if (step > 0 && step <= MAX_TICK_SEC * Math.max(1, rate)) {
+          played += step;
+          playedTime += step / rate;
+        }
       }
       last = t;
-      if (settled || asking || played < askAt) return;
+      if (settled || asking || Math.min(played, playedTime) < askAt) return;
       asking = true;
       mark().then(
         (state) => {
@@ -105,7 +113,7 @@ export function useKeepWatched({
         },
         () => {
           asking = false;
-          askAt = played + RETRY_AFTER_SEC;
+          askAt = Math.min(played, playedTime) + RETRY_AFTER_SEC;
         },
       );
     };

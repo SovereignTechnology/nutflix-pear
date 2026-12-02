@@ -107,6 +107,8 @@ function newestFirst(entries: readonly NfxHistoryEntry[]): NfxHistoryEntry[] {
 export interface NfxHistoryRead {
   readonly state: 'none' | 'ok' | 'unreadable';
   readonly entries: readonly NfxHistoryEntry[];
+  /** The `created_at` of the event read (absent for `none`): a write replacing it is later. */
+  readonly at?: UnixSeconds;
 }
 
 /** The signed-in user's NFX history, newest first. Signed out: `none`. */
@@ -115,20 +117,31 @@ export async function fetchNfxHistory(client: NostrClient): Promise<NfxHistoryRe
   if (me === null) return { state: 'none', entries: [] };
   const set = await fetchSet(client, me, NostrKind.AppData, NFX_HISTORY_D);
   if (set === null) return { state: 'none', entries: [] };
-  if (set.privateStatus === 'none') return { state: 'ok', entries: [] };
-  if (set.privateStatus !== 'decrypted') return { state: 'unreadable', entries: [] };
-  return { state: 'ok', entries: parseNfxHistoryItems(set.privateItems) };
+  const at = set.event.created_at as UnixSeconds;
+  if (set.privateStatus === 'none') return { state: 'ok', entries: [], at };
+  if (set.privateStatus !== 'decrypted') return { state: 'unreadable', entries: [], at };
+  return { state: 'ok', entries: parseNfxHistoryItems(set.privateItems), at };
 }
 
-/** Replace the signed-in user's NFX history with `entries` (one event; private items only). */
+/**
+ * Replace the signed-in user's NFX history with `entries` (one event; private items only), made
+ * later than `after` (the `created_at` of the list it replaces), so two changes within one second
+ * do not tie. Resolves the event's `created_at`.
+ */
 export async function publishNfxHistory(
   client: NostrClient,
   entries: readonly NfxHistoryEntry[],
-): Promise<void> {
-  await publishSet(client, {
-    kind: NostrKind.AppData,
-    d: NFX_HISTORY_D,
-    publicItems: [],
-    privateItems: nfxHistoryItems(entries),
-  });
+  after?: UnixSeconds,
+): Promise<UnixSeconds> {
+  const ev = await publishSet(
+    client,
+    {
+      kind: NostrKind.AppData,
+      d: NFX_HISTORY_D,
+      publicItems: [],
+      privateItems: nfxHistoryItems(entries),
+    },
+    after,
+  );
+  return ev.created_at as UnixSeconds;
 }

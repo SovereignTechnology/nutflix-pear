@@ -33,7 +33,9 @@ const wire = (o: Partial<NfxKeptVideoWire> = {}): NfxKeptVideoWire => ({
   ...o,
 });
 
-function rig(o: { settings?: Partial<Settings>; kept?: NfxKeptVideoWire[] } = {}) {
+function rig(
+  o: { settings?: Partial<Settings>; kept?: NfxKeptVideoWire[]; historyFails?: boolean } = {},
+) {
   const calls: string[] = [];
   const seeded: SeededVideo[] = [];
   let kept = o.kept ?? [];
@@ -49,11 +51,15 @@ function rig(o: { settings?: Partial<Settings>; kept?: NfxKeptVideoWire[] } = {}
     history: {
       markWatched: (a: NfxAddress) => {
         calls.push(`history:${a}`);
-        return Promise.resolve();
+        return o.historyFails === true
+          ? Promise.reject(new Error('nfx history: the stored list cannot be read now'))
+          : Promise.resolve();
       },
       forget: (a: NfxAddress) => {
         calls.push(`forget:${a}`);
-        return Promise.resolve(true);
+        return o.historyFails === true
+          ? Promise.reject(new Error('nfx history: the stored list cannot be read now'))
+          : Promise.resolve(true);
       },
     } as unknown as NfxHistory,
     seeded: {
@@ -168,6 +174,14 @@ describe('NfxKeepingHost (ADR 0027)', () => {
     const all = rig({ kept: [wire()] });
     await all.k.remove(ADDR);
     expect(all.calls).toEqual([`drop:${D}:watched`, `drop:${D}:downloaded`]);
+  });
+
+  it('a history that cannot be changed now: nothing is kept, and Remove keeps the copy', async () => {
+    const r = rig({ kept: [wire()], historyFails: true });
+    await expect(r.k.markWatched(SID, VIDEO)).rejects.toThrow('cannot be read');
+    await expect(r.k.forget(ADDR)).rejects.toThrow('cannot be read');
+    // No keep asked for, no copy dropped.
+    expect(r.calls).toEqual(['seeded', `history:${ADDR}`, `forget:${ADDR}`]);
   });
 
   it('retries a failed keep from the seeders its beacons name now, against the same root only', async () => {

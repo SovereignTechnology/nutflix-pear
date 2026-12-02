@@ -58,6 +58,8 @@ function parseSeededFile(raw: unknown): SeededFile | null {
 export class SeededVideos {
   private readonly file: JsonFile<SeededFile>;
   private videos: readonly SeededVideo[] = [];
+  /** `add`s, one at a time: each starts from the list the one before it saved. */
+  private chain: Promise<unknown> = Promise.resolve();
 
   /** `dir` is `<userData>/nfx`. */
   constructor(dir: string, log: Logger) {
@@ -77,15 +79,20 @@ export class SeededVideos {
   /**
    * Records `v` (once per video, author and root), then persists. A record for another root of
    * the same video stays: the store may still hold that root (a newer root's keep can be refused),
-   * and every lookup goes by the stored root.
+   * and every lookup goes by the stored root. Calls run one after another, so two at once (a keep
+   * and a publish) both stay.
    */
-  async add(v: SeededVideo): Promise<void> {
-    if (!isSeeded(v)) throw new TypeError('invalid seeded video');
-    const rest = this.videos.filter(
-      (x) => !(x.video === v.video && x.author === v.author && x.root === v.root),
-    );
-    const next = [...rest, v].slice(-MAX_SEEDED);
-    await this.file.save({ v: 1, videos: next });
-    this.videos = next;
+  add(v: SeededVideo): Promise<void> {
+    if (!isSeeded(v)) return Promise.reject(new TypeError('invalid seeded video'));
+    const run = this.chain.then(async () => {
+      const rest = this.videos.filter(
+        (x) => !(x.video === v.video && x.author === v.author && x.root === v.root),
+      );
+      const next = [...rest, v].slice(-MAX_SEEDED);
+      await this.file.save({ v: 1, videos: next });
+      this.videos = next;
+    });
+    this.chain = run.catch(() => undefined);
+    return run;
   }
 }

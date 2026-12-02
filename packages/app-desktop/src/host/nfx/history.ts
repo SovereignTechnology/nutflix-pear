@@ -11,7 +11,7 @@
  * history's is. Two rules keep a write from losing what it did not read:
  *
  * - a list the signer cannot decrypt now (`unreadable`) is never written over: the change is
- *   dropped, and logged;
+ *   refused (it rejects), so a caller does not go on as if it were made;
  * - when the relays return no event but this run has read the user's list before, that list is
  *   the base (a relay that did not answer must not empty the history).
  *
@@ -58,8 +58,16 @@ export interface NfxHistoryDeps {
   readonly me: () => Promise<NostrPubkey | null>;
   /** `user`'s list from the relays; `unreadable` when the signer is not `user` now. */
   readonly read: (user: NostrPubkey) => Promise<nostr.NfxHistoryRead>;
-  /** Replace `user`'s list on the relays; throws (and sends nothing) when the signer is not `user`. */
-  readonly publish: (user: NostrPubkey, entries: readonly Entry[]) => Promise<void>;
+  /**
+   * Replace `user`'s list on the relays, later than `after` (the `created_at` of the newest list
+   * known); resolves the new list's `created_at`. Throws (and sends nothing) when the signer is
+   * not `user`.
+   */
+  readonly publish: (
+    user: NostrPubkey,
+    entries: readonly Entry[],
+    after: UnixSeconds | undefined,
+  ) => Promise<UnixSeconds>;
   readonly now: () => UnixSeconds;
   readonly log: Logger;
 }
@@ -71,6 +79,8 @@ export class NfxHistory {
   private readonly seen = new Map<NostrPubkey, readonly Entry[]>();
   /** Bumped by every change that sets `seen`: a read begun before it must not set it after. */
   private writes = 0;
+  /** The newest `created_at` known of each user's list (read or published): a publish is later. */
+  private readonly at = new Map<NostrPubkey, UnixSeconds>();
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(d: NfxHistoryDeps) {
@@ -147,9 +157,10 @@ export class NfxHistory {
         return;
       }
       const r = await this.d.read(user);
+      this.saw(user, r.at);
       if (r.state === 'unreadable') {
         this.d.log.warn('NFX history not changed: the stored list cannot be decrypted now');
-        return;
+        throw new Error('nfx history: the stored list cannot be read now');
       }
       const base = r.state === 'ok' ? r.entries : (this.seen.get(user) ?? []);
       // What was read is kept before the publish: a failed publish must not leave an older base
@@ -163,12 +174,16 @@ export class NfxHistory {
       }
       // Signed out, or another key, since the read: the list is not that user's to write.
       if ((await this.d.me()) !== user) throw new Error('nfx history: the signed-in user changed');
-      await this.d.publish(user, next);
+      this.saw(user, await this.d.publish(user, next, this.at.get(user)));
       this.writes += 1;
       this.seen.set(user, next);
     });
     this.chain = run.catch(() => undefined);
     return run;
+  }
+
+  private saw(user: NostrPubkey, at: UnixSeconds | undefined): void {
+    if (at !== undefined && at > (this.at.get(user) ?? -1)) this.at.set(user, at);
   }
 
   private async readLocal(): Promise<readonly Entry[]> {

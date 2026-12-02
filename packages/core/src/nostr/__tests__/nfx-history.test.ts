@@ -89,6 +89,7 @@ describe('NFX history (ADR 0027)', () => {
     expect(await fetchNfxHistory(client)).toEqual({
       state: 'ok',
       entries: [entry(A, 3, 3), entry(B, 2, 2)],
+      at: expect.any(Number),
     });
     const evs = pool.events().filter((e) => e.kind === NostrKind.AppData);
     expect(evs).toHaveLength(1);
@@ -101,7 +102,34 @@ describe('NFX history (ADR 0027)', () => {
     ).toBe(true);
     // An empty history is an event with no content, read as `ok` and empty.
     await publishNfxHistory(client, []);
-    expect(await fetchNfxHistory(client)).toEqual({ state: 'ok', entries: [] });
+    expect(await fetchNfxHistory(client)).toEqual({
+      state: 'ok',
+      entries: [],
+      at: expect.any(Number),
+    });
+  });
+
+  it('a change is later than the list it replaces, even one dated ahead of this clock', async () => {
+    const r = rig();
+    // A list from a device whose clock runs ahead (or a change earlier in the same second).
+    const ahead = (r.now() + 100) as UnixSeconds;
+    await r.client.publish({
+      kind: NostrKind.AppData,
+      created_at: ahead,
+      tags: [['d', NFX_HISTORY_D]],
+      content: '',
+    });
+    const read = await fetchNfxHistory(r.client);
+    expect(read).toEqual({ state: 'ok', entries: [], at: ahead });
+    expect(await publishNfxHistory(r.client, [entry(A, 3, 3)], read.at)).toBe(ahead + 1);
+    expect(await fetchNfxHistory(r.client)).toEqual({
+      state: 'ok',
+      entries: [entry(A, 3, 3)],
+      at: ahead + 1,
+    });
+    // Nothing to be later than: now.
+    const now = r.now();
+    expect(await publishNfxHistory(rig({ now }).client, [])).toBe(now);
   });
 
   it('reads an event it cannot decrypt as `unreadable`, never as an empty list', async () => {
@@ -115,7 +143,11 @@ describe('NFX history (ADR 0027)', () => {
       tags: [['d', NFX_HISTORY_D]],
       content: `fake44:${'cd'.repeat(32)}:AAAA`,
     });
-    expect(await fetchNfxHistory(r.client)).toEqual({ state: 'unreadable', entries: [] });
+    expect(await fetchNfxHistory(r.client)).toEqual({
+      state: 'unreadable',
+      entries: [],
+      at: expect.any(Number),
+    });
     // Signed out: nothing to read.
     expect(await fetchNfxHistory(rig({ signer: null }).client)).toEqual({
       state: 'none',

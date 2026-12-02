@@ -382,8 +382,10 @@ export class MockNetworkAdapter implements NetworkAdapter {
         .sort((a, b) => b.at - a.at);
       return this.delay(paginate(items, cursor, 20));
     },
+    // v21 (ADR 0027): nothing is recorded while the user keeps no history (as on the host).
     recordProgress: (videoId: NostrEventId, positionSec: number): Promise<void> => {
-      this.progress.set(videoId, { positionSec, at: this.now() });
+      if (this.settingsState.history !== false)
+        this.progress.set(videoId, { positionSec, at: this.now() });
       return this.delay(undefined);
     },
     watchLater: (): Promise<readonly VideoManifest[]> =>

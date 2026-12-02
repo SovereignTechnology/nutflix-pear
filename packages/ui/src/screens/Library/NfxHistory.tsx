@@ -135,6 +135,8 @@ export function NfxHistory({
   const alive = useRef(true);
   /** Entries removed while this is mounted: a page read before a removal must not bring one back. */
   const removed = useRef(new Set<string>());
+  /** Keep changes seen (`kept.onChange`): one during a load means its `kept.list` may be older. */
+  const keptChanges = useRef(0);
   const emptyRef = useRef(onEmpty);
   emptyRef.current = onEmpty;
   // Set in the setup too: StrictMode runs a cleanup and a second setup on mount.
@@ -172,11 +174,15 @@ export function NfxHistory({
     let cancelled = false;
     setLoad({ status: 'loading' });
     const nextAt = removed.current.size;
+    const changesAt = keptChanges.current;
     void Promise.all([read(), readKept()]).then(
       ([page, kept]) => {
         if (cancelled) return;
         const items = unique(page.items).filter((i) => !removed.current.has(i.address));
         setLoad({ status: 'ready', items, kept, next: page.next, nextAt, more: 'idle' });
+        // A keep that changed while this loaded (its refresh found nothing ready to update):
+        // read it again now.
+        if (keptChanges.current !== changesAt) refreshKept();
       },
       (error: unknown) => {
         if (cancelled) return;
@@ -186,12 +192,13 @@ export function NfxHistory({
     return () => {
       cancelled = true;
     };
-  }, [adapter, readKept, gen]);
+  }, [adapter, readKept, refreshKept, gen]);
 
   // What this device does with a video changes while the page is open (a download finishing).
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const off = adapter.kept?.onChange(() => {
+      keptChanges.current += 1;
       if (timer !== null) return;
       timer = setTimeout(() => {
         timer = null;

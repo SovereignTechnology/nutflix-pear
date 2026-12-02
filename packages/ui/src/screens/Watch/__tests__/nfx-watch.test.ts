@@ -514,6 +514,33 @@ describe('NfxWatch', () => {
       expect(record).toHaveBeenLastCalledWith(NFX.id, 361);
     });
 
+    it('faster than 1× it waits for a minute of time too; slower, for a minute of the video', async () => {
+      for (const [rate, dt, before, after] of [
+        // 2×: 100 s of the video is 50 s of time, not yet; 122 s is 61 s.
+        [2, 2, 50, 11],
+        // 0.5×: 50 s of the video (100 s of time), not yet; 61 s is.
+        [0.5, 0.5, 100, 22],
+      ] as const) {
+        const adapter = new MockNetworkAdapter({ nfx: true });
+        await adapter.updateSettings({ nfx: NFX_ON });
+        const { r } = mount(adapter);
+        await flush();
+        click(r.get('.nf-nfxwatch__start button'));
+        await flush();
+        const { el, step } = playing(r);
+        Object.defineProperty(el, 'playbackRate', { configurable: true, get: () => rate });
+        step(0);
+        for (let i = 0; i < before; i++) step(dt);
+        await flush();
+        expect((await adapter.library.nfxHistory()).items).toEqual([]);
+        for (let i = 0; i < after; i++) step(dt);
+        await flush();
+        expect((await adapter.library.nfxHistory()).items.map((i) => i.address)).toEqual([NFX.id]);
+        mounted?.unmount();
+        mounted = undefined;
+      }
+    });
+
     it('a video left within a minute leaves nothing', async () => {
       const adapter = new MockNetworkAdapter({ nfx: true });
       await adapter.updateSettings({ nfx: NFX_ON });

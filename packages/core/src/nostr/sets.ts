@@ -129,9 +129,21 @@ export async function fetchSet(
   return parseSet(ev, client.hasSigner ? client.signer() : undefined);
 }
 
-/** Publish (replace) one of our own sets. */
-export async function publishSet(client: NostrClient, input: SetInput): Promise<NostrEvent> {
-  const draft = await buildSetEvent(input, client.signer(), client.now());
+/**
+ * A `created_at` for an event that replaces one made at `after`: now, or `after + 1` when now is
+ * not later. Two replacements in one second would otherwise tie, and a relay may keep either.
+ */
+export function replacingAt(now: UnixSeconds, after?: number): UnixSeconds {
+  return after === undefined || now > after ? now : ((after + 1) as UnixSeconds);
+}
+
+/** Publish (replace) one of our own sets; `after`: the `created_at` of the event it replaces. */
+export async function publishSet(
+  client: NostrClient,
+  input: SetInput,
+  after?: number,
+): Promise<NostrEvent> {
+  const draft = await buildSetEvent(input, client.signer(), replacingAt(client.now(), after));
   return (await client.publish(draft)).event;
 }
 
@@ -283,22 +295,54 @@ export function parseHistoryItems(items: readonly NostrTag[]): HistoryEntry[] {
 
 export const DEFAULT_HISTORY_CAP = 500;
 
-/** Upsert a history entry (one per video, newest wins) and republish, capped. */
+/**
+ * The private history for a change: its entries (stored order) and the `created_at` of the event
+ * they came from. Refuses (throws) when the stored set cannot be decrypted now, so an unread list
+ * is never replaced.
+ */
+async function historyToChange(
+  client: NostrClient,
+): Promise<{ readonly entries: HistoryEntry[]; readonly at?: number }> {
+  const set = await fetchOwnSet(client, SetId.History);
+  if (set === null) return { entries: [] };
+  if (set.privateStatus !== 'decrypted' && set.privateStatus !== 'none')
+    throw new Error('the history cannot be read now');
+  return { entries: parseHistoryItems(set.privateItems), at: set.event.created_at };
+}
+
+/** Replace the private history with `entries` (chronological), later than the event at `after`. */
+async function publishHistory(
+  client: NostrClient,
+  entries: readonly HistoryEntry[],
+  after: number | undefined,
+): Promise<void> {
+  await publishSet(
+    client,
+    {
+      kind: NostrKind.VideoSet,
+      d: SetId.History,
+      publicItems: [],
+      privateItems: entries.map((e) => ['watched', e.videoId, String(e.positionSec), String(e.at)]),
+    },
+    after,
+  );
+}
+
+/**
+ * Upsert a history entry (one per video, newest wins) and republish, capped. Refuses (throws) when
+ * the stored set cannot be decrypted now.
+ */
 export async function recordProgress(
   client: NostrClient,
   videoId: NostrEventId,
   positionSec: number,
   cap = DEFAULT_HISTORY_CAP,
 ): Promise<void> {
-  const entries = (await fetchHistory(client)).filter((e) => e.videoId !== videoId);
+  const read = await historyToChange(client);
+  const entries = read.entries.filter((e) => e.videoId !== videoId).sort((a, b) => b.at - a.at);
   entries.unshift({ videoId, positionSec, at: client.now() });
-  const kept = entries.slice(0, cap).reverse(); // chronological in the stored list
-  await publishSet(client, {
-    kind: NostrKind.VideoSet,
-    d: SetId.History,
-    publicItems: [],
-    privateItems: kept.map((e) => ['watched', e.videoId, String(e.positionSec), String(e.at)]),
-  });
+  // Chronological in the stored list.
+  await publishHistory(client, entries.slice(0, cap).reverse(), read.at);
 }
 
 /**
@@ -307,21 +351,14 @@ export async function recordProgress(
  * no write.
  */
 export async function forgetHistory(client: NostrClient, videoId: NostrEventId): Promise<void> {
-  const set = await fetchOwnSet(client, SetId.History);
-  if (set === null) return;
-  if (set.privateStatus !== 'decrypted' && set.privateStatus !== 'none')
-    throw new Error('the history cannot be read now');
-  const entries = parseHistoryItems(set.privateItems);
-  const kept = entries.filter((e) => e.videoId !== videoId);
-  if (kept.length === entries.length) return;
-  await publishSet(client, {
-    kind: NostrKind.VideoSet,
-    d: SetId.History,
-    publicItems: [],
-    privateItems: kept
-      .sort((a, b) => a.at - b.at)
-      .map((e) => ['watched', e.videoId, String(e.positionSec), String(e.at)]),
-  });
+  const read = await historyToChange(client);
+  const kept = read.entries.filter((e) => e.videoId !== videoId);
+  if (kept.length === read.entries.length) return;
+  await publishHistory(
+    client,
+    kept.sort((a, b) => a.at - b.at),
+    read.at,
+  );
 }
 
 /** Ids in our private "liked" set. */
