@@ -337,9 +337,10 @@ export function NfxSection({
     >
       {show.meshNotice ? (
         <Note tone="warning" id={`${id}-mesh-notice`}>
-          The signaling relays below and the peers you meet see your IP address, and the relays
-          learn which videos you watch. While a video plays, your browser also sends the parts of it
-          that it holds to other viewers of the same video.
+          The signaling relays below, the peers you meet and the STUN servers (the network&apos;s
+          own, Cloudflare&apos;s and Google&apos;s) see your IP address, and the relays learn which
+          videos you watch. While a video plays, your browser also sends the parts of it that it
+          holds to other viewers of the same video.
         </Note>
       ) : null}
       {show.toggle ? (
@@ -385,12 +386,12 @@ export function NfxSection({
       ) : null}
       {show.webrtc && nfx.enabled && webrtcOn ? (
         <Note tone="warning" id={`${id}-webrtc-notice`}>
-          The web viewers you trade video with see your IP address, and so does the network&apos;s
-          STUN server, which this app asks for its public address while it runs. The signaling
-          relays below learn which videos you seed or watch, and your IP address; they never see how
-          you connect. Anyone reading those relays can see that some app is in a video&apos;s room,
-          under a random key (a new one for each video you watch), and can learn its IP address by
-          connecting to it.
+          The web viewers you trade video with see your IP address, and so do the STUN servers this
+          app asks for its public address while it runs: by default the network&apos;s own,
+          Cloudflare&apos;s and Google&apos;s. The signaling relays below learn which videos you
+          seed or watch, and your IP address; they never see how you connect. Anyone reading those
+          relays can see that some app is in a video&apos;s room, under a random key (a new one for
+          each video you watch), and can learn its IP address by connecting to it.
         </Note>
       ) : null}
       {show.meshRelays ? (
