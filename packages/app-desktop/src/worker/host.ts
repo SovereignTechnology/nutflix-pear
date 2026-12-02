@@ -35,7 +35,7 @@ import type {
   VideoManifest,
 } from '@sovit/core';
 import { MAX_IMAGE_BYTES, manifest, media } from '@sovit/core';
-import type { Keyring, LogLevel, Logger, NfxDht, SeedCore } from '@sovit/seeder';
+import type { Keyring, LogLevel, Logger, SeedCore } from '@sovit/seeder';
 import {
   DiskCap,
   KeepBudget,
@@ -636,7 +636,7 @@ export class WorkerHost {
         (...p) => fs.join(...p),
       ).storageDir;
       this.keyring = await openCorestoreKeyring(corestore);
-      this.serveNfx(a, nfxStore, this.keyring, () => this.nfxWatch?.dht() ?? null, tmpDir, log);
+      this.serveNfx(a, nfxStore, this.keyring, tmpDir, log);
       log.info('worker initialised without a mint: NFX only', { port: server.port });
       return;
     }
@@ -717,7 +717,7 @@ export class WorkerHost {
     node.start();
     this.net = { providers, seeder, node, payer, credit, record };
     this.keyring = keyringOf(seeder.blobs.store);
-    this.serveNfx(a, nfxStore, this.keyring, () => node.dht, tmpDir, log);
+    this.serveNfx(a, nfxStore, this.keyring, tmpDir, log);
     // ADR 0015: our own profile core (avatar, thumbnails) is served free while seeding.
     this.ownProfile().catch(() => {
       log.warn('the profile core could not be opened');
@@ -732,7 +732,9 @@ export class WorkerHost {
   }
 
   /**
-   * NFX seeding from `store`, with a mint or without (NFX-18): over HyperDHT on `dht`, over iroh
+   * NFX seeding from `store`, with a mint or without (NFX-18): over HyperDHT on the watching
+   * side's node, through `NfxWatching.dht()` in both cases, so the listener tells no peer a local
+   * address of this machine (NFX-18 §4; with a mint that node is the swarm's), over iroh
    * with a helper, to browsers over WebRTC; each only while seeding and NFX are on
    * (`applyNfxSeeding`). Whole videos serve every rendition, kept ones those they hold.
    */
@@ -740,7 +742,6 @@ export class WorkerHost {
     a: WorkerInit,
     store: NfxStore,
     keyring: Keyring,
-    dht: () => NfxDht | null | Promise<NfxDht | null>,
     tmpDir: string,
     log: Logger,
   ): void {
@@ -748,7 +749,12 @@ export class WorkerHost {
     const fs = runtime.seederFs;
     const serving = servingView(store);
     this.nfxSeeding = new NfxSeeding(
-      { dht, keyPair: (name) => keyring.keyPair(name), source: store.source(), logger: log },
+      {
+        dht: () => this.nfxWatch?.dht() ?? null,
+        keyPair: (name) => keyring.keyPair(name),
+        source: store.source(),
+        logger: log,
+      },
       NFX_DEFAULT_NAMESPACE,
     );
     // Slice 5e-3 (ADR 0021): with a helper, over iroh as well. Its store is a cache under `tmp/`

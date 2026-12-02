@@ -61,7 +61,7 @@ describe('slice 5d: free NFX play without payment providers', () => {
 
   /** A seeder listening on the testnet; its beacon endpoint. */
   async function seeder(source: NfxFileSource): Promise<NfxHyperdhtEndpointWire> {
-    const dht = new DHT({ bootstrap: testnet.bootstrap });
+    const dht = new DHT({ bootstrap: testnet.bootstrap, host: '127.0.0.1' });
     cleanups.push(() => dht.destroy());
     await dht.fullyBootstrapped();
     const keyPair = DHT.keyPair();
