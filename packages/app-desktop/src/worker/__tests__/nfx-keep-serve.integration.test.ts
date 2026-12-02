@@ -91,7 +91,7 @@ describe('NFX-18: a worker with no mint serves what it keeps', () => {
 
   /** Fetch file `sha` of the video from `peerHex`: its bytes, or `null` when refused. */
   async function fetchFrom(peerHex: string, sha: string): Promise<Uint8Array | null> {
-    const dht = new DHT({ bootstrap: testnet.bootstrap });
+    const dht = new DHT({ bootstrap: testnet.bootstrap, host: '127.0.0.1' });
     try {
       await dht.fullyBootstrapped();
       const dialed = await dialNfx(dht, Buffer.from(peerHex, 'hex'), {
