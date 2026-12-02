@@ -35,8 +35,11 @@ export interface NfxHistoryProps {
   /** Open the watch page; `at`: resume from there (seconds). */
   readonly onOpen: (video: NfxAddress, at?: number) => void;
   readonly onOpenChannel: (pubkey: NostrPubkey) => void;
-  /** How many entries it shows once loaded; `null` while loading and after an error. */
-  readonly onCount?: ((n: number | null) => void) | undefined;
+  /**
+   * Whether it has nothing to show: `true` only after a read with no entries and no more pages;
+   * `null` while loading, after an error, and once unmounted (a later mount reads again).
+   */
+  readonly onEmpty?: ((empty: boolean | null) => void) | undefined;
 }
 
 /** What this device keeps, by address; `null` when `kept.list` failed (not known, not "none"). */
@@ -118,11 +121,13 @@ export function NfxHistory({
   idPrefix,
   onOpen,
   onOpenChannel,
-  onCount,
+  onEmpty,
 }: NfxHistoryProps): ReactElement | null {
   const [load, setLoad] = useState<Load>({ status: 'loading' });
   const [gen, setGen] = useState(0);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  /** Removals in flight: Load more waits for them, and they wait for it (offsets move). */
+  const [removing, setRemoving] = useState(0);
   const [rowError, setRowError] = useState<Readonly<Record<string, string>>>({});
   const [profiles, setProfiles] = useState<Readonly<Record<string, Profile | null>>>({});
   const [avatars, setAvatars] = useState<Readonly<Record<string, string>>>({});
@@ -130,15 +135,20 @@ export function NfxHistory({
   const alive = useRef(true);
   /** Entries removed while this is mounted: a page read before a removal must not bring one back. */
   const removed = useRef(new Set<string>());
-  const countRef = useRef(onCount);
-  countRef.current = onCount;
+  const emptyRef = useRef(onEmpty);
+  emptyRef.current = onEmpty;
   // Set in the setup too: StrictMode runs a cleanup and a second setup on mount.
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
+      emptyRef.current?.(null);
     };
   }, []);
+  const empty = load.status === 'ready' ? load.items.length === 0 && load.next === undefined : null;
+  useEffect(() => {
+    emptyRef.current?.(empty);
+  }, [empty]);
 
   const readKept = useCallback(async (): Promise<Kept> => {
     if (adapter.kept === undefined) return new Map();
@@ -161,19 +171,16 @@ export function NfxHistory({
     if (read === undefined) return;
     let cancelled = false;
     setLoad({ status: 'loading' });
-    countRef.current?.(null);
     const nextAt = removed.current.size;
     void Promise.all([read(), readKept()]).then(
       ([page, kept]) => {
         if (cancelled) return;
         const items = unique(page.items).filter((i) => !removed.current.has(i.address));
         setLoad({ status: 'ready', items, kept, next: page.next, nextAt, more: 'idle' });
-        countRef.current?.(items.length);
       },
       (error: unknown) => {
         if (cancelled) return;
         setLoad({ status: 'error', error });
-        countRef.current?.(null);
       },
     );
     return () => {
@@ -223,6 +230,10 @@ export function NfxHistory({
   }, [adapter, items]);
 
   const act = (address: NfxAddress, what: 'forget' | 'retry'): void => {
+    if (what === 'forget') {
+      if (load.status === 'ready' && load.more === 'loading') return;
+      setRemoving((n) => n + 1);
+    }
     setBusy((prev) => new Set(prev).add(address));
     setRowError((prev) => {
       const { [address]: _gone, ...rest } = prev;
@@ -242,18 +253,19 @@ export function NfxHistory({
         });
         if (what === 'forget') {
           removed.current.add(address);
-          setLoad((prev) => {
-            if (prev.status !== 'ready') return prev;
-            const left = prev.items.filter((i) => i.address !== address);
-            countRef.current?.(left.length);
-            return { ...prev, items: left };
-          });
+          setRemoving((n) => n - 1);
+          setLoad((prev) =>
+            prev.status === 'ready'
+              ? { ...prev, items: prev.items.filter((i) => i.address !== address) }
+              : prev,
+          );
         } else {
           refreshKept();
         }
       },
       (error: unknown) => {
         if (!alive.current) return;
+        if (what === 'forget') setRemoving((n) => n - 1);
         setBusy((prev) => {
           const next = new Set(prev);
           next.delete(address);
@@ -266,11 +278,12 @@ export function NfxHistory({
 
   /**
    * The page after those shown. The cursor counts entries, so each removal since it was read moves
-   * it one entry too far; then the pages are read again from the first.
+   * it one entry too far; then the pages are read again from the first. It never overlaps a
+   * removal: each waits for the other.
    */
   const showMore = (): void => {
     const read = adapter.library.nfxHistory?.bind(adapter.library);
-    if (read === undefined || load.status !== 'ready') return;
+    if (read === undefined || load.status !== 'ready' || removing > 0) return;
     const { items, next, nextAt, more } = load;
     if (next === undefined || more === 'loading') return;
     const at = removed.current.size;
@@ -288,7 +301,6 @@ export function NfxHistory({
             ? { ...prev, items: all, next: r.next, nextAt: at, more: 'idle' }
             : prev,
         );
-        countRef.current?.(all.length);
       },
       (error: unknown) => {
         if (alive.current)
@@ -321,7 +333,8 @@ export function NfxHistory({
       />
     );
   }
-  if (load.items.length === 0) return null;
+  // Everything shown was removed but more pages remain: Load more stays.
+  if (load.items.length === 0 && load.next === undefined) return null;
 
   const titleId = `${idPrefix}-nfx-history`;
   return (
@@ -408,7 +421,7 @@ export function NfxHistory({
                 <Button
                   variant="ghost"
                   size="sm"
-                  disabled={pending}
+                  disabled={pending || load.more === 'loading'}
                   aria-label={`Remove ${title} from history`}
                   onClick={() => {
                     act(it.address, 'forget');
@@ -444,7 +457,12 @@ export function NfxHistory({
       ) : null}
       {load.next !== undefined && load.more === 'idle' ? (
         <div className="nf-library__more">
-          <Button variant="secondary" aria-label="Load more free videos" onClick={showMore}>
+          <Button
+            variant="secondary"
+            aria-label="Load more free videos"
+            disabled={removing > 0}
+            onClick={showMore}
+          >
             Load more
           </Button>
         </div>

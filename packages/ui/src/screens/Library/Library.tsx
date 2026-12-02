@@ -296,8 +296,8 @@ export function Library({
   // ---- per-tab lists (cached for the session; an interrupted load re-runs) ---------------
   const [slices, setSlices] = useState<Slices>(INITIAL_SLICES);
   /** Contracts v21 (ADR 0027): how many free (NFX) videos History lists. */
-  /** The free videos in History once read (`null` while loading and after an error). */
-  const [nfxCount, setNfxCount] = useState<number | null>(null);
+  /** Whether History's free videos are known to be none (`null`: not known now). */
+  const [nfxEmpty, setNfxEmpty] = useState<boolean | null>(null);
   const slicesRef = useRef(slices);
   slicesRef.current = slices;
   const [reload, setReload] = useState<Readonly<Record<LibraryTab, number>>>(ZERO_COUNTS);
@@ -942,7 +942,7 @@ export function Library({
           );
         }}
         onOpenChannel={openChannel}
-        onCount={setNfxCount}
+        onEmpty={setNfxEmpty}
       />
     );
 
@@ -969,7 +969,7 @@ export function Library({
     if (s.status === 'error') return errorBlock(s.error, 'history');
     if (s.data.items.length === 0) {
       // "Nothing watched" only once the free videos are known to be none too.
-      return adapter.library.nfxHistory === undefined || nfxCount === 0 ? (
+      return adapter.library.nfxHistory === undefined || nfxEmpty === true ? (
         <EmptyState preset="no-history" action="Explore trending" onAction={goTrending} />
       ) : null;
     }
