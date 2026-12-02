@@ -1127,6 +1127,69 @@ describe('NfxMeshSignaler rooms, keys and relays', () => {
     expect(log.lines.filter((e) => e.level === 'warn')).toEqual([]);
   });
 
+  it('presence held past a sleep is not sent: each room takes a new random place', async () => {
+    const w = world();
+    const { s, rtc } = signalerIn(w, 'me');
+    rtc.served = [`${SWARM}-kept-1`, `${SWARM}-kept-2`, `${SWARM}-published`];
+    rtc.kept = [`${SWARM}-kept-1`, `${SWARM}-kept-2`];
+    const waiting = holdDelays(w);
+    w.random = 0.5;
+    s.start();
+    await settle();
+    s.tick();
+    w.now += PRESENCE_EVERY_S / 2;
+    s.tick();
+    expect(waiting).toHaveLength(3);
+    // The machine sleeps inside that second; at wake-up every timer runs at once.
+    w.now += 3600;
+    for (const x of waiting.splice(0)) x.fn();
+    expect(sent(w, 'connect')).toEqual([]);
+    // The next tick sends the published room's (one key for all published rooms anyway); the
+    // kept rooms come back at a random point of a round.
+    s.tick();
+    expect(waiting).toHaveLength(1);
+    for (const x of waiting.splice(0)) x.fn();
+    expect(sent(w, 'connect')).toHaveLength(1);
+    w.now += PRESENCE_EVERY_S / 2 - 1;
+    s.tick();
+    expect(waiting).toEqual([]);
+    w.now += 1;
+    s.tick();
+    expect(waiting).toHaveLength(2);
+    for (const x of waiting.splice(0)) x.fn();
+    expect(sent(w, 'connect')).toHaveLength(3);
+    s.stop();
+  });
+
+  it('presence goes only to the relays still heard when it leaves, and none goes with none', async () => {
+    const w = world();
+    const { s, close } = signalerIn(w, 'me', () => [R1, R2]);
+    s.play('one', SWARM);
+    s.start();
+    await settle();
+    expect(sent(w, 'connect')).toHaveLength(1);
+    expect(w.pool.published.at(-1)?.relays).toEqual([R1, R2]);
+    // The next round's waits its part of a second, and R2 closes meanwhile.
+    const waiting = holdDelays(w);
+    w.now += PRESENCE_EVERY_S;
+    s.tick();
+    expect(waiting).toHaveLength(1);
+    close(R2);
+    for (const x of waiting.splice(0)) x.fn();
+    await settle();
+    expect(sent(w, 'connect')).toHaveLength(2);
+    expect(w.pool.published.at(-1)?.relays).toEqual([R1]);
+    w.now += PRESENCE_EVERY_S;
+    s.tick();
+    expect(waiting).toHaveLength(1);
+    close(R1);
+    close(R2);
+    for (const x of waiting.splice(0)) x.fn();
+    await settle();
+    expect(sent(w, 'connect')).toHaveLength(2);
+    s.stop();
+  });
+
   it('nothing leaves on the clock’s beat: every key’s presence takes a draw of its own, all over the second', async () => {
     const w = world();
     const { s, rtc } = signalerIn(w, 'me');

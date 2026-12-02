@@ -54,8 +54,9 @@ trickle candidates), and both directions.
      joined at a random point of a round, since several keys moving in one second tell an
      observer they are one app's. For the same reason every event of presence, of whichever key,
      leaves up to a second late by a draw of its own (the clock's one-second beat would be common
-     to all keys of one app), except a play's first `connect`, which goes when the user opens the
-     play, and the goodbyes of a stop; and a published room that only lost its place to a play is
+     to all keys of one app), except a play's first `connect` in a room the play holds, which goes
+     when the user opens the play (a kept room keeps its own key and its random point while it is
+     played), and the goodbyes of a stop; and a published room that only lost its place to a play is
      left without a `disconnect`. Not hidden: the list of rooms from the signaling relays
      themselves (one subscription, one connection), the address from a peer that connects in
      several rooms, and timing to the second: an app start, when its keys appear within about

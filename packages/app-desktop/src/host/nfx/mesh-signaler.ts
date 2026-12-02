@@ -473,8 +473,24 @@ export class NfxMeshSignaler {
           const connect = (): void => {
             if (this.rooms.get(r.room.key) !== r) return;
             const at = this.d.now();
+            // Held past a sleep: every presence waiting then would go in the same moment. It
+            // takes a new place instead, as an overdue room does above.
+            if (at - now > PRESENCE_STALL_S) {
+              if (r.owner === KEPT || Number.isFinite(r.announcedAt))
+                r.announceAt =
+                  at + this.jitter(r.owner === KEPT ? PRESENCE_EVERY_S : PRESENCE_JITTER_S);
+              else r.announceAt = at;
+              return;
+            }
+            // Only where this side still hears the answer; with none, the room is due again
+            // when a relay is.
+            const live = this.d.relays().filter((u) => this.subs.get(u)?.dead === false);
+            if (live.length === 0) {
+              r.announceAt = at;
+              return;
+            }
             r.announcedAt = at;
-            this.send(hearing, () => r.key.presence('connect', r.room, at));
+            this.send(live, () => r.key.presence('connect', r.room, at));
           };
           // The user's own moment shows nothing of the clock's beat; every other one would.
           if (r.owner === opened && !Number.isFinite(r.announcedAt)) connect();
