@@ -136,6 +136,40 @@ describe('keepRendition', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('neither spends nor fetches a file that reached the store meanwhile', async () => {
+    const store = await openStore(await dir());
+    const p = pkg('job-arrived', 3);
+    const last = p.r['720p']!.segments.at(-1)!;
+    const fetched: string[] = [];
+    let spent = 0;
+    let done = 0;
+    const res = await keepRendition(
+      input(store, p, {
+        fetch: async (f) => {
+          if (fetched.length === 0) {
+            const again = await store.beginKeep(input(store, p));
+            if (!again.ok || again.state !== 'filling') throw new Error('not filling');
+            await store.putKeptFile(p.video, again.fillId, last, p.files.get(last)!);
+          }
+          fetched.push(f.sha256);
+          return p.files.get(f.sha256)!;
+        },
+        spend: (b) => {
+          spent += b;
+          return true;
+        },
+        onProgress: (x) => {
+          done = x.done;
+          expect(x.done).toBeLessThanOrEqual(x.total);
+        },
+      }),
+    );
+    expect(res).toMatchObject({ ok: true, state: 'held' });
+    expect(fetched).not.toContain(last);
+    expect(spent).toBe(fetched.reduce((n, sha) => n + p.files.get(sha)!.byteLength, 0));
+    expect(done).toBe(new Set([...p.meta, p.r['720p']!.init, ...p.r['720p']!.segments]).size);
+  });
+
   it('stops when asked, leaves the rendition filling, and a later run fetches only the rest', async () => {
     const d = await dir();
     const store = await openStore(d);

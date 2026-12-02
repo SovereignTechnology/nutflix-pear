@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 
 import { mocks } from '@sovit/core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { Guard } from '../../ipc/protocol.js';
 import { validateWorkerResult } from '../../ipc/worker-guards.js';
@@ -191,6 +191,24 @@ describe('play sessions (dev mocks on a local testnet)', () => {
     await expect(w.call('play.prefetch', { sid: s, seconds: 1 })).rejects.toMatchObject({
       code: 'session-closed',
     });
+  });
+
+  it('NFX-18: keep jobs are told of a paid play, at its open and at its close', async () => {
+    const { nfxKeeping: keeping } = w.host as unknown as {
+      readonly nfxKeeping: { readonly d: { playing(): boolean }; wake(): void };
+    };
+    const told: boolean[] = [];
+    const wake = vi.spyOn(keeping, 'wake').mockImplementation(() => {
+      told.push(keeping.d.playing());
+    });
+    expect(keeping.d.playing()).toBe(false);
+    const s = sid();
+    await w.call('play.open', open(s));
+    expect(keeping.d.playing()).toBe(true);
+    await w.call('play.close', { sid: s });
+    expect(keeping.d.playing()).toBe(false);
+    expect(told).toEqual([true, false]);
+    wake.mockRestore();
   });
 
   it(`caps live sessions at ${String(MAX_SESSIONS)} (rate-limited) and frees on close`, async () => {
