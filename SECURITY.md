@@ -77,10 +77,24 @@ These are known limits of the released app, not bugs awaiting a report:
   which SovTech runs, then `relay.primal.net` and `relay.ditto.pub`; NFX-10 §6) learn your IP
   address and which videos you seed or watch; connection details are
   encrypted to the peer. Anyone reading those relays sees that some app is in a video's room,
-  under a random session key: a new one for each video you watch, and one for what the app seeds
-  (which its beacons already announce), never your own key. Anyone who knows a video can join
+  under a random session key, never your own key: a new one for each video you watch, one, new
+  each run, for the videos you published (which its beacons already announce), and one of its own,
+  new each run, for the room of each video you keep. Anyone who knows a video can join
   its room and learn its members' addresses by connecting to them, as with any swarm, and can
   keep others from connecting by filling it. Settings › NFX network switches it off.
+- **What you watch is kept and seeded** (contracts v21; ADR 0027). A free video watched for a minute
+  is kept on disk and seeded, as your own uploads are, and the viewers who fetch from you learn your
+  IP address. While you are signed in, the app announces each free video you published about once a
+  minute to the scoped relays under its seeder key. It does not announce the ones you watched yet:
+  viewers find them only in their WebRTC rooms, signed in or out, each under a key of its own (above),
+  so their keys tie them neither to each other nor to your seeder key. The signaling relays
+  themselves still see one connection from you in all of those rooms, and a peer that connects to
+  you in several of them sees one address. With WebRTC off, nothing
+  points viewers to the ones you watched. For free videos neither the iroh helper nor HyperDHT hands
+  out this machine's LAN addresses; the paid network's own HyperDHT connections still do. Settings ›
+  NFX network › "Seed free videos" stops all of it at once; Settings › Playback › "Keep a watch
+  history" stops keeping new ones. Your history of free videos is one private event encrypted to
+  your key (kind 30078), or a file on the device while signed out.
 - **Images can reveal your IP.** With remote images off (the default), an `https` image is fetched
   only when its publisher signed its hash, and the host it comes from still sees your address.
 - **Builds are signed by key, not by a vendor.** There is no operating-system code signing and no

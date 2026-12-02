@@ -27,9 +27,13 @@ import type {
   Comment,
   FeedQuery,
   FileLike,
+  KeepReason,
+  KeptVideo,
+  KeptVideos,
   MintUrl,
   NetworkAdapter,
   NfxAddress,
+  NfxHistoryItem,
   NfxPlaySession,
   NfxPlayStats,
   NfxSettings,
@@ -54,6 +58,7 @@ import type {
   Unsubscribe,
   UploadInput,
   UploadProgress,
+  VideoId,
   VideoManifest,
   VideoStats,
   Wallet,
@@ -92,6 +97,8 @@ import type { IdentityProvider } from './identity.js';
 import { NfxBeacons } from './nfx/beacons.js';
 import { NfxMeshSignaler } from './nfx/mesh-signaler.js';
 import { NfxBeaconWatch } from './nfx/beacon-watch.js';
+import { NfxHistory } from './nfx/history.js';
+import { NfxKeepingHost, type NfxKeepSources } from './nfx/keeping.js';
 import { NfxHostSession, beaconPeers, videoOf } from './nfx/play.js';
 import type { NfxStored } from './nfx/publish.js';
 import { SeededVideos } from './nfx/seeded.js';
@@ -193,6 +200,11 @@ const COMMENTS_PAGE = 20;
 const MAX_COMMENTS_COUNTED = 500;
 /** How often (ms) a due-but-not-executed (`--dev-mocks`) auto top-up is logged per mint. */
 const TOP_UP_LOG_EVERY_MS = 60_000;
+/**
+ * Contracts v21 (ADR 0027): how long after the worker is ready stalled keeps are resumed (its
+ * DHT node and the beacon subscription have had time to come up).
+ */
+const KEEP_RESUME_DELAY_MS = 15_000;
 
 /** Watch's report reasons → NIP-56 report types. */
 const REPORT_TYPE_OF: Readonly<Record<string, nostr.ReportType>> = {
@@ -238,6 +250,12 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
   private readonly beacons: NfxBeacons | null;
   /** #89: signaling for the worker's WebRTC side, over Nostr (NFX-10 §6). */
   private readonly mesh: NfxMeshSignaler;
+  /** Contracts v21 (ADR 0027): the NFX history, and keeping what is watched. */
+  private readonly nfxHistory: NfxHistory;
+  /** The paid history's changes, one at a time (`paidHistory`). */
+  private paidHistoryChain: Promise<unknown> = Promise.resolve();
+  private readonly keeping: NfxKeepingHost;
+  private keepResume: ReturnType<typeof setTimeout> | null = null;
   /** Slice 5c: the seeder key of the current user and network, opened on first need. */
   private seederKey: {
     readonly user: NostrPubkey;
@@ -316,6 +334,45 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
         }),
       now: () => this.now(),
     });
+    this.nfxHistory = new NfxHistory({
+      ...(nfxDir === undefined ? {} : { dir: nfxDir }),
+      me: () => this.me(),
+      // A read that fails (no relay, a signer that will not decrypt) is `unreadable`: the
+      // history is never written over a list nobody could read. Both read and write through the
+      // signer of that moment, and only as `user` (a client is bound to one signer).
+      read: async (user) => {
+        const unreadable: nostr.NfxHistoryRead = { state: 'unreadable', entries: [] };
+        try {
+          return await this.read(async (c) =>
+            (await c.me()) === user ? nostr.fetchNfxHistory(c) : unreadable,
+          );
+        } catch {
+          return unreadable;
+        }
+      },
+      publish: (user, entries, after) =>
+        this.write(async (c, me) => {
+          if (me !== user) throw new Error('nfx history: the signed-in user changed');
+          return nostr.publishNfxHistory(c, entries, after);
+        }),
+      now: () => this.now(),
+      log: this.log.child('nfx-history'),
+    });
+    this.keeping = new NfxKeepingHost({
+      settings: () => this.o.settings.get(),
+      history: this.nfxHistory,
+      seeded: this.seeded,
+      keepPlay: (sid, reason) => this.o.worker('nfx.play.keep', { sid, reason }),
+      list: async () => (await this.o.worker('nfx.keep.list', {})).videos,
+      drop: async (video, reason) =>
+        (await this.o.worker('nfx.keep.drop', { video, reason })).dropped,
+      resume: async (a) => {
+        await this.o.worker('nfx.keep.resume', a);
+      },
+      manifest: (addr) => this.nfxVideo(addr),
+      sources: (video) => this.nfxKeepSources(video),
+      log: this.log.child('nfx-keeping'),
+    });
     this.wallet.onChange((e) => {
       if (e.type === 'balance') this.logAutoTopUpDue(e.mint, e.balance);
     });
@@ -382,6 +439,23 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
   stopNfx(): void {
     this.beacons?.stop();
     this.mesh.stop();
+    if (this.keepResume !== null) clearTimeout(this.keepResume);
+    this.keepResume = null;
+  }
+
+  /** Contracts v21 (ADR 0027): resume stalled keeps a little after the worker is ready. */
+  private scheduleKeepResume(): void {
+    if (this.keepResume !== null) clearTimeout(this.keepResume);
+    this.keepResume = setTimeout(() => {
+      this.keepResume = null;
+      void this.keeping.resumeAll().then(
+        (n) => {
+          if (n > 0) this.log.info('resumed kept videos', { count: n });
+        },
+        () => undefined,
+      );
+    }, KEEP_RESUME_DELAY_MS);
+    this.keepResume.unref();
   }
 
   /** #89: the signaling relays while the worker runs a WebRTC side; none otherwise. */
@@ -402,10 +476,13 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     else this.mesh.start();
   }
 
-  /** Slice 5c: beacons go to the scoped relays only, and only while seeding and NFX are on. */
+  /**
+   * Slice 5c: beacons go to the scoped relays only, and only while free videos are seeded
+   * (contracts v21: NFX on and `nfx.seed` not off; before v21, while the paid seeder was on).
+   */
   private beaconRelays(): readonly RelayUrl[] {
     const s = this.o.settings.get();
-    return s.seeding.enabled && s.nfx?.enabled === true ? s.nfx.scopedRelays : [];
+    return nfxSeeds(s) && s.nfx !== undefined ? s.nfx.scopedRelays : [];
   }
 
   /**
@@ -499,6 +576,25 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     } catch (e) {
       throw this.mapNostrError(e);
     }
+  }
+
+  /**
+   * One read-modify-write of the paid (NIP-71) history, after the one before it has published, so
+   * a progress save and a removal never both start from one list and undo each other. It is for
+   * the user signed in when it was asked for: refused if another user (or nobody) is by its turn.
+   */
+  private paidHistory(fn: (c: nostr.NostrClient) => Promise<void>): Promise<void> {
+    const asked = this.o.identity.signer()?.getPublicKey();
+    void asked?.catch(() => undefined);
+    const run = this.paidHistoryChain.then(() =>
+      this.write(async (c, me) => {
+        if (asked === undefined || (await asked) !== me)
+          fail('no-signer', 'the signed-in user changed');
+        await fn(c);
+      }),
+    );
+    this.paidHistoryChain = run.catch(() => undefined);
+    return run;
   }
 
   private hex(bytes: number): string {
@@ -764,7 +860,8 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
 
   // ---- library ---------------------------------------------------------------------------
 
-  readonly library: NetworkAdapter['library'] = {
+  // Every call, the optional v21 ones (ADR 0027) included: `dispatch.ts` calls each one.
+  readonly library: Required<NetworkAdapter['library']> = {
     history: (cursor?: string): Promise<Page<HistoryItem>> =>
       this.read(async (c) => {
         if (!c.hasSigner) return { items: [] };
@@ -781,8 +878,11 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
         const end = start + slice.length;
         return end < entries.length ? { items, next: nostr.encodeOffsetCursor(end) } : { items };
       }),
-    recordProgress: (videoId: NostrEventId, positionSec: number): Promise<void> =>
-      this.write((c) => nostr.recordProgress(c, videoId, positionSec)),
+    // Contracts v21 (ADR 0027): nothing is recorded while the user keeps no history.
+    recordProgress: async (videoId: NostrEventId, positionSec: number): Promise<void> => {
+      if (this.o.settings.get().history === false) return;
+      await this.paidHistory((c) => nostr.recordProgress(c, videoId, positionSec));
+    },
     watchLater: (): Promise<readonly VideoManifest[]> =>
       this.read(async (c) =>
         c.hasSigner ? this.catalogVideos(await nostr.fetchWatchLater(c)) : [],
@@ -808,7 +908,65 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       ),
     liked: (): Promise<readonly VideoManifest[]> =>
       this.read(async (c) => (c.hasSigner ? this.catalogVideos(await nostr.fetchLiked(c)) : [])),
+    // Contracts v21 (ADR 0027): the NFX history (signed out: this device's).
+    nfxHistory: async (cursor?: string): Promise<Page<NfxHistoryItem>> => {
+      const entries = await this.nfxHistory.entries();
+      const start = nostr.decodeOffsetCursor(cursor);
+      const slice = entries.slice(start, start + LIST_PAGE);
+      const items = await Promise.all(
+        slice.map(async (e): Promise<NfxHistoryItem> => ({
+          address: e.address,
+          video: await this.nfxVideo(e.address).catch(() => null),
+          positionSec: e.positionSec,
+          at: e.at,
+        })),
+      );
+      const end = start + slice.length;
+      return end < entries.length ? { items, next: nostr.encodeOffsetCursor(end) } : { items };
+    },
+    recordNfxProgress: async (video: NfxAddress, positionSec: number): Promise<void> => {
+      if (this.o.settings.get().history === false) return;
+      await this.nfxHistory.record(video, positionSec);
+    },
+    forget: async (video: VideoId): Promise<void> => {
+      if (nostr.canonicalNfxAddress(video) !== null) {
+        await this.keeping.forget(video as NfxAddress);
+        return;
+      }
+      await this.paidHistory((c) => nostr.forgetHistory(c, video as NostrEventId));
+    },
   };
+
+  // ---- keeping (contracts v21, ADR 0027) --------------------------------------------------
+
+  readonly kept: KeptVideos = {
+    list: (): Promise<readonly KeptVideo[]> => this.keeping.list(),
+    remove: (video: NfxAddress, reason?: KeepReason): Promise<void> =>
+      this.keeping.remove(video, reason),
+    retry: (video: NfxAddress): Promise<void> => this.keeping.retry(video),
+    onChange: (cb: (video: NfxAddress) => void): (() => void) => this.keeping.onChange(cb),
+  };
+
+  /**
+   * Contracts v21: who serves `video` now, for a keep that resumes: the endpoints its live
+   * beacons name (as `openNfxSession` finds them), `null` when none holds a rendition.
+   */
+  private async nfxKeepSources(video: NfxVideo): Promise<NfxKeepSources | null> {
+    const settings = this.o.settings.get();
+    if (settings.nfx?.enabled !== true) return null;
+    const irohRelays = settings.nfx.irohRelays ?? [];
+    const sourcesOf = (events: readonly NostrEvent[]): ReturnType<typeof beaconPeers> =>
+      beaconPeers(video, events, this.now(), irohRelays);
+    // The relays playback waits on (scoped and read relays): the same sources, and the same watch.
+    const events = await this.beaconWatch.wait(
+      video,
+      this.beaconReadRelays(),
+      (evs) => sourcesOf(evs).held.seeders > 0,
+      this.o.nfxBeaconWaitMs,
+    );
+    const sources = sourcesOf(events);
+    return sources.held.seeders === 0 ? null : { peers: sources.hyperdht, iroh: sources.iroh };
+  }
 
   private catalogVideos(ids: readonly NostrEventId[]): Promise<VideoManifest[]> {
     return ids.length === 0 ? Promise.resolve([]) : this.catalog().videos(ids);
@@ -831,6 +989,8 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       // Pear #123 (ADR 0024): stats for nerds, from the worker.
       stats: () => s.stats(),
       addresses: () => s.addresses(),
+      // Contracts v21 (ADR 0027): into the history, and kept.
+      markWatched: () => s.markWatched(),
       close: () => s.close(),
     };
   }
@@ -907,6 +1067,8 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       stats: (x) => this.nfxStatsOf(x),
       // Other hosts' addresses (the viewer asked): passed on, never logged or kept.
       addresses: async (x) => (await this.o.worker('nfx.play.addresses', { sid: x.sid })).addresses,
+      // Contracts v21 (ADR 0027): a minute played (the worker checks it again).
+      markWatched: (x) => this.keeping.markWatched(x.sid, video),
     });
     this.nfxSessions.set(sid, s);
     // #89: meet the rendition's web swarm too (browsers and other peers holding its segments).
@@ -1329,6 +1491,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     const stun = (a: NfxConfigureArgs): string | null => a.rtc?.stun.join(' ') ?? null;
     if (
       nfxNow.enabled !== nfxWas.enabled ||
+      nfxNow.seed !== nfxWas.seed ||
       nfxNow.irohRelays.join(' ') !== nfxWas.irohRelays.join(' ') ||
       stun(nfxNow) !== stun(nfxWas)
     ) {
@@ -1426,9 +1589,14 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       case 'nfx.rtc.reset':
         this.mesh.reset();
         return;
-      // NFX-18: the host keeps no view of kept videos yet.
+      // Contracts v21 (ADR 0027): which kept video changed, to the screens that listen.
       case 'nfx.keep.changed':
+        this.keeping.changed(ev.video);
+        return;
+      // Contracts v21: a worker that (re)started resumes the keeps it had not finished.
       case 'ready':
+        this.scheduleKeepResume();
+        return;
       case 'log':
         return;
     }
@@ -1549,9 +1717,19 @@ export function nfxWorkerArgs(s: Settings, helper: boolean): NfxConfigureArgs {
     nfxMeshRelays(s).length > 0;
   return {
     enabled,
+    // Contracts v21 (ADR 0027): seeding free videos, absent = on.
+    seed: nfxSeeds(s),
     irohRelays: s.nfx?.irohRelays ?? [],
     rtc: webrtc ? { stun: [...stun] } : null,
   };
+}
+
+/**
+ * Contracts v21 (ADR 0027): whether free videos are seeded: NFX on, and its `seed` not switched
+ * off. The paid seeder's switch (`seeding.enabled`) has no say since v21.
+ */
+export function nfxSeeds(s: Settings): boolean {
+  return s.nfx?.enabled === true && s.nfx.seed !== false;
 }
 
 function toComment(pc: nostr.ParsedComment): Comment {

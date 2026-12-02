@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { HostOut, ReplyMsg } from '../../ipc/protocol.js';
 import { IPC_V } from '../../ipc/protocol.js';
+import type { NfxKeepResumeArgs, NfxKeptVideoWire } from '../../ipc/worker-protocol.js';
 import { validateWorkerArgs } from '../../ipc/worker-guards.js';
 import { DEFAULT_NFX_MESH_RELAYS } from '../settings/settings.js';
 import { coreTestKit, type TestSignerLike } from './support/core-helpers.js';
@@ -428,6 +429,42 @@ describe('openNfxSession (contracts v11)', () => {
     await expect(
       r.host.adapter.openNfxSession(7, addrOf(creator.pubkey, 'free-video-3')),
     ).rejects.toThrow(/^not-found/);
+  });
+
+  it('v21: kept.retry finds seeders where playback does (no scoped relays: the read relays)', async () => {
+    let kept: NfxKeptVideoWire[] = [];
+    const resumed: NfxKeepResumeArgs[] = [];
+    r = await rig({
+      nfx: { ...NFX_ON, scopedRelays: [] },
+      worker: {
+        handlers: {
+          'nfx.keep.list': () => ({ videos: kept }),
+          'nfx.keep.resume': (a) => {
+            resumed.push(a);
+            return undefined;
+          },
+        },
+      },
+    });
+    await r.ready();
+    const creator = new kit.TestSigner();
+    await manifest(creator, 'free-video-k');
+    kept = [
+      {
+        video: `${NS}:free-video-k`,
+        root: ROOT as NfxKeptVideoWire['root'],
+        segs: 4,
+        held: [],
+        filling: { rendition: '720p', done: 1, total: 5 },
+        reasons: ['watched'],
+        job: null,
+      },
+    ];
+    const { peer } = await beacon(new kit.TestSigner(), creator.pubkey, 'free-video-k');
+    await r.host.adapter.kept.retry(addrOf(creator.pubkey, 'free-video-k'));
+    expect(resumed.map((a) => [a.video, a.rendition, a.peers.map((p) => p.peer)])).toEqual([
+      [`${NS}:free-video-k`, '720p', [peer]],
+    ]);
   });
 
   it('a gone webContents closes its sessions, and a dead worker revokes every link', async () => {

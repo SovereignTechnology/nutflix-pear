@@ -65,6 +65,10 @@ export class TopicRegistry {
           emit(a.quoteHandles.translate(a.walletChange(e)));
         });
         break;
+      case 'kept.change':
+        // Contracts v21 (ADR 0027): which kept video changed; `kept.list` says how.
+        sub.off = a.kept.onChange(emit);
+        break;
       case 'session.peers':
       case 'session.spend': {
         const s = a.sessions.get(wc, topic.sid);

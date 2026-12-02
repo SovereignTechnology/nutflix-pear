@@ -138,6 +138,8 @@ interface World {
   refusing: boolean;
   /** What a delayed send does; by default it runs at once. */
   delay: (fn: () => void, ms: number) => void;
+  /** The wall clock in ms, when it is not `now` (the clock events are signed with). */
+  ms: number | null;
 }
 
 function world(): World {
@@ -151,6 +153,7 @@ function world(): World {
     delay: (fn) => {
       fn();
     },
+    ms: null,
   };
   return w;
 }
@@ -186,6 +189,7 @@ function signalerIn(w: World, who: string, relays: () => readonly RelayUrl[] = (
       delay: (fn, ms) => {
         w.delay(fn, ms);
       },
+      nowMs: () => w.ms ?? w.now * 1000,
     },
   });
   return {
@@ -1183,6 +1187,32 @@ describe('NfxMeshSignaler rooms, keys and relays', () => {
     for (const x of waiting.splice(0)) x.fn();
     s.unplay('three');
     w.now += 1;
+    for (const x of waiting.splice(0)) x.fn();
+    await settle();
+    expect(sent(w, 'disconnect')).toHaveLength(1);
+    s.stop();
+  });
+
+  it('a sleep is told by the wall clock, not by the clock events are signed with', async () => {
+    const w = world();
+    const { s } = signalerIn(w, 'me');
+    s.play('one', SWARM);
+    s.start();
+    await settle();
+    expect(sent(w, 'connect')).toHaveLength(1);
+    const waiting = holdDelays(w);
+    // The event clock runs fast (the host's test rig moves it on at every read); the wall
+    // clock does not: what was held its part of a second still goes.
+    w.ms = 5_000;
+    w.now += PRESENCE_EVERY_S;
+    s.tick();
+    expect(waiting).toHaveLength(1);
+    w.now += 10;
+    for (const x of waiting.splice(0)) x.fn();
+    expect(sent(w, 'connect')).toHaveLength(2);
+    s.unplay('one');
+    expect(waiting).toHaveLength(1);
+    w.now += 10;
     for (const x of waiting.splice(0)) x.fn();
     await settle();
     expect(sent(w, 'disconnect')).toHaveLength(1);

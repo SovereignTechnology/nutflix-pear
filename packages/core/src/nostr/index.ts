@@ -117,6 +117,7 @@ export {
   fetchHistory,
   parseHistoryItems,
   recordProgress,
+  forgetHistory,
   fetchLiked,
   setLiked,
   DEFAULT_HISTORY_CAP,
@@ -128,6 +129,19 @@ export type {
   PlaylistInput,
   HistoryEntry,
 } from './sets.js';
+export {
+  NFX_HISTORY_D,
+  MAX_NFX_HISTORY_POSITION_SEC,
+  canonicalNfxAddress,
+  nfxHistoryPosition,
+  parseNfxHistoryItems,
+  nfxHistoryItems,
+  upsertNfxHistory,
+  withoutNfxHistory,
+  fetchNfxHistory,
+  publishNfxHistory,
+} from './nfx-history.js';
+export type { NfxHistoryEntry, NfxHistoryRead } from './nfx-history.js';
 export {
   VIDEO_KINDS,
   DEFAULT_PAGE,

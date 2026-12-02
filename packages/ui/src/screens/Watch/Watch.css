@@ -1226,6 +1226,34 @@
   overflow: auto;
 }
 
+/* Contracts v21 (ADR 0027): the keep notice, and what a kept video does now. */
+.nf-nfxwatch__notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nf-space-8) var(--nf-space-16);
+  margin-top: var(--nf-space-12);
+  padding: var(--nf-space-12) var(--nf-space-16);
+  border-radius: var(--nf-radius-md);
+  color: var(--nf-color-text);
+  background: var(--nf-color-warning-bg);
+}
+
+.nf-nfxwatch__notice-text {
+  flex: 1 1 280px;
+  margin: 0;
+  font-size: var(--nf-text-sm);
+}
+
+.nf-nfxwatch__notice-actions {
+  display: flex;
+  gap: var(--nf-space-8);
+}
+
+.nf-nfxwatch__kept {
+  margin-top: var(--nf-space-4);
+}
+
 .nf-nfxwatch__tools {
   display: flex;
   gap: var(--nf-space-8);

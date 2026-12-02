@@ -160,7 +160,8 @@ export function createBridge(t: Transport, deps: BridgeDeps): NutflixBridge {
 
   /**
    * Contracts v11: a free NFX session — `close` is `session.close`; v19: `stats` and `addresses`
-   * (stats for nerds) are `session.stats` and `session.addresses`. Nothing else is on it.
+   * (stats for nerds) are `session.stats` and `session.addresses`; v21: `markWatched` is
+   * `session.markWatched`. Nothing else is on it.
    */
   function nfxSession(w: NfxPlaySessionWire): BridgeNfxPlaySession {
     let closed = false;
@@ -176,6 +177,11 @@ export function createBridge(t: Transport, deps: BridgeDeps): NutflixBridge {
       addresses(): Promise<ResultOf<'session.addresses'>> {
         if (closed) return reject('session-closed', 'this session was closed');
         return t.call('session.addresses', [w.sid]);
+      },
+      // Contracts v21 (ADR 0027): a minute played; the host and the worker check it again.
+      markWatched(): Promise<ResultOf<'session.markWatched'>> {
+        if (closed) return reject('session-closed', 'this session was closed');
+        return t.call('session.markWatched', [w.sid]);
       },
       async close(): Promise<void> {
         if (closed) return;
@@ -297,6 +303,15 @@ export function createBridge(t: Transport, deps: BridgeDeps): NutflixBridge {
       playlists: call('library.playlists'),
       savePlaylist: call('library.savePlaylist'),
       liked: call('library.liked'),
+      nfxHistory: call('library.nfxHistory'),
+      recordNfxProgress: call('library.recordNfxProgress'),
+      forget: call('library.forget'),
+    },
+    kept: {
+      list: call('kept.list'),
+      remove: call('kept.remove'),
+      retry: call('kept.retry'),
+      onChange: (cb) => t.subscribe({ t: 'kept.change' }, cb),
     },
     async play(videoId: NostrEventId, rendition?: string): Promise<BridgePlaySession> {
       const args: [NostrEventId, string?] =

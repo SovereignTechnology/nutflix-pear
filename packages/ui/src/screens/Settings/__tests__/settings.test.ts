@@ -1134,3 +1134,39 @@ describe('Settings — the web client’s parts (ADR 0022)', () => {
     expect(desktop.r.container.querySelector('.nf-settings__source')).toBeNull();
   });
 });
+
+describe('Settings — keeping what is watched (contracts v21, ADR 0027)', () => {
+  const ON = { enabled: true, network: 'nfx:testnet:1', scopedRelays: [] } as const;
+
+  it('"Seed free videos" is on when absent, says who sees what, and switches off', async () => {
+    const adapter = adapterWith({}, { nfx: ON });
+    const update = vi.spyOn(adapter, 'updateSettings');
+    const { r } = await ready(adapter);
+    expect(input(r, '-nfx-seed').checked).toBe(true);
+    expect(r.get('[id$="-nfx-seed-notice"]').textContent).toContain('see your IP address');
+    click(input(r, '-nfx-seed'));
+    await flush();
+    expect(update.mock.calls.at(-1)![0]).toEqual({ nfx: { ...ON, seed: false } });
+    expect(input(r, '-nfx-seed').checked).toBe(false);
+    expect(r.container.querySelector('[id$="-nfx-seed-notice"]')).toBeNull();
+  });
+
+  it('"Keep a watch history" is on when absent and switches off', async () => {
+    const adapter = adapterWith();
+    const update = vi.spyOn(adapter, 'updateSettings');
+    const { r } = await ready(adapter);
+    expect(input(r, '-playback-history').checked).toBe(true);
+    click(input(r, '-playback-history'));
+    await flush();
+    expect(update.mock.calls.at(-1)![0]).toEqual({ history: false });
+  });
+
+  it('an adapter that keeps nothing shows neither switch', async () => {
+    const base = adapterWith({}, { nfx: ON });
+    const library = { ...base.library, nfxHistory: undefined };
+    const { r } = await ready(override(base, { kept: undefined, library }));
+    expect(r.container.querySelector('[id$="-nfx-seed"]')).toBeNull();
+    expect(r.container.querySelector('[id$="-playback-history"]')).toBeNull();
+    expect(input(r, '-nfx-webrtc')).toBeDefined();
+  });
+});

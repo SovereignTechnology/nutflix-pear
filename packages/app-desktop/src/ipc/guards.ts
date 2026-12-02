@@ -17,6 +17,7 @@ import type {
   HyperblobId,
   HyperblobRef,
   IrohRelayUrl,
+  KeepReason,
   MeltQuote,
   MintQuote,
   MintUrl,
@@ -588,8 +589,13 @@ const isSettingsPatch = obj(
         stunServers: isStunServers,
         // v18: the relays WebRTC is signaled on (absent = the default list).
         meshRelays: isMeshRelays,
+        // v21 (ADR 0027): seed free videos (absent = on).
+        seed: bool,
       },
     ),
+    // Contracts v21 (ADR 0027): keep a history (absent = on), and the notices dismissed.
+    history: bool,
+    notices: obj({}, { keep: isUnixSeconds }),
     // Contracts v16: Studio's next default sizes; at least one (absent = 720p).
     publishSizes: (x: unknown): x is readonly number[] => isUploadSizes(x) && x.length > 0,
     // SE-4: `belowSats: 0` is the v4 "off" sentinel; the host treats `<= 0` as disabled.
@@ -607,6 +613,9 @@ const isSettingsPatch = obj(
 );
 
 const isPrefetchSeconds = num(0, LIMITS.maxPrefetchSec);
+/** Contracts v21 (ADR 0027). */
+export const KEEP_REASONS = ['watched', 'downloaded'] as const satisfies readonly KeepReason[];
+export const isKeepReason = oneOf<KeepReason>(KEEP_REASONS);
 const isPositionSec = num(0, 1e7);
 
 // ---- stats for nerds (contracts v19, ADR 0024) ----------------------------------------------
@@ -733,6 +742,10 @@ export const validateArgs: { readonly [M in Method]: Guard<MethodTable[M][0]> } 
   'library.playlists': tuple([], [isPubkey]),
   'library.savePlaylist': tuple([isSavePlaylist]),
   'library.liked': tuple([]),
+  // Contracts v21 (ADR 0027): the NFX history.
+  'library.nfxHistory': tuple([], [isCursor]),
+  'library.recordNfxProgress': tuple([isNfxAddress, isPositionSec]),
+  'library.forget': tuple([union(isEventId, isNfxAddress)]),
   play: tuple([isEventId], [isLabel]),
   playNfx: tuple([isNfxAddress], [isLabel]),
   image: tuple([isImageSource], [isSha256, int(1, LIMITS.maxThumbnailBytes)]),
@@ -744,6 +757,8 @@ export const validateArgs: { readonly [M in Method]: Guard<MethodTable[M][0]> } 
   // Contracts v19: a sid only; what comes back is the host's (checked on the worker hop).
   'session.stats': tuple([isSessionId]),
   'session.addresses': tuple([isSessionId]),
+  // Contracts v21: a sid only; the host and the worker check the minute themselves.
+  'session.markWatched': tuple([isSessionId]),
   'wallet.mints': tuple([]),
   'wallet.balance': tuple([isMintUrl]),
   'wallet.inputFeePpk': tuple([isMintUrl]),
@@ -761,6 +776,10 @@ export const validateArgs: { readonly [M in Method]: Guard<MethodTable[M][0]> } 
   'seeder.setEnabled': tuple([bool]),
   'seeder.melt': tuple([isMintUrl, isInvoice]),
   'seeder.unban': tuple([isPubkey]),
+  // Contracts v21 (ADR 0027): kept videos, by address.
+  'kept.list': tuple([]),
+  'kept.remove': tuple([isNfxAddress], [isKeepReason]),
+  'kept.retry': tuple([isNfxAddress]),
   settings: tuple([]),
   updateSettings: tuple([isSettingsPatch]),
   'desktop.ffmpeg': tuple([obj({ recheck: bool })]),
@@ -817,7 +836,7 @@ export const isCallMsg: Guard<AnyCallMsg> = safe((x): x is AnyCallMsg => {
 
 export const isTopic: Guard<Topic> = safe(
   union(
-    obj({ t: oneOf(['seeder.status', 'notifications', 'wallet.change'] as const) }),
+    obj({ t: oneOf(['seeder.status', 'notifications', 'wallet.change', 'kept.change'] as const) }),
     obj({ t: oneOf(['session.peers', 'session.spend'] as const), sid: isSessionId }),
     obj({ t: literal('upload.progress'), uploadId: isUploadId }),
     obj({ t: oneOf(['signer.status', 'recovery.progress'] as const) }),

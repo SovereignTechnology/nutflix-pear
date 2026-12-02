@@ -241,6 +241,10 @@ export class FakeHost {
         return a.wallet.onChange((e) => {
           this.emit(wc, subId, e);
         });
+      case 'kept.change':
+        return a.kept.onChange((v) => {
+          this.emit(wc, subId, v);
+        });
       case 'session.peers':
       case 'session.spend': {
         const s = this.sessions.get(topic.sid);
