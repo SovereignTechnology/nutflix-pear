@@ -46,5 +46,10 @@
     "typescript-eslint": "8.72.2",
     "vitest": "5.1.0",
     "ws": "8.23.0"
+  },
+  "overrides": {
+    "node-gyp": {
+      "tar": "8.0.5"
+    }
   }
 }
