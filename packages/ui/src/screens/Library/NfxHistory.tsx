@@ -239,10 +239,12 @@ export function NfxHistory({
       const { [address]: _gone, ...rest } = prev;
       return rest;
     });
+    // An adapter without the call removes nothing: never shown as done (the button is hidden too).
+    const missing = (): Promise<void> => Promise.reject(new Error('not supported here'));
     const run =
       what === 'forget'
-        ? (adapter.library.forget?.(address) ?? Promise.resolve())
-        : (adapter.kept?.retry(address) ?? Promise.resolve());
+        ? (adapter.library.forget?.(address) ?? missing())
+        : (adapter.kept?.retry(address) ?? missing());
     run.then(
       () => {
         if (!alive.current) return;
@@ -418,17 +420,19 @@ export function NfxHistory({
                     Retry
                   </Button>
                 ) : null}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={pending || load.more === 'loading'}
-                  aria-label={`Remove ${title} from history`}
-                  onClick={() => {
-                    act(it.address, 'forget');
-                  }}
-                >
-                  Remove from history
-                </Button>
+                {adapter.library.forget === undefined ? null : (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={pending || load.more === 'loading'}
+                    aria-label={`Remove ${title} from history`}
+                    onClick={() => {
+                      act(it.address, 'forget');
+                    }}
+                  >
+                    Remove from history
+                  </Button>
+                )}
                 {error === undefined ? null : (
                   <p className="nf-library__nfx-error" role="alert">
                     {error}

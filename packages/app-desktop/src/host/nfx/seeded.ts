@@ -74,10 +74,16 @@ export class SeededVideos {
     return this.videos;
   }
 
-  /** Records (or replaces) `v` for its video and author, then persists. */
+  /**
+   * Records `v` (once per video, author and root), then persists. A record for another root of
+   * the same video stays: the store may still hold that root (a newer root's keep can be refused),
+   * and every lookup goes by the stored root.
+   */
   async add(v: SeededVideo): Promise<void> {
     if (!isSeeded(v)) throw new TypeError('invalid seeded video');
-    const rest = this.videos.filter((x) => !(x.video === v.video && x.author === v.author));
+    const rest = this.videos.filter(
+      (x) => !(x.video === v.video && x.author === v.author && x.root === v.root),
+    );
     const next = [...rest, v].slice(-MAX_SEEDED);
     await this.file.save({ v: 1, videos: next });
     this.videos = next;

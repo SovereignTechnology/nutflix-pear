@@ -15,9 +15,11 @@
  * - when the relays return no event but this run has read the user's list before, that list is
  *   the base (a relay that did not answer must not empty the history).
  *
- * A change reads and publishes as one user: the one signed in when it began. `read` and `publish`
- * refuse when the signer is someone else by then, so a list read for one key is never published
- * under another.
+ * A change reads and publishes as one user: the one signed in when it was asked for. It is
+ * refused if another user is signed in when its turn comes (a change waits for the one before
+ * it), and `read` and `publish` refuse when the signer is someone else by then, so a list read for
+ * one key is never published under another. A change asked for while signed out goes to this
+ * device's file whoever is signed in later.
  */
 import { join } from 'node:path';
 
@@ -65,8 +67,8 @@ export interface NfxHistoryDeps {
 export class NfxHistory {
   private readonly d: NfxHistoryDeps;
   private readonly file: JsonFile<LocalHistoryFile> | null;
-  /** The signed-in user's list as last read or written in this run. */
-  private seen: { readonly user: NostrPubkey; entries: readonly Entry[] } | null = null;
+  /** Each user's list as last read or written in this run (the base when the relays say none). */
+  private readonly seen = new Map<NostrPubkey, readonly Entry[]>();
   /** Bumped by every change that sets `seen`: a read begun before it must not set it after. */
   private writes = 0;
   private chain: Promise<unknown> = Promise.resolve();
@@ -87,10 +89,10 @@ export class NfxHistory {
     const r = await this.d.read(user).catch(() => null);
     if (r?.state === 'ok') {
       // A change that finished meanwhile wrote a newer list than this read can have seen.
-      if (this.writes === writes) this.seen = { user, entries: r.entries };
+      if (this.writes === writes) this.seen.set(user, r.entries);
       return r.entries;
     }
-    return this.seen?.user === user ? this.seen.entries : [];
+    return this.seen.get(user) ?? [];
   }
 
   /** `address` was watched for a minute: in the list now, keeping a position it had. */
@@ -130,8 +132,14 @@ export class NfxHistory {
 
   /** One read-modify-write; `f` returns `null` for no change. */
   private change(f: (list: readonly Entry[]) => readonly Entry[] | null): Promise<void> {
+    // Who it is for: the user signed in now, not when its turn comes.
+    const asked = this.d.me();
+    void asked.catch(() => undefined);
     const run = this.chain.then(async () => {
-      const user = await this.d.me();
+      const user = await asked;
+      if (user !== null && (await this.d.me()) !== user) {
+        throw new Error('nfx history: the signed-in user changed');
+      }
       if (user === null) {
         const next = f(await this.readLocal());
         if (next !== null && this.file !== null)
@@ -143,21 +151,21 @@ export class NfxHistory {
         this.d.log.warn('NFX history not changed: the stored list cannot be decrypted now');
         return;
       }
-      const base = r.state === 'ok' ? r.entries : this.seen?.user === user ? this.seen.entries : [];
+      const base = r.state === 'ok' ? r.entries : (this.seen.get(user) ?? []);
       // What was read is kept before the publish: a failed publish must not leave an older base
       // for the next change to fall back on.
       this.writes += 1;
-      if (r.state === 'ok') this.seen = { user, entries: base };
+      if (r.state === 'ok') this.seen.set(user, base);
       const next = f(base);
       if (next === null) {
-        this.seen = { user, entries: base };
+        this.seen.set(user, base);
         return;
       }
       // Signed out, or another key, since the read: the list is not that user's to write.
       if ((await this.d.me()) !== user) throw new Error('nfx history: the signed-in user changed');
       await this.d.publish(user, next);
       this.writes += 1;
-      this.seen = { user, entries: next };
+      this.seen.set(user, next);
     });
     this.chain = run.catch(() => undefined);
     return run;

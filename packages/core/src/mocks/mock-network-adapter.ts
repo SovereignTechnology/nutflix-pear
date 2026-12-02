@@ -485,10 +485,12 @@ export class MockNetworkAdapter implements NetworkAdapter {
   }
 
   /** v21: `markWatched` on a free session: into the history, and kept. */
-  private markNfxWatched(video: NfxAddress, rendition: string, at: number): KeptState | null {
+  private markNfxWatched(video: NfxAddress, rendition: string): KeptState | null {
     if (this.settingsState.history === false || this.settingsState.nfx?.enabled !== true)
       return null;
-    this.nfxProgress.set(video, { positionSec: at, at: this.now() });
+    // A position already saved stays (as the host's); `recordNfxProgress` saves the new one.
+    const positionSec = this.nfxProgress.get(video)?.positionSec ?? 0;
+    this.nfxProgress.set(video, { positionSec, at: this.now() });
     const was = this.keptVideos.get(video);
     const seeds = this.settingsState.nfx.seed !== false;
     const state: KeptState = seeds ? 'seeding' : 'kept';
@@ -591,7 +593,7 @@ export class MockNetworkAdapter implements NetworkAdapter {
           },
         ]),
       // v21 (ADR 0027): kept at once (a fixture has no seeders to fetch from).
-      markWatched: () => this.delay(this.markNfxWatched(video.id, chosen.id, 60)),
+      markWatched: () => this.delay(this.markNfxWatched(video.id, chosen.id)),
       close: () => Promise.resolve(),
     };
   }

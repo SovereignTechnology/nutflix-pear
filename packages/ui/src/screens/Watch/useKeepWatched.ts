@@ -6,8 +6,8 @@
  *   video goes into the history and is kept. The host and the worker check the minute again.
  * - **The position** is recorded (`library.recordNfxProgress`) when the viewer pauses, at the end,
  *   and when the player goes — only once the video is in the history, so a video left within a
- *   minute leaves nothing. A player that goes while `markWatched` is pending records where it was
- *   once that answers with a state.
+ *   minute leaves nothing. A pause, the end or the player going while `markWatched` is pending
+ *   records that position once it answers with a state.
  * - **What the page says** follows the keep (`kept.onChange`, read again with `kept.list`), so a
  *   download that finishes or fails after the minute shows here too.
  * - **Resume**: a position from the history (`startAt`) is applied once the element knows its
@@ -56,8 +56,8 @@ export function useKeepWatched({
     let settled = false;
     /** It answered with a state: the video is in the history, so its position is recorded. */
     let marked = false;
-    /** Where the player was when it went while `markWatched` was still pending. */
-    let closedAt: number | null = null;
+    /** The last pause, end or close while `markWatched` was pending: saved once it answers. */
+    let pendingAt: number | null = null;
     /** The keep changed while `markWatched` was pending: read it once that answers. */
     let changed = false;
     const saveAt = (t: number): void => {
@@ -65,6 +65,7 @@ export function useKeepWatched({
     };
     const save = (): void => {
       if (marked) saveAt(el.currentTime);
+      else if (asking) pendingAt = el.currentTime;
     };
     /** What this device does with the video now, from `kept.list` (never `markWatched` again). */
     const refresh = (): void => {
@@ -95,11 +96,11 @@ export function useKeepWatched({
           settled = true;
           // `null`: the user keeps no history (or NFX is off): nothing is recorded either.
           marked = state !== null;
+          if (marked && pendingAt !== null) saveAt(pendingAt);
+          pendingAt = null;
           if (alive) {
             setKept(state);
             if (marked && changed) refresh();
-          } else if (marked && closedAt !== null) {
-            saveAt(closedAt);
           }
         },
         () => {
@@ -117,8 +118,7 @@ export function useKeepWatched({
     el.addEventListener('ended', save);
     return () => {
       alive = false;
-      if (marked) saveAt(el.currentTime);
-      else if (asking) closedAt = el.currentTime;
+      save();
       off?.();
       el.removeEventListener('timeupdate', onTime);
       el.removeEventListener('seeking', onSeeking);

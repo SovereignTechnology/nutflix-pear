@@ -159,6 +159,55 @@ describe('NfxHistory (ADR 0027)', () => {
     expect(relay.published).toHaveLength(1);
   });
 
+  it("each user's last list is their own base: another key's read never empties it", async () => {
+    const { h, relay, signIn } = rig({ me: ME });
+    await h.markWatched(A);
+    const OTHER = 'ef'.repeat(32) as NostrPubkey;
+    signIn(OTHER);
+    relay.read = { state: 'ok', entries: [{ address: B, positionSec: 0, at: 1 as UnixSeconds }] };
+    await h.entries();
+    signIn(ME);
+    relay.read = { state: 'none', entries: [] };
+    await h.markWatched(addr('video-cccc'));
+    expect(relay.published.at(-1)?.map((e) => e.address)).toEqual([addr('video-cccc'), A]);
+    expect(relay.by.at(-1)).toBe(ME);
+  });
+
+  it('a change waiting its turn is for the user signed in when it was asked for', async () => {
+    const { h, relay, signIn } = rig({ me: ME });
+    await h.markWatched(A);
+    relay.hold = true;
+    const first = h.markWatched(B);
+    await settle();
+    // Asked for as ME; its turn comes after the account changed.
+    const second = h.record(A, 30);
+    signIn('ef'.repeat(32) as NostrPubkey);
+    relay.release();
+    await expect(first).rejects.toThrow(/signed-in user changed/);
+    await expect(second).rejects.toThrow(/signed-in user changed/);
+    expect(relay.by).toEqual([ME]);
+  });
+
+  it('a change asked for while signed out goes to this device, whoever signs in before its turn', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nf-nfx-history-'));
+    dirs.push(dir);
+    const { h, relay, signIn } = rig({ me: ME, dir });
+    relay.hold = true;
+    const first = h.markWatched(A);
+    await settle();
+    signIn(null);
+    const second = h.markWatched(B);
+    signIn(ME);
+    relay.release();
+    await first;
+    await second;
+    expect(relay.published.map((p) => p.map((e) => e.address))).toEqual([[A]]);
+    const file = JSON.parse(await readFile(join(dir, NFX_HISTORY_FILE), 'utf8')) as {
+      items: string[][];
+    };
+    expect(file.items.map((t) => t[1])).toEqual([B]);
+  });
+
   it('a list read before a change finished does not replace what that change wrote', async () => {
     const { h, relay } = rig({ me: ME });
     await h.markWatched(A);

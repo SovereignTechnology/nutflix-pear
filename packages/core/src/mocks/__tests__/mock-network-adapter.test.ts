@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { PeerSpend } from '../../contracts/index.js';
+import type { PeerSpend, UnixSeconds } from '../../contracts/index.js';
 import { CHANNELS, fakeHex64, ME, MINTS, NFX_VIDEOS, VIDEOS } from '../fixtures.js';
 import { MockNetworkAdapter } from '../mock-network-adapter.js';
 import { MockWallet } from '../mock-wallet.js';
@@ -62,6 +62,19 @@ describe('MockNetworkAdapter', () => {
     a.setKept({ video: v, reasons: ['watched', 'downloaded'], state: 'seeding', held: ['720p'] });
     await a.library.forget(v);
     expect((await a.kept.list()).map((k) => [k.video, k.reasons])).toEqual([[v, ['downloaded']]]);
+  });
+
+  it('v21: marking a free play watched keeps a saved resume position', async () => {
+    const a = new MockNetworkAdapter({ nfx: true });
+    await a.updateSettings({
+      nfx: { enabled: true, network: 'nfx:testnet:1', scopedRelays: [] },
+    });
+    const v = NFX_VIDEOS[0]!.id;
+    a.setNfxHistory(v, 300, 1 as UnixSeconds);
+    const s = await a.playNfx(v);
+    await s.markWatched?.();
+    const page = await a.library.nfxHistory();
+    expect(page.items.map((i) => [i.address, i.positionSec])).toEqual([[v, 300]]);
   });
 
   it('search + related + stats', async () => {

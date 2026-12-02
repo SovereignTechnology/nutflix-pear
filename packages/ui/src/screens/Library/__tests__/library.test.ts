@@ -1298,6 +1298,18 @@ describe('Library — profiles', () => {
       expect(removes()).toHaveLength(24);
     });
 
+    it('without library.forget there is no Remove (nothing would be removed)', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      Object.assign(adapter.library, { forget: undefined });
+      const { r } = mount(adapter);
+      await flush();
+      expect(r.get('.nf-library__nfx').textContent).toContain(NFX_A.title);
+      expect(
+        r.container.querySelector(`[aria-label="Remove ${NFX_A.title} from history"]`),
+      ).toBeNull();
+    });
+
     it('with no paid history, free videos replace the empty state', async () => {
       const { adapter } = adapterWith({ nfx: true });
       adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
