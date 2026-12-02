@@ -124,9 +124,12 @@ export class NfxKeepingHost {
     if (!this.keepsWatched()) return null;
     const d = videoOfAddress(video.id);
     if (d === null) fail('invalid-argument', 'not an NFX address');
+    // Whose history it goes into: the user signed in now, whoever signs in during the write below.
+    const as = this.d.history.signedIn();
+    void as.catch(() => undefined);
     // The author first: without it the kept video could not be listed (nor, later, beaconed).
     await this.d.seeded?.add({ video: d, author: video.author, root: video.root });
-    await this.d.history.markWatched(video.id);
+    await this.d.history.markWatched(video.id, as);
     // The video is in the history now. A worker that will not keep it (over the cap, the hour's
     // budget, a play it does not count as a minute) is answered as `failed`, never thrown: the page
     // would ask again, and every ask rewrites the history.

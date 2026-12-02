@@ -133,6 +133,39 @@ describe('NfxHistory (ADR 0027)', () => {
     expect(relay.published).toHaveLength(2);
   });
 
+  it('a relay behind this run answers an older list: not taken; a newer one is, even empty', async () => {
+    const { h, relay } = rig({ me: ME });
+    await h.markWatched(A);
+    const first = relay.read.at!;
+    // A lagging relay answers the list from before [A].
+    relay.read = { state: 'ok', entries: [], at: (first - 1) as UnixSeconds };
+    expect((await h.entries()).map((e) => e.address)).toEqual([A]);
+    await h.markWatched(B);
+    expect(relay.published.at(-1)?.map((e) => e.address)).toEqual([B, A]);
+    // A newer list (both removed on another device): taken as it is.
+    relay.read = { state: 'ok', entries: [], at: (relay.read.at! + 100) as UnixSeconds };
+    expect(await h.entries()).toEqual([]);
+    await h.markWatched(addr('video-cccc'));
+    expect(relay.published.at(-1)?.map((e) => e.address)).toEqual([addr('video-cccc')]);
+  });
+
+  it('a list read for the page counts as known: the next change is later than it', async () => {
+    const { h, relay } = rig({ me: ME });
+    relay.read = { state: 'ok', entries: [], at: 5000 as UnixSeconds };
+    await h.entries();
+    relay.read = { state: 'none', entries: [] };
+    await h.markWatched(A);
+    expect(relay.after).toEqual([5000]);
+  });
+
+  it('markWatched for the user asked about earlier (`as`): refused once another key is in', async () => {
+    const { h, relay, signIn } = rig({ me: ME });
+    const as = h.signedIn();
+    signIn('ef'.repeat(32) as NostrPubkey);
+    await expect(h.markWatched(A, as)).rejects.toThrow('signed-in user changed');
+    expect(relay.published).toEqual([]);
+  });
+
   it('a change is later than the newest list known, read or published (no tie in one second)', async () => {
     const { h, relay } = rig({ me: ME });
     // A list dated ahead of this clock (another device's, or a change earlier in this second).
@@ -242,7 +275,8 @@ describe('NfxHistory (ADR 0027)', () => {
     await h.markWatched(B);
     relay.read = before;
     relay.release();
-    expect((await stale).map((e) => e.address)).toEqual([A]);
+    // The held read answers the older [A]: the newer list this run wrote is the answer.
+    expect((await stale).map((e) => e.address)).toEqual([B, A]);
     // The relays answer nothing now: the base is what this run wrote last, B included.
     relay.read = { state: 'none', entries: [] };
     await h.markWatched(addr('video-cccc'));

@@ -7,9 +7,10 @@
  *   faster than 1× the first comes sooner, and the worker checks both (the play open a minute, a
  *   minute of media read), so asking at the first would be refused for good.
  * - **The position** is recorded (`library.recordNfxProgress`) when the viewer pauses, at the end,
- *   and when the player goes — only once the video is in the history, so a video left within a
- *   minute leaves nothing. A pause, the end or the player going while `markWatched` is pending
- *   records that position once it answers with a state.
+ *   and when the player goes. Recording updates only a video already in the history (a short
+ *   visit to one saves where it got to); a video that is not in it records nothing, so a video
+ *   left within a minute leaves nothing. A pause, the end or the player going while
+ *   `markWatched` is pending records that position once it answers with a state.
  * - **What the page says** follows the keep (`kept.onChange`, read again with `kept.list`), so a
  *   download that finishes or fails after the minute shows here too.
  * - **Resume**: a position from the history (`startAt`) is applied once the element knows its
@@ -51,6 +52,8 @@ export function useKeepWatched({
     const keptApi = adapter.kept;
     let alive = true;
     let last: number | null = null;
+    /** The rate at the last `timeupdate`: a step may have been played at it. */
+    let lastRate = 1;
     /** Seconds of the video played, and seconds of time spent playing them. */
     let played = 0;
     let playedTime = 0;
@@ -68,8 +71,8 @@ export function useKeepWatched({
       if (record !== undefined) void record(videoId, t).catch(() => undefined);
     };
     const save = (): void => {
-      if (marked) saveAt(el.currentTime);
-      else if (asking) pendingAt = el.currentTime;
+      if (asking && !marked) pendingAt = el.currentTime;
+      else saveAt(el.currentTime);
     };
     /** What this device does with the video now, from `kept.list` (never `markWatched` again). */
     const refresh = (): void => {
@@ -87,15 +90,19 @@ export function useKeepWatched({
     });
     const onTime = (): void => {
       const t = el.currentTime;
+      const nowRate = el.playbackRate > 0 ? el.playbackRate : 1;
       if (last !== null && !el.paused && !el.seeking) {
         const step = t - last;
-        const rate = el.playbackRate > 0 ? el.playbackRate : 1;
+        // Played at the rate before a change or after it: counted at the faster of the two, so
+        // the time is never counted ahead of the clock.
+        const rate = Math.max(lastRate, nowRate);
         if (step > 0 && step <= MAX_TICK_SEC * Math.max(1, rate)) {
           played += step;
           playedTime += step / rate;
         }
       }
       last = t;
+      lastRate = nowRate;
       if (settled || asking || Math.min(played, playedTime) < askAt) return;
       asking = true;
       mark().then(

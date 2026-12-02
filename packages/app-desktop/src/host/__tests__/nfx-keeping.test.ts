@@ -34,9 +34,19 @@ const wire = (o: Partial<NfxKeptVideoWire> = {}): NfxKeptVideoWire => ({
 });
 
 function rig(
-  o: { settings?: Partial<Settings>; kept?: NfxKeptVideoWire[]; historyFails?: boolean } = {},
+  o: {
+    settings?: Partial<Settings>;
+    kept?: NfxKeptVideoWire[];
+    historyFails?: boolean;
+    /** The seeded write waits for `releaseSeeded()`. */
+    holdSeeded?: boolean;
+  } = {},
 ) {
   const calls: string[] = [];
+  /** Who is signed in, and whom each history change was asked for. */
+  let who = 'user-a';
+  const asked: (string | null)[] = [];
+  let releaseSeeded = (): void => undefined;
   const seeded: SeededVideo[] = [];
   let kept = o.kept ?? [];
   const resumed: unknown[] = [];
@@ -49,8 +59,10 @@ function rig(
   const deps: NfxKeepingDeps = {
     settings: () => settings,
     history: {
-      markWatched: (a: NfxAddress) => {
+      signedIn: () => Promise.resolve(who),
+      markWatched: async (a: NfxAddress, as?: Promise<string | null>) => {
         calls.push(`history:${a}`);
+        asked.push(as === undefined ? null : await as);
         return o.historyFails === true
           ? Promise.reject(new Error('nfx history: the stored list cannot be read now'))
           : Promise.resolve();
@@ -67,7 +79,10 @@ function rig(
       add: (v) => {
         calls.push('seeded');
         seeded.push(v);
-        return Promise.resolve();
+        if (o.holdSeeded !== true) return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          releaseSeeded = resolve;
+        });
       },
     },
     keepPlay: (sid, reason) => {
@@ -95,6 +110,13 @@ function rig(
     calls,
     seeded,
     resumed,
+    asked,
+    signIn: (u: string) => {
+      who = u;
+    },
+    releaseSeeded: () => {
+      releaseSeeded();
+    },
     setManifest: (m: NfxVideo | null) => {
       manifest = m;
     },
@@ -174,6 +196,16 @@ describe('NfxKeepingHost (ADR 0027)', () => {
     const all = rig({ kept: [wire()] });
     await all.k.remove(ADDR);
     expect(all.calls).toEqual([`drop:${D}:watched`, `drop:${D}:downloaded`]);
+  });
+
+  it('the history entry is for the user signed in when it was asked, not after the seeded write', async () => {
+    const r = rig({ holdSeeded: true });
+    const marking = r.k.markWatched(SID, VIDEO);
+    // Another key signs in while the seeded record is being written.
+    r.signIn('user-b');
+    r.releaseSeeded();
+    expect(await marking).toBe('fetching');
+    expect(r.asked).toEqual(['user-a']);
   });
 
   it('a history that cannot be changed now: nothing is kept, and Remove keeps the copy', async () => {

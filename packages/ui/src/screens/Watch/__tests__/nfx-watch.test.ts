@@ -13,6 +13,7 @@ import type {
   NfxPlayProblem,
   NfxPlaySession,
   NfxRenditionInfo,
+  UnixSeconds,
 } from '@sovit/core';
 import { click, fire, render, type Rendered } from '../../../components/testing/render.js';
 import type { Route } from '../../shared/route.js';
@@ -541,6 +542,45 @@ describe('NfxWatch', () => {
       }
     });
 
+    it('a short visit to a video already in the history saves where it got to', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON });
+      adapter.setNfxHistory(NFX.id, 300, 1000 as UnixSeconds);
+      const { r } = mount(adapter);
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { el, step } = playing(r);
+      for (let i = 0; i < 30; i++) step(1);
+      fire(el, new Event('pause'));
+      await flush();
+      const page = await adapter.library.nfxHistory();
+      expect(page.items.map((i) => [i.address, i.positionSec])).toEqual([[NFX.id, 30]]);
+    });
+
+    it('a rate change between two ticks never counts time ahead of the clock', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON });
+      const { r } = mount(adapter);
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { el, step } = playing(r);
+      let rate = 2;
+      Object.defineProperty(el, 'playbackRate', { configurable: true, get: () => rate });
+      step(0);
+      // 58 s of time at 2×.
+      for (let i = 0; i < 58; i++) step(2);
+      // Slowed to 0.5×; the next step was still played at 2× (1 s of time, not 4).
+      rate = 0.5;
+      step(2);
+      await flush();
+      expect((await adapter.library.nfxHistory()).items).toEqual([]);
+      step(0.5);
+      await flush();
+      expect((await adapter.library.nfxHistory()).items.map((i) => i.address)).toEqual([NFX.id]);
+    });
+
     it('a video left within a minute leaves nothing', async () => {
       const adapter = new MockNetworkAdapter({ nfx: true });
       await adapter.updateSettings({ nfx: NFX_ON });
@@ -555,7 +595,8 @@ describe('NfxWatch', () => {
       mounted?.unmount();
       mounted = undefined;
       await flush();
-      expect(record).not.toHaveBeenCalled();
+      // Asked (it would update an entry the history had), but nothing went in.
+      expect(record).toHaveBeenCalledWith(NFX.id, 40);
       expect((await adapter.library.nfxHistory()).items).toEqual([]);
       expect(await adapter.kept.list()).toEqual([]);
     });

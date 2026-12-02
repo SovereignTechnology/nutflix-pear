@@ -12,8 +12,9 @@
  *
  * - a list the signer cannot decrypt now (`unreadable`) is never written over: the change is
  *   refused (it rejects), so a caller does not go on as if it were made;
- * - when the relays return no event but this run has read the user's list before, that list is
- *   the base (a relay that did not answer must not empty the history).
+ * - when the relays return no event, or one older than the list this run last read or wrote (a
+ *   relay that is behind), that list is the base: such a relay must not empty the history or
+ *   bring back what a later change removed. A newer list is taken as it is, even an empty one.
  *
  * A change reads and publishes as one user: the one signed in when it was asked for. It is
  * refused if another user is signed in when its turn comes (a change waits for the one before
@@ -32,6 +33,12 @@ import { JsonFile } from '../settings/json-file.js';
 export const NFX_HISTORY_FILE = 'history.json';
 
 type Entry = nostr.NfxHistoryEntry;
+
+/** A user's list and the `created_at` it was read or published at (`undefined`: not known). */
+interface Snapshot {
+  readonly entries: readonly Entry[];
+  readonly at: UnixSeconds | undefined;
+}
 
 interface LocalHistoryFile {
   readonly v: 1;
@@ -75,8 +82,8 @@ export interface NfxHistoryDeps {
 export class NfxHistory {
   private readonly d: NfxHistoryDeps;
   private readonly file: JsonFile<LocalHistoryFile> | null;
-  /** Each user's list as last read or written in this run (the base when the relays say none). */
-  private readonly seen = new Map<NostrPubkey, readonly Entry[]>();
+  /** Each user's list as last read or written in this run, with its time (see the header). */
+  private readonly seen = new Map<NostrPubkey, Snapshot>();
   /** Bumped by every change that sets `seen`: a read begun before it must not set it after. */
   private writes = 0;
   /** The newest `created_at` known of each user's list (read or published): a publish is later. */
@@ -98,15 +105,28 @@ export class NfxHistory {
     const writes = this.writes;
     const r = await this.d.read(user).catch(() => null);
     if (r?.state === 'ok') {
+      this.saw(user, r.at);
+      if (this.older(user, r.at)) return this.seen.get(user)?.entries ?? [];
       // A change that finished meanwhile wrote a newer list than this read can have seen.
-      if (this.writes === writes) this.seen.set(user, r.entries);
+      if (this.writes === writes) this.seen.set(user, { entries: r.entries, at: r.at });
       return r.entries;
     }
-    return this.seen.get(user) ?? [];
+    return this.seen.get(user)?.entries ?? [];
   }
 
-  /** `address` was watched for a minute: in the list now, keeping a position it had. */
-  markWatched(address: NfxAddress): Promise<void> {
+  /**
+   * Who a change asked for now is for. A caller that awaits something before asking passes it to
+   * the change, so the change stays that user's whoever signs in meanwhile.
+   */
+  signedIn(): Promise<NostrPubkey | null> {
+    return this.d.me();
+  }
+
+  /**
+   * `address` was watched for a minute: in the list now, keeping a position it had. `as`: who it
+   * is for (`signedIn()` when the watch was asked about); absent, the user signed in now.
+   */
+  markWatched(address: NfxAddress, as?: Promise<NostrPubkey | null>): Promise<void> {
     return this.change((list) => {
       const had = list.find((e) => e.address === address);
       return nostr.upsertNfxHistory(list, {
@@ -114,7 +134,7 @@ export class NfxHistory {
         positionSec: had?.positionSec ?? 0,
         at: this.d.now(),
       });
-    });
+    }, as);
   }
 
   /** How far into `address` the viewer got; nothing for a video that is not in the list. */
@@ -141,9 +161,12 @@ export class NfxHistory {
   }
 
   /** One read-modify-write; `f` returns `null` for no change. */
-  private change(f: (list: readonly Entry[]) => readonly Entry[] | null): Promise<void> {
-    // Who it is for: the user signed in now, not when its turn comes.
-    const asked = this.d.me();
+  private change(
+    f: (list: readonly Entry[]) => readonly Entry[] | null,
+    as?: Promise<NostrPubkey | null>,
+  ): Promise<void> {
+    // Who it is for: the user signed in now (or when `as` was asked), not when its turn comes.
+    const asked = as ?? this.d.me();
     void asked.catch(() => undefined);
     const run = this.chain.then(async () => {
       const user = await asked;
@@ -162,24 +185,31 @@ export class NfxHistory {
         this.d.log.warn('NFX history not changed: the stored list cannot be decrypted now');
         throw new Error('nfx history: the stored list cannot be read now');
       }
-      const base = r.state === 'ok' ? r.entries : (this.seen.get(user) ?? []);
+      const base: Snapshot =
+        r.state === 'ok' && !this.older(user, r.at)
+          ? { entries: r.entries, at: r.at }
+          : (this.seen.get(user) ?? { entries: [], at: undefined });
       // What was read is kept before the publish: a failed publish must not leave an older base
       // for the next change to fall back on.
       this.writes += 1;
-      if (r.state === 'ok') this.seen.set(user, base);
-      const next = f(base);
-      if (next === null) {
-        this.seen.set(user, base);
-        return;
-      }
+      this.seen.set(user, base);
+      const next = f(base.entries);
+      if (next === null) return;
       // Signed out, or another key, since the read: the list is not that user's to write.
       if ((await this.d.me()) !== user) throw new Error('nfx history: the signed-in user changed');
-      this.saw(user, await this.d.publish(user, next, this.at.get(user)));
+      const at = await this.d.publish(user, next, this.at.get(user));
+      this.saw(user, at);
       this.writes += 1;
-      this.seen.set(user, next);
+      this.seen.set(user, { entries: next, at });
     });
     this.chain = run.catch(() => undefined);
     return run;
+  }
+
+  /** Whether a list read at `at` is older than the one this run last read or wrote for `user`. */
+  private older(user: NostrPubkey, at: UnixSeconds | undefined): boolean {
+    const had = this.seen.get(user)?.at;
+    return at !== undefined && had !== undefined && at < had;
   }
 
   private saw(user: NostrPubkey, at: UnixSeconds | undefined): void {

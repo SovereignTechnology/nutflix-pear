@@ -64,6 +64,32 @@ describe('MockNetworkAdapter', () => {
     expect((await a.kept.list()).map((k) => [k.video, k.reasons])).toEqual([[v, ['downloaded']]]);
   });
 
+  it('v21: the Seed switch moves held videos between seeding and kept, and says so', async () => {
+    const a = new MockNetworkAdapter({ nfx: true });
+    const on = { enabled: true, network: 'nfx:testnet:1', scopedRelays: [] } as const;
+    await a.updateSettings({ nfx: on });
+    const [v0, v1] = [NFX_VIDEOS[0]!.id, NFX_VIDEOS[1]!.id];
+    a.setKept({ video: v0, reasons: ['watched'], state: 'seeding', held: ['720p'] });
+    a.setKept({ video: v1, reasons: ['watched'], state: 'failed', held: [], error: 'x' });
+    const changed: string[] = [];
+    a.kept.onChange((v) => changed.push(v));
+    const states = async (): Promise<string[][]> =>
+      (await a.kept.list()).map((k) => [k.video, k.state]).sort();
+    await a.updateSettings({ nfx: { ...on, seed: false } });
+    expect(await states()).toEqual(
+      [
+        [v0, 'kept'],
+        [v1, 'failed'],
+      ].sort(),
+    );
+    expect(changed).toEqual([v0]);
+    await a.updateSettings({ nfx: { ...on, seed: false }, history: true });
+    expect(changed).toEqual([v0]);
+    await a.updateSettings({ nfx: on });
+    expect((await states()).find((x) => x[0] === v0)?.[1]).toBe('seeding');
+    expect(changed).toEqual([v0, v0]);
+  });
+
   it('v21: with the history off a paid play records no position; existing ones stay', async () => {
     const a = new MockNetworkAdapter();
     const [v0, v1] = [VIDEOS[0]!.id, VIDEOS[1]!.id];

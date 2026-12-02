@@ -846,8 +846,27 @@ export class MockNetworkAdapter implements NetworkAdapter {
     return this.delay(this.settingsState);
   }
   updateSettings(patch: Partial<Settings>): Promise<Settings> {
+    const seeded = this.seedsKept();
     this.settingsState = { ...this.settingsState, ...patch };
+    // v21: a held video is served only while seeding is on, so its state follows the switch.
+    if (this.seedsKept() !== seeded) this.reconcileKept();
     return this.delay(this.settingsState);
+  }
+
+  /** v21: whether what is kept is seeded now (NFX on, and its Seed switch not off). */
+  private seedsKept(): boolean {
+    const n = this.settingsState.nfx;
+    return n?.enabled === true && n.seed !== false;
+  }
+
+  /** v21: `seeding` ⇄ `kept` for every held video; a fetching, waiting or failed one stays. */
+  private reconcileKept(): void {
+    const to: KeptState = this.seedsKept() ? 'seeding' : 'kept';
+    for (const [video, k] of [...this.keptVideos]) {
+      if ((k.state !== 'seeding' && k.state !== 'kept') || k.state === to) continue;
+      this.keptVideos.set(video, { ...k, state: to });
+      this.keptChanged(video);
+    }
   }
 
   // ---- live
