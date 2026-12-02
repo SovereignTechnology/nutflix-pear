@@ -7,8 +7,30 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ## [Unreleased]
 
+### Added
+
+- **An `.rpm` and arm64 builds** (ADR 0017, amended 2026-11-26). Each release now carries the
+  `.deb`, an `.rpm` (`nutflix-<version>-1.x86_64.rpm`, for Fedora, openSUSE and other rpm-based
+  distributions) and the AppImage, for x86_64 and for 64-bit ARM (`arm64` / `aarch64`), all
+  covered by `SHA256SUMS` and the signed notice. The `.rpm` installs the same setuid sandbox
+  helper as the `.deb`, with no install scripts, and recommends ffmpeg.
+- **AppStream metadata.** Every Linux package installs `pro.sovtech.Nutflix.metainfo.xml`, so
+  software centres can list the app with its description, licence and releases.
+- **Studio finds ffmpeg in `/app/bin`** as well, after `PATH`: where a Flatpak build would ship it.
+- **A "No HTTPS" switch in stats for nerds, on the web client** (ADR 0025). On, the video comes
+  from peers only: nothing more is fetched over HTTPS for it, and playback waits when no peer
+  delivers. It takes effect at once and is remembered in that browser. The start of each video
+  still loads a few small files over HTTPS; that goes away when nfx can send them over WebRTC.
+
 ### Changed
 
+- **The app id is `pro.sovtech.Nutflix`** (was `xyz.sovit.nutflix`), and the packages'
+  maintainer is `SovTech <git@sovtech.pro>` (was `git@sovit.xyz`). The desktop entry and icon are
+  now `pro.sovtech.Nutflix.desktop` and a hicolor icon of the same name, replacing
+  `nutflix.desktop` and `/usr/share/pixmaps/nutflix.png`: a launcher or dock pinned to the old
+  entry needs pinning again after the upgrade. The app's windows now carry the same id (Wayland
+  app_id and X11 `WM_CLASS`), so the desktop matches them to their entry. Your data stays where it
+  was (`~/.config/Nutflix`).
 - **STUN is a list** (ADR 0022 item 4, amended; the maintainer's decision of 2026-11-26). The web
   client, and the desktop app's default, ask `relay.nutflix.xyz:3478` and then two public servers,
   `stun.cloudflare.com:3478` and `stun.l.google.com:19302`, so a viewer behind a home router can
@@ -22,13 +44,6 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   says where segments come from and how many were rescued. A browser that cannot connect to
   peers (its WebRTC is off or kept to a proxy) is told so under the player, and a play that waits
   for a peer says "Waiting for peers…". The desktop app is unchanged.
-
-### Added
-
-- **A "No HTTPS" switch in stats for nerds, on the web client** (ADR 0025). On, the video comes
-  from peers only: nothing more is fetched over HTTPS for it, and playback waits when no peer
-  delivers. It takes effect at once and is remembered in that browser. The start of each video
-  still loads a few small files over HTTPS; that goes away when nfx can send them over WebRTC.
 
 ### CI
 
