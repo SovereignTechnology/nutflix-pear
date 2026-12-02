@@ -163,6 +163,11 @@ export interface MeshSignalerDeps {
     readonly clearInterval: (h: unknown) => void;
     /** Runs `fn` once, later (default: an `unref`ed `setTimeout`). */
     readonly delay?: (fn: () => void, ms: number) => void;
+    /**
+     * The wall clock in milliseconds (default `Date.now`), which a sleep moves on: how long a
+     * delayed event was held. `now` is the clock events are signed with, and need not be one.
+     */
+    readonly nowMs?: () => number;
   };
 }
 
@@ -470,12 +475,13 @@ export class NfxMeshSignaler {
         if (now >= r.announceAt) {
           r.announceAt = now + PRESENCE_EVERY_S - this.jitter(PRESENCE_JITTER_S);
           // Signed when it goes; nothing goes from a room left meanwhile (its key may be wiped).
+          const since = this.wallMs();
           const connect = (): void => {
             if (this.rooms.get(r.room.key) !== r) return;
             const at = this.d.now();
             // Held past a sleep: every presence waiting then would go in the same moment. It
             // takes a new place instead, as an overdue room does above.
-            if (at - now > PRESENCE_STALL_S) {
+            if (this.wallMs() - since > PRESENCE_STALL_S * 1000) {
               if (r.owner === KEPT || Number.isFinite(r.announcedAt))
                 r.announceAt =
                   at + this.jitter(r.owner === KEPT ? PRESENCE_EVERY_S : PRESENCE_JITTER_S);
@@ -700,10 +706,10 @@ export class NfxMeshSignaler {
     // nor when held past a sleep: the goodbyes waiting then would go in the same moment, which
     // ties their keys together. That presence runs out instead.
     const { seedKey } = this;
-    const at = this.d.now();
+    const since = this.wallMs();
     this.delayed(() => {
       if (this.seedKey !== seedKey || this.rooms.get(r.room.key)?.key === r.key) return;
-      if (this.d.now() - at > PRESENCE_STALL_S) return;
+      if (this.wallMs() - since > PRESENCE_STALL_S * 1000) return;
       this.put(to, event);
     });
   }
@@ -842,6 +848,11 @@ export class NfxMeshSignaler {
   private jitter(below: number): number {
     const x = this.d.random?.() ?? randomInt(0, 1 << 30) / (1 << 30);
     return Math.min(below - 1, Math.max(0, Math.floor(x * below)));
+  }
+
+  /** Milliseconds of the wall clock (`timers.nowMs`), to tell a delayed event held past a sleep. */
+  private wallMs(): number {
+    return this.d.timers?.nowMs?.() ?? Date.now();
   }
 
   /** Runs `fn` after a random part of `PRESENCE_DELAY_MS`. */
