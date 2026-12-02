@@ -426,8 +426,9 @@ export class MockNetworkAdapter implements NetworkAdapter {
     },
     forget: (video: VideoId): Promise<void> => {
       this.progress.delete(video as NostrEventId);
-      if (this.nfxProgress.delete(video as NfxAddress))
-        this.dropKept(video as NfxAddress, 'watched');
+      // Out of the history, and not kept as watched, whether or not it had an entry.
+      this.nfxProgress.delete(video as NfxAddress);
+      this.dropKept(video as NfxAddress, 'watched');
       return this.delay(undefined);
     },
   };

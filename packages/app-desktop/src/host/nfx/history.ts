@@ -14,6 +14,10 @@
  *   dropped, and logged;
  * - when the relays return no event but this run has read the user's list before, that list is
  *   the base (a relay that did not answer must not empty the history).
+ *
+ * A change reads and publishes as one user: the one signed in when it began. `read` and `publish`
+ * refuse when the signer is someone else by then, so a list read for one key is never published
+ * under another.
  */
 import { join } from 'node:path';
 
@@ -50,10 +54,10 @@ export interface NfxHistoryDeps {
   readonly dir?: string;
   /** The signed-in user, or `null`. */
   readonly me: () => Promise<NostrPubkey | null>;
-  /** The signed-in user's list from the relays. */
-  readonly read: () => Promise<nostr.NfxHistoryRead>;
-  /** Replace the signed-in user's list on the relays. */
-  readonly publish: (entries: readonly Entry[]) => Promise<void>;
+  /** `user`'s list from the relays; `unreadable` when the signer is not `user` now. */
+  readonly read: (user: NostrPubkey) => Promise<nostr.NfxHistoryRead>;
+  /** Replace `user`'s list on the relays; throws (and sends nothing) when the signer is not `user`. */
+  readonly publish: (user: NostrPubkey, entries: readonly Entry[]) => Promise<void>;
   readonly now: () => UnixSeconds;
   readonly log: Logger;
 }
@@ -63,6 +67,8 @@ export class NfxHistory {
   private readonly file: JsonFile<LocalHistoryFile> | null;
   /** The signed-in user's list as last read or written in this run. */
   private seen: { readonly user: NostrPubkey; entries: readonly Entry[] } | null = null;
+  /** Bumped by every change that sets `seen`: a read begun before it must not set it after. */
+  private writes = 0;
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(d: NfxHistoryDeps) {
@@ -77,9 +83,11 @@ export class NfxHistory {
   async entries(): Promise<readonly Entry[]> {
     const user = await this.d.me();
     if (user === null) return this.readLocal();
-    const r = await this.d.read();
-    if (r.state === 'ok') {
-      this.seen = { user, entries: r.entries };
+    const writes = this.writes;
+    const r = await this.d.read(user).catch(() => null);
+    if (r?.state === 'ok') {
+      // A change that finished meanwhile wrote a newer list than this read can have seen.
+      if (this.writes === writes) this.seen = { user, entries: r.entries };
       return r.entries;
     }
     return this.seen?.user === user ? this.seen.entries : [];
@@ -130,18 +138,25 @@ export class NfxHistory {
           await this.file.save({ v: 1, items: nostr.nfxHistoryItems(next) });
         return;
       }
-      const r = await this.d.read();
+      const r = await this.d.read(user);
       if (r.state === 'unreadable') {
         this.d.log.warn('NFX history not changed: the stored list cannot be decrypted now');
         return;
       }
       const base = r.state === 'ok' ? r.entries : this.seen?.user === user ? this.seen.entries : [];
+      // What was read is kept before the publish: a failed publish must not leave an older base
+      // for the next change to fall back on.
+      this.writes += 1;
+      if (r.state === 'ok') this.seen = { user, entries: base };
       const next = f(base);
       if (next === null) {
         this.seen = { user, entries: base };
         return;
       }
-      await this.d.publish(next);
+      // Signed out, or another key, since the read: the list is not that user's to write.
+      if ((await this.d.me()) !== user) throw new Error('nfx history: the signed-in user changed');
+      await this.d.publish(user, next);
+      this.writes += 1;
       this.seen = { user, entries: next };
     });
     this.chain = run.catch(() => undefined);

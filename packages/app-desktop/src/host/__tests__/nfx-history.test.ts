@@ -21,23 +21,48 @@ const B = addr('video-bbbb');
 const ME = 'cd'.repeat(32) as NostrPubkey;
 
 const dirs: string[] = [];
+/** Every queued promise step runs first (a held read is reached). */
+const settle = (): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
 function rig(o: { me?: NostrPubkey | null; dir?: string } = {}) {
   let clock = 1000;
-  const relay: { read: nostr.NfxHistoryRead; published: (readonly nostr.NfxHistoryEntry[])[] } = {
+  const relay: {
+    read: nostr.NfxHistoryRead;
+    published: (readonly nostr.NfxHistoryEntry[])[];
+    /** Whose each publish was. */
+    by: NostrPubkey[];
+    /** Set: the next read waits for `release()`, then answers what `read` is at that moment. */
+    hold: boolean;
+    release: () => void;
+  } = {
     read: { state: 'none', entries: [] },
     published: [],
+    by: [],
+    hold: false,
+    release: () => undefined,
   };
   let me: NostrPubkey | null = o.me === undefined ? null : o.me;
   const h = new NfxHistory({
     ...(o.dir === undefined ? {} : { dir: o.dir }),
     me: () => Promise.resolve(me),
-    read: () => Promise.resolve(relay.read),
-    publish: (entries) => {
+    read: () => {
+      if (!relay.hold) return Promise.resolve(relay.read);
+      relay.hold = false;
+      return new Promise((resolve) => {
+        relay.release = () => {
+          resolve(relay.read);
+        };
+      });
+    },
+    publish: (user, entries) => {
       relay.published.push(entries);
+      relay.by.push(user);
       relay.read = { state: 'ok', entries };
       return Promise.resolve();
     },
@@ -104,11 +129,52 @@ describe('NfxHistory (ADR 0027)', () => {
     relay.read = { state: 'none', entries: [] };
     await h.markWatched(B);
     expect(relay.published.at(-1)?.map((e) => e.address)).toEqual([B, A]);
-    // The cache is the user's own: another user starts from nothing.
-    const other = rig({ me: ME });
-    other.signIn('ef'.repeat(32) as NostrPubkey);
-    await other.h.markWatched(B);
-    expect(other.relay.published.at(-1)?.map((e) => e.address)).toEqual([B]);
+  });
+
+  it("signed in: the cache is the user's own; another key on the same history starts from nothing", async () => {
+    const { h, relay, signIn } = rig({ me: ME });
+    await h.markWatched(A);
+    await h.markWatched(B);
+    expect(relay.published.at(-1)?.map((e) => e.address)).toEqual([B, A]);
+    const OTHER = 'ef'.repeat(32) as NostrPubkey;
+    signIn(OTHER);
+    relay.read = { state: 'none', entries: [] };
+    await h.markWatched(B);
+    expect(relay.published.at(-1)?.map((e) => e.address)).toEqual([B]);
+    expect(relay.by.at(-1)).toBe(OTHER);
+  });
+
+  it('a list read for one key is never published under another (sign-in changed mid-read)', async () => {
+    const { h, relay, signIn } = rig({ me: ME });
+    await h.markWatched(A);
+    relay.hold = true;
+    const pending = h.markWatched(B);
+    await settle();
+    signIn('ef'.repeat(32) as NostrPubkey);
+    relay.release();
+    await expect(pending).rejects.toThrow(/signed-in user changed/);
+    expect(relay.by).toEqual([ME]);
+    signIn(null);
+    await expect(h.markWatched(B)).resolves.toBeUndefined();
+    expect(relay.published).toHaveLength(1);
+  });
+
+  it('a list read before a change finished does not replace what that change wrote', async () => {
+    const { h, relay } = rig({ me: ME });
+    await h.markWatched(A);
+    // entries() reads [A] and is held; meanwhile a change publishes [B, A].
+    relay.hold = true;
+    const stale = h.entries();
+    await settle();
+    const before = relay.read;
+    await h.markWatched(B);
+    relay.read = before;
+    relay.release();
+    expect((await stale).map((e) => e.address)).toEqual([A]);
+    // The relays answer nothing now: the base is what this run wrote last, B included.
+    relay.read = { state: 'none', entries: [] };
+    await h.markWatched(addr('video-cccc'));
+    expect(relay.published.at(-1)?.map((e) => e.address)).toEqual([addr('video-cccc'), B, A]);
   });
 
   it('one change at a time: concurrent marks all land', async () => {
@@ -126,7 +192,7 @@ describe('NfxHistory (ADR 0027)', () => {
     const h = new NfxHistory({
       me: () => Promise.resolve(ME),
       read: () => Promise.resolve({ state: 'none', entries: [] }),
-      publish: (entries) => {
+      publish: (_user, entries) => {
         if (fail) return Promise.reject(new Error('relay-down'));
         published.push(entries);
         return Promise.resolve();
@@ -138,5 +204,31 @@ describe('NfxHistory (ADR 0027)', () => {
     fail = false;
     await h.markWatched(B);
     expect(published.map((p) => p.map((e) => e.address))).toEqual([[B]]);
+  });
+
+  it('a failed publish keeps the list it read as the base for the next change', async () => {
+    let fail = true;
+    let read: nostr.NfxHistoryRead = {
+      state: 'ok',
+      entries: [{ address: A, positionSec: 0, at: 1 as UnixSeconds }],
+    };
+    const published: (readonly nostr.NfxHistoryEntry[])[] = [];
+    const h = new NfxHistory({
+      me: () => Promise.resolve(ME),
+      read: () => Promise.resolve(read),
+      publish: (_user, entries) => {
+        if (fail) return Promise.reject(new Error('relay-down'));
+        published.push(entries);
+        return Promise.resolve();
+      },
+      now: () => 5 as UnixSeconds,
+      log: silentLogger,
+    });
+    await expect(h.markWatched(B)).rejects.toThrow('relay-down');
+    // The relays then answer nothing: A, read before the failed publish, must not be lost.
+    fail = false;
+    read = { state: 'none', entries: [] };
+    await h.markWatched(B);
+    expect(published.map((p) => p.map((e) => e.address))).toEqual([[B, A]]);
   });
 });

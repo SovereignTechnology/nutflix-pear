@@ -7,6 +7,7 @@ import { act, createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mocks } from '@sovit/core';
 import type {
+  KeptState,
   MediaElementLike,
   NfxAddress,
   NfxPlayProblem,
@@ -544,6 +545,77 @@ describe('NfxWatch', () => {
       await flush();
       expect(r.container.querySelector('.nf-nfxwatch__kept')).toBeNull();
       expect(await adapter.kept.list()).toEqual([]);
+    });
+
+    it('a player that goes while the mark is pending records where it was once that answers', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON });
+      const record = vi.spyOn(adapter.library, 'recordNfxProgress');
+      let answer = (): void => undefined;
+      const realPlay = adapter.playNfx.bind(adapter);
+      vi.spyOn(adapter, 'playNfx').mockImplementation(
+        async (...args: Parameters<typeof realPlay>) => {
+          const s = await realPlay(...args);
+          const mark = s.markWatched?.bind(s);
+          return Object.assign(s, {
+            markWatched: () =>
+              new Promise<KeptState | null>((resolve) => {
+                answer = () => {
+                  void mark?.().then(resolve);
+                };
+              }),
+          });
+        },
+      );
+      const { r } = mount(adapter);
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { step } = playing(r);
+      step(0);
+      for (let i = 0; i < 61; i++) step(1);
+      await flush();
+      mounted?.unmount();
+      mounted = undefined;
+      expect(record).not.toHaveBeenCalled();
+      answer();
+      await flush();
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenLastCalledWith(NFX.id, 61);
+    });
+
+    it('what the page says follows the keep after the first answer (no second mark)', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON });
+      const { r } = mount(adapter);
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { step } = playing(r);
+      step(0);
+      for (let i = 0; i < 61; i++) step(1);
+      await flush();
+      expect(r.get('.nf-nfxwatch__kept').textContent).toContain('seeding');
+      adapter.setKept({
+        video: NFX.id,
+        reasons: ['watched'],
+        state: 'failed',
+        held: [],
+        error: 'No seeder sent a file it needed.',
+      });
+      await flush();
+      expect(r.get('.nf-nfxwatch__kept').textContent).toBe(
+        'In your history, but this device could not keep it.',
+      );
+      // Another video's change is not this one's.
+      adapter.setKept({
+        video: NFX_VIDEOS[1]!.id,
+        reasons: ['watched'],
+        state: 'seeding',
+        held: [],
+      });
+      await flush();
+      expect(r.get('.nf-nfxwatch__kept').textContent).toContain('could not keep it');
     });
 
     it('resumes from `startAt` once the element knows its duration', async () => {

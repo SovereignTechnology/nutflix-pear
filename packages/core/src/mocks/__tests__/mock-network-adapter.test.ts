@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { PeerSpend } from '../../contracts/index.js';
-import { CHANNELS, fakeHex64, ME, MINTS, VIDEOS } from '../fixtures.js';
+import { CHANNELS, fakeHex64, ME, MINTS, NFX_VIDEOS, VIDEOS } from '../fixtures.js';
 import { MockNetworkAdapter } from '../mock-network-adapter.js';
 import { MockWallet } from '../mock-wallet.js';
 
@@ -54,6 +54,14 @@ describe('MockNetworkAdapter', () => {
     const times = on.items.map((v) => v.publishedAt);
     expect(times).toEqual([...times].sort((a, b) => b - a));
     expect((await new MockNetworkAdapter().feed({ source: 'network' })).items).toEqual([]);
+  });
+
+  it('v21: library.forget stops keeping a video as watched, with or without a history entry', async () => {
+    const a = new MockNetworkAdapter({ nfx: true });
+    const v = NFX_VIDEOS[0]!.id;
+    a.setKept({ video: v, reasons: ['watched', 'downloaded'], state: 'seeding', held: ['720p'] });
+    await a.library.forget(v);
+    expect((await a.kept.list()).map((k) => [k.video, k.reasons])).toEqual([[v, ['downloaded']]]);
   });
 
   it('search + related + stats', async () => {

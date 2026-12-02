@@ -336,15 +336,23 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       ...(nfxDir === undefined ? {} : { dir: nfxDir }),
       me: () => this.me(),
       // A read that fails (no relay, a signer that will not decrypt) is `unreadable`: the
-      // history is never written over a list nobody could read.
-      read: async () => {
+      // history is never written over a list nobody could read. Both read and write through the
+      // signer of that moment, and only as `user` (a client is bound to one signer).
+      read: async (user) => {
+        const unreadable: nostr.NfxHistoryRead = { state: 'unreadable', entries: [] };
         try {
-          return await this.read((c) => nostr.fetchNfxHistory(c));
+          return await this.read(async (c) =>
+            (await c.me()) === user ? nostr.fetchNfxHistory(c) : unreadable,
+          );
         } catch {
-          return { state: 'unreadable', entries: [] };
+          return unreadable;
         }
       },
-      publish: (entries) => this.write((c) => nostr.publishNfxHistory(c, entries)),
+      publish: (user, entries) =>
+        this.write(async (c, me) => {
+          if (me !== user) throw new Error('nfx history: the signed-in user changed');
+          await nostr.publishNfxHistory(c, entries);
+        }),
       now: () => this.now(),
       log: this.log.child('nfx-history'),
     });
@@ -928,9 +936,10 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     const irohRelays = settings.nfx.irohRelays ?? [];
     const sourcesOf = (events: readonly NostrEvent[]): ReturnType<typeof beaconPeers> =>
       beaconPeers(video, events, this.now(), irohRelays);
+    // The relays playback waits on (scoped and read relays): the same sources, and the same watch.
     const events = await this.beaconWatch.wait(
       video,
-      settings.nfx.scopedRelays,
+      this.beaconReadRelays(),
       (evs) => sourcesOf(evs).held.seeders > 0,
       this.o.nfxBeaconWaitMs,
     );

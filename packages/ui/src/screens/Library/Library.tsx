@@ -296,7 +296,8 @@ export function Library({
   // ---- per-tab lists (cached for the session; an interrupted load re-runs) ---------------
   const [slices, setSlices] = useState<Slices>(INITIAL_SLICES);
   /** Contracts v21 (ADR 0027): how many free (NFX) videos History lists. */
-  const [nfxCount, setNfxCount] = useState(0);
+  /** The free videos in History once read (`null` while loading and after an error). */
+  const [nfxCount, setNfxCount] = useState<number | null>(null);
   const slicesRef = useRef(slices);
   slicesRef.current = slices;
   const [reload, setReload] = useState<Readonly<Record<LibraryTab, number>>>(ZERO_COUNTS);
@@ -945,25 +946,36 @@ export function Library({
       />
     );
 
+  /**
+   * History: the free videos first, then the paid-network ones by day. The free videos load on
+   * their own and stay mounted in one place, so a slow or failed paid-history read never hides them.
+   */
   const renderHistory = (): ReactElement => {
+    const s = slices.history;
+    return (
+      <div className="nf-library__history">
+        {s.status === 'ready' && s.data.items.length > 0 ? (
+          <h2 className="nf-library__sr">Watch history</h2>
+        ) : null}
+        {nfxHistory()}
+        {paidHistory()}
+      </div>
+    );
+  };
+
+  const paidHistory = (): ReactElement | null => {
     const s = slices.history;
     if (s.status === 'idle' || s.status === 'loading') return skeletonFor('history');
     if (s.status === 'error') return errorBlock(s.error, 'history');
     if (s.data.items.length === 0) {
-      return (
-        <div className="nf-library__history">
-          {nfxHistory()}
-          {nfxCount > 0 ? null : (
-            <EmptyState preset="no-history" action="Explore trending" onAction={goTrending} />
-          )}
-        </div>
-      );
+      // "Nothing watched" only once the free videos are known to be none too.
+      return adapter.library.nfxHistory === undefined || nfxCount === 0 ? (
+        <EmptyState preset="no-history" action="Explore trending" onAction={goTrending} />
+      ) : null;
     }
     const groups = groupHistoryByDay(s.data.items, nowSec, timeZone);
     return (
-      <div className="nf-library__history">
-        <h2 className="nf-library__sr">Watch history</h2>
-        {nfxHistory()}
+      <>
         {groups.map((g) => (
           <section key={g.key} className="nf-library__day" aria-labelledby={`${id}-day-${g.key}`}>
             <h3 id={`${id}-day-${g.key}`} className="nf-library__day-title">
@@ -1024,7 +1036,7 @@ export function Library({
             )}
           </div>
         ) : null}
-      </div>
+      </>
     );
   };
 

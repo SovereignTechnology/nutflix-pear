@@ -6,7 +6,10 @@
  *   video goes into the history and is kept. The host and the worker check the minute again.
  * - **The position** is recorded (`library.recordNfxProgress`) when the viewer pauses, at the end,
  *   and when the player goes — only once the video is in the history, so a video left within a
- *   minute leaves nothing.
+ *   minute leaves nothing. A player that goes while `markWatched` is pending records where it was
+ *   once that answers with a state.
+ * - **What the page says** follows the keep (`kept.onChange`, read again with `kept.list`), so a
+ *   download that finishes or fails after the minute shows here too.
  * - **Resume**: a position from the history (`startAt`) is applied once the element knows its
  *   duration, unless the viewer already moved past the first seconds, or it is near the end.
  */
@@ -43,6 +46,7 @@ export function useKeepWatched({
     const mark = session.markWatched?.bind(session);
     if (el === null || mark === undefined) return;
     const record = adapter.library.recordNfxProgress?.bind(adapter.library);
+    const keptApi = adapter.kept;
     let alive = true;
     let last: number | null = null;
     let played = 0;
@@ -52,10 +56,30 @@ export function useKeepWatched({
     let settled = false;
     /** It answered with a state: the video is in the history, so its position is recorded. */
     let marked = false;
-    const save = (): void => {
-      if (!marked || record === undefined) return;
-      void record(videoId, el.currentTime).catch(() => undefined);
+    /** Where the player was when it went while `markWatched` was still pending. */
+    let closedAt: number | null = null;
+    /** The keep changed while `markWatched` was pending: read it once that answers. */
+    let changed = false;
+    const saveAt = (t: number): void => {
+      if (record !== undefined) void record(videoId, t).catch(() => undefined);
     };
+    const save = (): void => {
+      if (marked) saveAt(el.currentTime);
+    };
+    /** What this device does with the video now, from `kept.list` (never `markWatched` again). */
+    const refresh = (): void => {
+      void keptApi?.list().then(
+        (all) => {
+          if (alive) setKept(all.find((k) => k.video === videoId)?.state ?? null);
+        },
+        () => undefined,
+      );
+    };
+    const off = keptApi?.onChange((video) => {
+      if (video !== videoId) return;
+      if (marked) refresh();
+      else if (asking) changed = true;
+    });
     const onTime = (): void => {
       const t = el.currentTime;
       if (last !== null && !el.paused && !el.seeking) {
@@ -71,7 +95,12 @@ export function useKeepWatched({
           settled = true;
           // `null`: the user keeps no history (or NFX is off): nothing is recorded either.
           marked = state !== null;
-          if (alive) setKept(state);
+          if (alive) {
+            setKept(state);
+            if (marked && changed) refresh();
+          } else if (marked && closedAt !== null) {
+            saveAt(closedAt);
+          }
         },
         () => {
           asking = false;
@@ -88,7 +117,9 @@ export function useKeepWatched({
     el.addEventListener('ended', save);
     return () => {
       alive = false;
-      save();
+      if (marked) saveAt(el.currentTime);
+      else if (asking) closedAt = el.currentTime;
+      off?.();
       el.removeEventListener('timeupdate', onTime);
       el.removeEventListener('seeking', onSeeking);
       el.removeEventListener('pause', save);
