@@ -26,9 +26,9 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   switch. Seeding free videos off stops all of it at once; kept videos stay and still play. While
   it is on, the viewers who fetch from you see your IP address. While you are signed in, the app
   announces each free video you published about once a minute under its seeder key. The videos you
-  watched are not announced yet: viewers find them only over WebRTC, signed in or out, where anyone
-  reading the signaling relays can see one random key, new each run, in the rooms of the videos
-  you seed.
+  watched are not announced yet: viewers find them only over WebRTC, signed in or out, each in its
+  room under a random key of its own, new each run, so their keys tie them neither to each other
+  nor to what you published.
 - **History off records nothing,** for paid videos too; it deletes nothing.
 
 ### Added

@@ -114,11 +114,14 @@ What was missing is the layer that decides when to keep a video and shows the us
 - **What others can see of what a user keeps.** The viewers who fetch from the app see its IP
   address. A signed-in desktop app announces each video it published about once a minute, under its
   seeder key, to the scoped relays. The videos its user watched are not announced yet: they are
-  found only in their WebRTC rooms, signed in or out. All of those rooms, and the published videos'
-  too (at most 32 rooms at a time), are joined under one random session key, new each run. Anyone
-  reading the signaling relays can therefore list what that key seeds, and may tie the list to the
-  seeder key when the user also published videos. One key per seeded video would avoid that; this
-  change does not do it. The notice and the Seed switch say so, and the switch stops it at once. The
+  found only in their WebRTC rooms, signed in or out (at most 32 rooms at a time). Each kept
+  video's room is joined under a random session key of its own, new each run; the published
+  videos' rooms share one, which their beacons already tie to the seeder key (#184). So anyone
+  reading the signaling relays cannot list what the app keeps under one key, nor tie it to the
+  seeder key by key. The relays themselves still can (one connection and one subscription carry
+  every room), and so can a peer that connects in several rooms (one address) or timing to the
+  second (fresh keys appear together when the app starts). The notice and the Seed switch say
+  what others see, and the switch stops it at once. The
   iroh helper hands out no LAN, loopback or CGNAT address (#160). Free videos hide local
   addresses on HyperDHT too, on dials and in the listener's replies (`localAddressesByBind`, #173).
   The paid network's own HyperDHT connections keep hyperdht's defaults, which name them, so the

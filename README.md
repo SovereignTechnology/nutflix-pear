@@ -68,8 +68,8 @@ then `relay.primal.net` and `relay.ditto.pub`) learn which videos you seed or wa
 Free videos you publish or watch for a minute are seeded by default (since contracts v21), and the
 viewers who fetch from you see your IP address. While you are signed in, the app announces each one
 you published about once a minute on the scoped relays. The ones you watched are not announced yet:
-viewers find them only over WebRTC, where anyone reading the signaling relays can see one random
-key, new each run, in the rooms of the videos you seed.
+viewers find them only over WebRTC, each in its room under a random key of its own, new each run,
+so their keys tie them neither to each other nor to what you published.
 You can change the relays and mints in Settings, switch NFX or seeding free videos off or change
 NFX's relays in Settings › NFX network, and stop keeping a history in Settings › Playback.
 

@@ -368,9 +368,9 @@ export function NfxSection({
         <Note tone="warning" id={`${id}-seed-notice`}>
           While you are signed in, this app announces each free video you published about once a
           minute, under your seeder key. The ones you watched are not announced yet: viewers find
-          them only over WebRTC, where anyone reading the signaling relays can see one random key,
-          new each run, in the rooms of the videos you seed. The viewers who fetch from you see your
-          IP address.
+          them only over WebRTC, each in its room under a random key of its own, new each run. The
+          signaling relays see this device in those rooms, and the viewers who fetch from you see
+          your IP address.
         </Note>
       ) : null}
       {show.webrtc ? (
