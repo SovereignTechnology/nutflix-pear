@@ -1161,6 +1161,34 @@ describe('NfxMeshSignaler rooms, keys and relays', () => {
     s.stop();
   });
 
+  it('goodbyes held past a sleep are not sent: those presences run out instead', async () => {
+    const w = world();
+    const { s } = signalerIn(w, 'me');
+    s.play('one', SWARM);
+    s.play('two', `${SWARM}-other`);
+    s.start();
+    await settle();
+    expect(sent(w, 'connect')).toHaveLength(2);
+    const waiting = holdDelays(w);
+    s.unplay('one');
+    s.unplay('two');
+    expect(waiting).toHaveLength(2);
+    // The machine sleeps inside that second; at wake-up both timers run at once.
+    w.now += 3600;
+    for (const x of waiting.splice(0)) x.fn();
+    await settle();
+    expect(sent(w, 'disconnect')).toEqual([]);
+    // Held only its part of a second, a goodbye still goes.
+    s.play('three', SWARM);
+    for (const x of waiting.splice(0)) x.fn();
+    s.unplay('three');
+    w.now += 1;
+    for (const x of waiting.splice(0)) x.fn();
+    await settle();
+    expect(sent(w, 'disconnect')).toHaveLength(1);
+    s.stop();
+  });
+
   it('presence goes only to the relays still heard when it leaves, and none goes with none', async () => {
     const w = world();
     const { s, close } = signalerIn(w, 'me', () => [R1, R2]);

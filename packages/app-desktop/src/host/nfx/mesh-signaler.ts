@@ -696,10 +696,14 @@ export class NfxMeshSignaler {
       return;
     }
     // Signed already: a play's key is wiped as soon as its room is left. Not sent once this
-    // session has ended (only one key speaks then), nor after that key came back to the room.
+    // session has ended (only one key speaks then), nor after that key came back to the room,
+    // nor when held past a sleep: the goodbyes waiting then would go in the same moment, which
+    // ties their keys together. That presence runs out instead.
     const { seedKey } = this;
+    const at = this.d.now();
     this.delayed(() => {
       if (this.seedKey !== seedKey || this.rooms.get(r.room.key)?.key === r.key) return;
+      if (this.d.now() - at > PRESENCE_STALL_S) return;
       this.put(to, event);
     });
   }
