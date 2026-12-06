@@ -21,6 +21,17 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   from peers only: nothing more is fetched over HTTPS for it, and playback waits when no peer
   delivers. It takes effect at once and is remembered in that browser. The start of each video
   still loads a few small files over HTTPS; that goes away when nfx can send them over WebRTC.
+- **The free videos you watch are kept and seeded** (ADR 0027, the maintainer's decision of
+  2026-11-26). Once you have watched a free video for a minute, the app finishes downloading the
+  quality you watched in the background, keeps it, and seeds it to other viewers. It picks up
+  after a restart. A video you leave within a minute keeps nothing.
+- **A history of the free videos you watch**, in Library › History, signed in or out. Each shows
+  what this device does with it: Seeding, Downloading n%, Kept, Waiting for seeders, Not kept, or
+  Failed with a Retry. "Remove from history" also stops keeping it. Signed in, the history is one
+  private event encrypted to your key (kind 30078); signed out, it stays on this device. Resume
+  picks up where you stopped.
+- **Settings:** "Keep a watch history" (Playback and performance) and "Seed free videos" (NFX
+  network). The watch page shows a one-time notice of what is shared.
 
 ### Changed
 
@@ -44,6 +55,14 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   says where segments come from and how many were rescued. A browser that cannot connect to
   peers (its WebRTC is off or kept to a proxy) is told so under the player, and a play that waits
   for a peer says "Waiting for peers…". The desktop app is unchanged.
+- **Free videos are seeded by their own switch, on by default,** no longer by the paid seeding
+  switch. Seeding free videos off stops all of it at once; kept videos stay and still play. While
+  it is on, the viewers who fetch from you see your IP address. While you are signed in, the app
+  announces each free video you published about once a minute under its seeder key. The videos you
+  watched are not announced yet: viewers find them only over WebRTC, signed in or out, each in its
+  room under a random key of its own, new each run, so their keys tie them neither to each other
+  nor to what you published.
+- **History off records nothing,** for paid videos too; it deletes nothing.
 
 ### Security
 

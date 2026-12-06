@@ -297,7 +297,12 @@ export function Settings({
           />
         ) : null}
         {offers('playback') ? (
-          <PlaybackSection id={sectionId('playback')} {...common} headingRef={refFor('playback')} />
+          <PlaybackSection
+            id={sectionId('playback')}
+            {...common}
+            history={adapter.library.nfxHistory !== undefined}
+            headingRef={refFor('playback')}
+          />
         ) : null}
         {offers('relays') ? (
           <RelaysSection
@@ -343,6 +348,7 @@ export function Settings({
             id={sectionId('nfx')}
             {...common}
             parts={nfxParts}
+            keeps={adapter.kept !== undefined}
             headingRef={refFor('nfx')}
           />
         ) : null}

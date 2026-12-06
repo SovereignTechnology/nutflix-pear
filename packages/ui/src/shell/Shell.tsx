@@ -415,7 +415,14 @@ export function Shell({
     case 'watch': {
       // Contracts v9: an NFX address opens the NFX page, which plays nothing yet (ADR 0020).
       if (isNfxAddress(shown.videoId)) {
-        screen = <NfxWatch {...common} videoId={shown.videoId} />;
+        // Contracts v21: `t` resumes a free video from its history position.
+        screen = (
+          <NfxWatch
+            {...common}
+            videoId={shown.videoId}
+            {...(shown.t === undefined ? {} : { startAt: shown.t })}
+          />
+        );
         break;
       }
       const handed = extras.resumeSession;
@@ -514,9 +521,14 @@ export function Shell({
           navigate={navigate}
           {...(sections === undefined ? {} : { sections })}
         />
+        {/* Settings and Library show the signed-in user's own state: a new signer remounts them. */}
         <main
           className="nf-shell__main"
-          key={route.name === 'settings' ? `${screenKey}:${String(signerGen)}` : screenKey}
+          key={
+            route.name === 'settings' || route.name === 'library'
+              ? `${screenKey}:${String(signerGen)}`
+              : screenKey
+          }
         >
           {screen}
         </main>

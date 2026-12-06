@@ -112,6 +112,17 @@ export const VALID: Samples = {
     [{ id: 'pl-2', title: 'Mine', description: 'desc', videoIds: [], isPrivate: true }],
   ],
   'library.liked': [[]],
+  // Contracts v21 (ADR 0027).
+  'library.nfxHistory': [[], ['20']],
+  'library.recordNfxProgress': [
+    [NFX_ADDR, 0],
+    [NFX_ADDR, 125.5],
+  ],
+  'library.forget': [[VIDEO_ID], [NFX_ADDR]],
+  'kept.list': [[]],
+  'kept.remove': [[NFX_ADDR], [NFX_ADDR, 'watched'], [NFX_ADDR, 'downloaded']],
+  'kept.retry': [[NFX_ADDR]],
+  'session.markWatched': [[SID]],
   play: [[VIDEO_ID], [VIDEO_ID, '720p']],
   playNfx: [[NFX_ADDR], [NFX_ADDR, '720p']],
   image: [
@@ -336,6 +347,12 @@ export const INVALID: Partial<Record<Method, readonly unknown[][]>> = {
   // Contracts v19: a sid only.
   'session.stats': [[], ['abc'], [SID, SID]],
   'session.addresses': [[], [SID + '0'], [SID, true]],
+  // Contracts v21: an NFX address where one is named; a known reason only.
+  'session.markWatched': [[], [SID + '0'], [SID, true]],
+  'library.recordNfxProgress': [[VIDEO_ID, 1], [NFX_ADDR, -1], [NFX_ADDR, Number.NaN], [NFX_ADDR]],
+  'library.forget': [['not-a-video'], []],
+  'kept.remove': [[VIDEO_ID], [NFX_ADDR, 'published'], [NFX_ADDR, 'watched', 'x']],
+  'kept.retry': [[VIDEO_ID], []],
   'session.setPrefetchSeconds': [
     [SID, -1],
     [SID, 601],

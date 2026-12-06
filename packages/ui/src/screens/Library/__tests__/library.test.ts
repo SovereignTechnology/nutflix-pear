@@ -4,11 +4,12 @@
  * Watch later removal with Undo/rollback, playlist create/open, empty/error copy, tab
  * keyboard operation and cancellation on unmount.
  */
-import { act, createElement, type ReactElement } from 'react';
+import { StrictMode, act, createElement, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mocks } from '@sovit/core';
 import type {
   NetworkAdapter,
+  NfxAddress,
   NostrEventId,
   Page,
   Playlist,
@@ -1013,5 +1014,343 @@ describe('Library — profiles', () => {
     expect(r.get('.nf-library__row .nf-card__channel-name').textContent).toBe(
       channel.profile.displayName,
     );
+  });
+
+  describe('v21 (ADR 0027): free videos in History', () => {
+    const NFX_A = mocks.NFX_VIDEOS[0]!;
+    const NFX_B = mocks.NFX_VIDEOS[1]!;
+
+    it('lists them with what this device does with each; Remove forgets one, Retry retries', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 125, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      adapter.setNfxHistory(NFX_B.id, 0, (FIXTURE_NOW - 2 * HOUR) as UnixSeconds);
+      adapter.setKept({
+        video: NFX_A.id,
+        reasons: ['watched'],
+        state: 'fetching',
+        held: [],
+        filling: { rendition: '720p', done: 3, total: 12 },
+      });
+      adapter.setKept({
+        video: NFX_B.id,
+        reasons: ['watched'],
+        state: 'failed',
+        held: [],
+        error: 'No seeder sent a file it needed.',
+      });
+      const forget = vi.spyOn(adapter.library, 'forget');
+      const retry = vi.spyOn(adapter.kept, 'retry');
+      const { r, navigate } = mount(adapter);
+      await flush();
+      const section = r.get('.nf-library__nfx');
+      expect(section.textContent).toContain('Free videos (NFX)');
+      const chips = [...section.querySelectorAll('.nf-library__kept')].map((c) => c.textContent);
+      expect(chips).toEqual(['Downloading 25%', 'Failed']);
+      // Resume opens at the saved position.
+      click(r.get(`[aria-label="Resume at 2:05: ${NFX_A.title}"]`));
+      expect(navigate).toHaveBeenLastCalledWith({ name: 'watch', videoId: NFX_A.id, t: 125 });
+      click(r.get(`[aria-label="Retry keeping ${NFX_B.title}"]`));
+      await flush();
+      expect(retry).toHaveBeenCalledWith(NFX_B.id);
+      expect(section.querySelectorAll('.nf-library__kept')[1]?.textContent).toBe(
+        'Waiting for seeders',
+      );
+      click(r.get(`[aria-label="Remove ${NFX_A.title} from history"]`));
+      await flush();
+      expect(forget).toHaveBeenCalledWith(NFX_A.id);
+      expect(r.container.textContent).not.toContain(`Resume at 2:05`);
+      expect(await adapter.kept.list()).toHaveLength(1);
+    });
+
+    it('shows them signed out too, beside the sign-in state', async () => {
+      const { adapter } = adapterWith({ signedIn: false, nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      const history = vi.spyOn(adapter.library, 'history');
+      const { r } = mount(adapter);
+      await flush();
+      expect(r.get('.nf-library__nfx').textContent).toContain(NFX_A.title);
+      expect(r.get('.nf-library__kept').textContent).toBe('Not kept');
+      expect(r.get('[role="status"]').textContent).toContain('Sign in to see your history');
+      expect(history).not.toHaveBeenCalled();
+    });
+
+    it('free videos show while the paid history loads, and stay mounted once it does', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      const real = adapter.library.history.bind(adapter.library);
+      let release = (): void => undefined;
+      vi.spyOn(adapter.library, 'history').mockImplementation(
+        (...args: Parameters<typeof real>) =>
+          new Promise((resolve, reject) => {
+            release = () => {
+              real(...args).then(resolve, reject);
+            };
+          }),
+      );
+      const reads = vi.spyOn(adapter.library, 'nfxHistory');
+      const { r } = mount(adapter);
+      await flush();
+      expect(r.get('.nf-library__nfx').textContent).toContain(NFX_A.title);
+      release();
+      await flush();
+      expect(r.get('.nf-library__nfx').textContent).toContain(NFX_A.title);
+      expect(reads).toHaveBeenCalledTimes(1);
+    });
+
+    it('a keep that changes while the list loads is shown as it is now', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      adapter.setKept({ video: NFX_A.id, reasons: ['watched'], state: 'seeding', held: ['720p'] });
+      const real = adapter.library.nfxHistory.bind(adapter.library);
+      let release = (): void => undefined;
+      vi.spyOn(adapter.library, 'nfxHistory').mockImplementation(
+        (...args: Parameters<typeof real>) =>
+          new Promise((resolve, reject) => {
+            release = () => {
+              real(...args).then(resolve, reject);
+            };
+          }),
+      );
+      const { r } = mount(adapter);
+      // `kept.list` answered (seeding); the history is still loading.
+      await flush();
+      adapter.setKept({
+        video: NFX_A.id,
+        reasons: ['watched'],
+        state: 'failed',
+        held: [],
+        error: 'No seeder sent a file it needed.',
+      });
+      // Its refresh comes and finds no list to update.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      });
+      release();
+      await flush();
+      expect(r.get('.nf-library__kept').textContent).toBe('Failed');
+      expect(r.get(`[aria-label="Retry keeping ${NFX_A.title}"]`)).toBeTruthy();
+    });
+
+    it('a failed paid-history read does not hide the free videos', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      vi.spyOn(adapter.library, 'history').mockRejectedValue(
+        new Error('relay-down: no relay answered'),
+      );
+      const { r } = mount(adapter);
+      await flush();
+      expect(r.get('.nf-library__nfx').textContent).toContain(NFX_A.title);
+      expect(r.container.querySelector('.nf-state--error')).not.toBeNull();
+    });
+
+    it('"Nothing watched" waits for the free videos, and is not shown beside their error', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      let fail = (_e: Error): void => undefined;
+      vi.spyOn(adapter.library, 'nfxHistory').mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            fail = reject;
+          }),
+      );
+      const { r } = mount(adapter);
+      await flush();
+      expect(r.container.querySelector('[data-preset="no-history"]')).toBeNull();
+      expect(r.container.querySelector('.nf-library__nfx-loading')).not.toBeNull();
+      fail(new Error('relay-down: no relay answered'));
+      await flush();
+      expect(r.container.textContent).toContain('Could not load your free-video history');
+      expect(r.container.querySelector('[data-preset="no-history"]')).toBeNull();
+    });
+
+    it('row actions finish under StrictMode (its extra effect cleanup leaves the list live)', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      adapter.setNfxHistory(NFX_B.id, 0, (FIXTURE_NOW - 2 * HOUR) as UnixSeconds);
+      const navigate = vi.fn<(to: Route) => void>();
+      const r = keep(
+        render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(Library, { adapter, navigate, now: FIXTURE_NOW, timeZone: 'UTC' }),
+          ),
+        ),
+      );
+      await flush();
+      click(r.get(`[aria-label="Remove ${NFX_A.title} from history"]`));
+      await flush();
+      expect(
+        r.container.querySelector(`[aria-label="Remove ${NFX_A.title} from history"]`),
+      ).toBeNull();
+      expect(r.get('.nf-library__nfx').textContent).toContain(NFX_B.title);
+    });
+
+    it('a failed kept read shows "Unknown" with a Retry, never "Not kept"', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      adapter.setKept({ video: NFX_A.id, reasons: ['watched'], state: 'seeding', held: ['720p'] });
+      vi.spyOn(adapter.kept, 'list').mockRejectedValueOnce(new Error('worker-down'));
+      const { r } = mount(adapter);
+      await flush();
+      expect(r.get('.nf-library__kept').textContent).toBe('Unknown');
+      click(r.get('.nf-library__nfx-unknown button'));
+      await flush();
+      expect(r.get('.nf-library__kept').textContent).toBe('Seeding');
+      expect(r.container.querySelector('.nf-library__nfx-unknown')).toBeNull();
+    });
+
+    it('more than a page: Load more reaches every entry, and a removal skips none', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      for (let i = 0; i < 25; i++) {
+        const a = `38504:${NFX_A.author}:nfx:testnet:1:old-${String(i)}` as NfxAddress;
+        adapter.setNfxHistory(a, 0, (FIXTURE_NOW - (i + 1) * HOUR) as UnixSeconds);
+      }
+      const { r } = mount(adapter);
+      await flush();
+      const rows = (): number =>
+        r.container.querySelectorAll('.nf-library__nfx .nf-library__row').length;
+      const more = (): HTMLElement | null =>
+        r.container.querySelector('[aria-label="Load more free videos"]');
+      expect(rows()).toBe(20);
+      // A removal moves every later entry up one: the cursor read before it is one too far now.
+      click(
+        r.container.querySelectorAll<HTMLElement>(
+          '[aria-label="Remove This video from history"]',
+        )[0]!,
+      );
+      await flush();
+      expect(rows()).toBe(19);
+      for (let i = 0; i < 3 && more() !== null; i++) {
+        click(more()!);
+        await flush();
+      }
+      expect(more()).toBeNull();
+      expect(rows()).toBe(24);
+    });
+
+    it('back on History, "Nothing watched" waits for the new free read (no stale answer)', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      const { r } = mount(adapter);
+      await flush();
+      expect(r.container.querySelector('[data-preset="no-history"]')).not.toBeNull();
+      click(r.all('[role="tab"]')[1]!);
+      await flush();
+      vi.spyOn(adapter.library, 'nfxHistory').mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      const added: Node[] = [];
+      const seen = new MutationObserver((records) => {
+        for (const m of records) added.push(...m.addedNodes);
+      });
+      seen.observe(r.container, { childList: true, subtree: true });
+      click(r.all('[role="tab"]')[0]!);
+      await flush();
+      for (const m of seen.takeRecords()) added.push(...m.addedNodes);
+      seen.disconnect();
+      const emptyShown = added.some(
+        (n) =>
+          n instanceof Element &&
+          (n.matches('[data-preset="no-history"]') ||
+            n.querySelector('[data-preset="no-history"]') !== null),
+      );
+      expect(emptyShown).toBe(false);
+      expect(r.container.querySelector('.nf-library__nfx-loading')).not.toBeNull();
+    });
+
+    it('with every shown entry removed, Load more stays and reaches the rest', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      for (let i = 0; i < 21; i++) {
+        const a = `38504:${NFX_A.author}:nfx:testnet:1:old-${String(i)}` as NfxAddress;
+        adapter.setNfxHistory(a, 0, (FIXTURE_NOW - (i + 1) * HOUR) as UnixSeconds);
+      }
+      const { r } = mount(adapter);
+      await flush();
+      const removes = (): HTMLElement[] => r.all('[aria-label="Remove This video from history"]');
+      for (let i = 0; i < 20 && removes().length > 0; i++) {
+        click(removes()[0]!);
+        await flush();
+      }
+      expect(removes()).toHaveLength(0);
+      click(r.get('[aria-label="Load more free videos"]'));
+      await flush();
+      expect(removes()).toHaveLength(1);
+      expect(r.container.querySelector('[aria-label="Load more free videos"]')).toBeNull();
+      expect(r.container.querySelector('[data-preset="no-history"]')).toBeNull();
+    });
+
+    it('a removal and Load more never overlap: each waits for the other', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      for (let i = 0; i < 25; i++) {
+        const a = `38504:${NFX_A.author}:nfx:testnet:1:old-${String(i)}` as NfxAddress;
+        adapter.setNfxHistory(a, 0, (FIXTURE_NOW - (i + 1) * HOUR) as UnixSeconds);
+      }
+      const { r } = mount(adapter);
+      await flush();
+      const removes = (): HTMLElement[] => r.all('[aria-label="Remove This video from history"]');
+      const more = (): HTMLElement | null =>
+        r.container.querySelector('[aria-label="Load more free videos"]');
+      // A removal in flight: Load more waits.
+      const realForget = adapter.library.forget.bind(adapter.library);
+      let finish = (): void => undefined;
+      const forget = vi.spyOn(adapter.library, 'forget').mockImplementation(
+        (...args: Parameters<typeof realForget>) =>
+          new Promise((resolve, reject) => {
+            finish = () => {
+              realForget(...args).then(resolve, reject);
+            };
+          }),
+      );
+      click(removes()[0]!);
+      await flush();
+      expect(more()?.hasAttribute('disabled')).toBe(true);
+      finish();
+      await flush();
+      forget.mockRestore();
+      expect(more()?.hasAttribute('disabled')).toBe(false);
+      // A page read in flight: removals wait.
+      const realRead = adapter.library.nfxHistory.bind(adapter.library);
+      let release = (): void => undefined;
+      const read = vi.spyOn(adapter.library, 'nfxHistory').mockImplementation(
+        (...args: Parameters<typeof realRead>) =>
+          new Promise((resolve, reject) => {
+            release = () => {
+              realRead(...args).then(resolve, reject);
+            };
+          }),
+      );
+      click(more()!);
+      await flush();
+      expect(removes().every((b) => b.hasAttribute('disabled'))).toBe(true);
+      release();
+      await flush();
+      read.mockRestore();
+      for (let i = 0; i < 3 && more() !== null; i++) {
+        click(more()!);
+        await flush();
+      }
+      expect(more()).toBeNull();
+      expect(removes()).toHaveLength(24);
+    });
+
+    it('without library.forget there is no Remove (nothing would be removed)', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      Object.assign(adapter.library, { forget: undefined });
+      const { r } = mount(adapter);
+      await flush();
+      expect(r.get('.nf-library__nfx').textContent).toContain(NFX_A.title);
+      expect(
+        r.container.querySelector(`[aria-label="Remove ${NFX_A.title} from history"]`),
+      ).toBeNull();
+    });
+
+    it('with no paid history, free videos replace the empty state', async () => {
+      const { adapter } = adapterWith({ nfx: true });
+      adapter.setNfxHistory(NFX_A.id, 0, (FIXTURE_NOW - HOUR) as UnixSeconds);
+      const { r } = mount(adapter);
+      await flush();
+      expect(r.get('.nf-library__nfx').textContent).toContain(NFX_A.title);
+      expect(r.container.querySelector('[data-preset="no-history"]')).toBeNull();
+    });
   });
 });

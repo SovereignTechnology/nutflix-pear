@@ -251,22 +251,22 @@ describe('seeder over the worker; settings side effects', () => {
     expect(r.worker().calls('init')[0]).toMatchObject({
       // ADR 0020 2026-11-08: a fresh install (no stored settings) starts with NFX on, on the test
       // network's public iroh relay.
-      nfx: { enabled: true, irohRelays: ['https://iroh.nutflix.xyz/'], rtc: RTC },
+      nfx: { enabled: true, seed: true, irohRelays: ['https://iroh.nutflix.xyz/'], rtc: RTC },
       // Slice 5e-3: no helper unless the environment names one (the entry reads it).
       irohHelper: null,
     });
     await a.updateSettings({ nfx });
     expect(r.worker().calls('nfx.configure')).toEqual([
-      { enabled: true, irohRelays: [], rtc: RTC },
+      { enabled: true, seed: true, irohRelays: [], rtc: RTC },
     ]);
     await a.updateSettings({ theme: 'dark' });
     await a.updateSettings({ nfx: { ...nfx, scopedRelays: ['wss://scoped.test' as RelayUrl] } });
     expect(r.worker().calls('nfx.configure')).toHaveLength(1); // no on/off change, no push
     await a.updateSettings({ nfx: { ...nfx, enabled: false } });
     expect(r.worker().calls('nfx.configure')).toEqual([
-      { enabled: true, irohRelays: [], rtc: RTC },
+      { enabled: true, seed: true, irohRelays: [], rtc: RTC },
       // NFX off is WebRTC off too.
-      { enabled: false, irohRelays: [], rtc: null },
+      { enabled: false, seed: false, irohRelays: [], rtc: null },
     ]);
     await a.updateSettings({ nfx });
     // Slice 5e-3: a change of the iroh relays is pushed too, and only a change.
@@ -274,8 +274,8 @@ describe('seeder over the worker; settings side effects', () => {
     await a.updateSettings({ nfx: { ...nfx, irohRelays } });
     await a.updateSettings({ nfx: { ...nfx, irohRelays: [...irohRelays] } });
     expect(r.worker().calls('nfx.configure').slice(2)).toEqual([
-      { enabled: true, irohRelays: [], rtc: RTC },
-      { enabled: true, irohRelays, rtc: RTC },
+      { enabled: true, seed: true, irohRelays: [], rtc: RTC },
+      { enabled: true, seed: true, irohRelays, rtc: RTC },
     ]);
     // #89: WebRTC settings change nothing the worker sees while it is gated off.
     await a.updateSettings({ nfx: { ...nfx, irohRelays, webrtc: false } });

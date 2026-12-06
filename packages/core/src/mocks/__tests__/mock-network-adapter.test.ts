@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { PeerSpend } from '../../contracts/index.js';
-import { CHANNELS, fakeHex64, ME, MINTS, VIDEOS } from '../fixtures.js';
+import type { PeerSpend, UnixSeconds } from '../../contracts/index.js';
+import { CHANNELS, fakeHex64, ME, MINTS, NFX_VIDEOS, VIDEOS } from '../fixtures.js';
 import { MockNetworkAdapter } from '../mock-network-adapter.js';
 import { MockWallet } from '../mock-wallet.js';
 
@@ -54,6 +54,66 @@ describe('MockNetworkAdapter', () => {
     const times = on.items.map((v) => v.publishedAt);
     expect(times).toEqual([...times].sort((a, b) => b - a));
     expect((await new MockNetworkAdapter().feed({ source: 'network' })).items).toEqual([]);
+  });
+
+  it('v21: library.forget stops keeping a video as watched, with or without a history entry', async () => {
+    const a = new MockNetworkAdapter({ nfx: true });
+    const v = NFX_VIDEOS[0]!.id;
+    a.setKept({ video: v, reasons: ['watched', 'downloaded'], state: 'seeding', held: ['720p'] });
+    await a.library.forget(v);
+    expect((await a.kept.list()).map((k) => [k.video, k.reasons])).toEqual([[v, ['downloaded']]]);
+  });
+
+  it('v21: the Seed switch moves held videos between seeding and kept, and says so', async () => {
+    const a = new MockNetworkAdapter({ nfx: true });
+    const on = { enabled: true, network: 'nfx:testnet:1', scopedRelays: [] } as const;
+    await a.updateSettings({ nfx: on });
+    const [v0, v1] = [NFX_VIDEOS[0]!.id, NFX_VIDEOS[1]!.id];
+    a.setKept({ video: v0, reasons: ['watched'], state: 'seeding', held: ['720p'] });
+    a.setKept({ video: v1, reasons: ['watched'], state: 'failed', held: [], error: 'x' });
+    const changed: string[] = [];
+    a.kept.onChange((v) => changed.push(v));
+    const states = async (): Promise<string[][]> =>
+      (await a.kept.list()).map((k) => [k.video, k.state]).sort();
+    await a.updateSettings({ nfx: { ...on, seed: false } });
+    expect(await states()).toEqual(
+      [
+        [v0, 'kept'],
+        [v1, 'failed'],
+      ].sort(),
+    );
+    expect(changed).toEqual([v0]);
+    await a.updateSettings({ nfx: { ...on, seed: false }, history: true });
+    expect(changed).toEqual([v0]);
+    await a.updateSettings({ nfx: on });
+    expect((await states()).find((x) => x[0] === v0)?.[1]).toBe('seeding');
+    expect(changed).toEqual([v0, v0]);
+  });
+
+  it('v21: with the history off a paid play records no position; existing ones stay', async () => {
+    const a = new MockNetworkAdapter();
+    const [v0, v1] = [VIDEOS[0]!.id, VIDEOS[1]!.id];
+    await a.library.recordProgress(v0, 30);
+    await a.updateSettings({ history: false });
+    await a.library.recordProgress(v1, 40);
+    await a.library.recordProgress(v0, 99);
+    await a.updateSettings({ history: true });
+    expect((await a.library.history()).items.map((i) => [i.video.id, i.positionSec])).toEqual([
+      [v0, 30],
+    ]);
+  });
+
+  it('v21: marking a free play watched keeps a saved resume position', async () => {
+    const a = new MockNetworkAdapter({ nfx: true });
+    await a.updateSettings({
+      nfx: { enabled: true, network: 'nfx:testnet:1', scopedRelays: [] },
+    });
+    const v = NFX_VIDEOS[0]!.id;
+    a.setNfxHistory(v, 300, 1 as UnixSeconds);
+    const s = await a.playNfx(v);
+    await s.markWatched?.();
+    const page = await a.library.nfxHistory();
+    expect(page.items.map((i) => [i.address, i.positionSec])).toEqual([[v, 300]]);
   });
 
   it('search + related + stats', async () => {

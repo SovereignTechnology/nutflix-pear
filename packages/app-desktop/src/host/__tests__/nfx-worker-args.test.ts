@@ -6,7 +6,7 @@
 import type { IrohRelayUrl, NfxSettings, RelayUrl, Settings, StunServer } from '@sovit/core';
 import { describe, expect, it } from 'vitest';
 
-import { nfxMeshRelays, nfxWorkerArgs } from '../adapter.js';
+import { nfxMeshRelays, nfxSeeds, nfxWorkerArgs } from '../adapter.js';
 import { DEFAULT_NFX_MESH_RELAYS, DEFAULT_SETTINGS } from '../settings/settings.js';
 
 const NFX = { enabled: true, network: 'nfx:testnet:1', scopedRelays: [] } as const;
@@ -19,6 +19,7 @@ describe('nfxWorkerArgs (#89)', () => {
   it('runs no WebRTC side in a worker without a helper', () => {
     expect(nfxWorkerArgs(DEFAULT_SETTINGS, false)).toEqual({
       enabled: true,
+      seed: true,
       irohRelays: ['https://iroh.nutflix.xyz/'],
       rtc: null,
     });
@@ -29,6 +30,7 @@ describe('nfxWorkerArgs (#89)', () => {
     // A stored v16 value: absent WebRTC is on, absent STUN and relays are the defaults.
     expect(nfxWorkerArgs(with_(NFX), true)).toEqual({
       enabled: true,
+      seed: true,
       irohRelays: [],
       rtc: { stun: STUN },
     });
@@ -44,6 +46,7 @@ describe('nfxWorkerArgs (#89)', () => {
     const { nfx: _gone, ...noNfx } = DEFAULT_SETTINGS;
     expect(nfxWorkerArgs(noNfx as Settings, true)).toEqual({
       enabled: false,
+      seed: false,
       irohRelays: [],
       rtc: null,
     });
@@ -58,5 +61,18 @@ describe('nfxWorkerArgs (#89)', () => {
     const meshRelays = ['wss://signal.test' as RelayUrl];
     expect(nfxMeshRelays(with_({ ...NFX, meshRelays }))).toEqual(meshRelays);
     expect(nfxMeshRelays(with_({ ...NFX, meshRelays: [] }))).toEqual([]);
+  });
+
+  it('seeds free videos while NFX is on and `seed` is not off, whatever the paid switch (v21)', () => {
+    const paidOff = {
+      ...DEFAULT_SETTINGS,
+      seeding: { ...DEFAULT_SETTINGS.seeding, enabled: false },
+    };
+    expect(nfxSeeds(paidOff)).toBe(true);
+    expect(nfxWorkerArgs(paidOff, false).seed).toBe(true);
+    expect(nfxSeeds(with_({ ...NFX, seed: false }))).toBe(false);
+    expect(nfxWorkerArgs(with_({ ...NFX, seed: false }), true).seed).toBe(false);
+    expect(nfxSeeds(with_({ ...NFX, enabled: false }))).toBe(false);
+    expect(nfxSeeds(with_({ ...NFX, seed: true }))).toBe(true);
   });
 });
