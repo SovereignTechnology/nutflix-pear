@@ -46,15 +46,18 @@ implementation built on iroh lives in [nutflix](https://github.com/SovereignTech
   from 2160p down to 360p (never upscaled; issue #97), signs a Nostr video event with your key, and
   lets you set the price per block, the mints you accept and how each payment is split between the
   seeder and you (50/50 by default).
-- **Seed.** Turn seeding on to serve videos from your own disk and earn the seeder's share. It is
-  off by default, with a 10 GiB cap.
+- **Seed.** Turn seeding on to serve paid videos from your own disk and earn the seeder's share. It
+  is off by default, with a 10 GiB cap. Free videos are seeded by their own switch (below).
+- **Keep what you watch.** A free video you watch for a minute is kept and seeded to other viewers,
+  and goes into your history (ADR 0027).
 - **Wallet.** A NIP-60 Cashu wallet with a balance per mint. Fund it by paying a Lightning invoice;
   withdraw by pasting one. A 12-word recovery phrase (NUT-13) is shown once so you can restore it.
 - **Library.** History, watch later, playlists and likes, stored as Nostr lists encrypted to
-  yourself (a playlist can be made public).
+  yourself (a playlist can be made public). The history of free videos is kept on this device while
+  you are signed out.
 - **Sign in** with a local key (kept encrypted on disk) or a NIP-46 remote signer such as a bunker.
 
-Defaults are chosen for privacy and safety: no default mint, seeding off, remote images off, and
+Defaults are chosen for privacy and safety: no default mint, paid seeding off, remote images off, and
 two public relays (`relay.primal.net`, `relay.ditto.pub`) that see your IP address and
 what you ask them for. NFX (free video) is on, on its test network's public relays, which SovTech
 runs: `wss://relay.nutflix.xyz` and `https://iroh.nutflix.xyz/`, and they see your IP address too.
@@ -62,8 +65,13 @@ With NFX on, the app also trades video with web browsers over WebRTC (since 0.1.
 peers it connects to see your IP address, as do the STUN servers (the network's own
 `relay.nutflix.xyz:3478`, then `stun.cloudflare.com` and `stun.l.google.com`), and the signaling relays (the network's own `wss://relay.nutflix.xyz`,
 then `relay.primal.net` and `relay.ditto.pub`) learn which videos you seed or watch.
-You can change the relays and mints in Settings, and switch NFX off or change its relays in
-Settings › NFX network.
+Free videos you publish or watch for a minute are seeded by default (since contracts v21), and the
+viewers who fetch from you see your IP address. While you are signed in, the app announces each one
+you published about once a minute on the scoped relays. The ones you watched are not announced yet:
+viewers find them only over WebRTC, each in its room under a random key of its own, new each run,
+so their keys tie them neither to each other nor to what you published.
+You can change the relays and mints in Settings, switch NFX or seeding free videos off or change
+NFX's relays in Settings › NFX network, and stop keeping a history in Settings › Playback.
 
 ## How it works
 

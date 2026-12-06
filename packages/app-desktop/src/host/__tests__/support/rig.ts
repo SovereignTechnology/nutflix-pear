@@ -145,7 +145,10 @@ export async function rig(o: RigOptions = {}): Promise<Rig> {
       // Lane P2-owed-viewer: sessions dropped by `stop` keep their tails on disk (as a quit does:
       // `Host.shutdown` waits for these writes) — let them land before the directory goes.
       await host.adapter.flushTails().catch(() => undefined);
-      await rm(userData, { recursive: true, force: true });
+      // Contracts v21 (ADR 0027): free videos are seeded by default, so a signed-in rig's first
+      // beacon round may still be opening the seeder key under `nfx/` (a temp file, then a rename).
+      // Retry the removal past it; a write that lands later fails inside the round, which logs it.
+      await rm(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
     },
   };
 }

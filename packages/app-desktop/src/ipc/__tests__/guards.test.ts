@@ -90,8 +90,10 @@ describe('validateArgs — coverage', () => {
     // + `wallet.inputFeePpk` (v6: mint fees shown in the price) + the four
     // `desktop.wallet.recovery.*` shell methods (ADR 0016) + `desktop.wallet.topUp.holds` and
     // `.resume` (R5-R1) + `nfxVideo` (contracts v9, ADR 0020) + `playNfx` (v11) + `studio.probe`
-    // (v16, pear #97) + `session.stats` and `session.addresses` (v19, ADR 0024).
-    expect(METHODS.length).toBe(67);
+    // (v16, pear #97) + `session.stats` and `session.addresses` (v19, ADR 0024) + seven for keeping
+    // what is watched (v21, ADR 0027): `library.nfxHistory`, `.recordNfxProgress`, `.forget`,
+    // `session.markWatched`, `kept.list`, `.remove`, `.retry`.
+    expect(METHODS.length).toBe(74);
   });
 
   it('D3: wallet.send / wallet.receive (and the engine-internal wallet calls) are not methods', () => {
@@ -208,6 +210,7 @@ describe('message envelopes', () => {
       { t: 'session.peers', sid: SID },
       { t: 'session.spend', sid: SID },
       { t: 'upload.progress', uploadId: UPLOAD_ID },
+      { t: 'kept.change' },
     ]) {
       expect(isTopic(t)).toBe(true);
       expect(isSubMsg({ v: IPC_V, op: 'sub', subId: 3, topic: t })).toBe(true);

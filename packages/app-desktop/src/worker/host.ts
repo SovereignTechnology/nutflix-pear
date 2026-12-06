@@ -35,7 +35,7 @@ import type {
   VideoManifest,
 } from '@sovit/core';
 import { MAX_IMAGE_BYTES, manifest, media } from '@sovit/core';
-import type { Keyring, LogLevel, Logger, NfxDht, SeedCore } from '@sovit/seeder';
+import type { Keyring, LogLevel, Logger, SeedCore } from '@sovit/seeder';
 import {
   DiskCap,
   KeepBudget,
@@ -258,6 +258,8 @@ export class WorkerHost {
   private seeding: WorkerInit['seeding'] = { enabled: false, diskCapBytes: 0 };
   /** Slice 5b: `Settings.nfx.enabled`, as the host last said. */
   private nfxEnabled = false;
+  /** Contracts v21 (ADR 0027): serve the NFX store while NFX is on (`NfxConfigureArgs.seed`). */
+  private nfxSeed = true;
   /**
    * NFX-18: the NFX store (`<storage>/seeder/nfx`), opened before the payment providers: whole
    * videos and kept ones, with a mint or without. With one the seeder holds the same object.
@@ -387,6 +389,7 @@ export class WorkerHost {
         return undefined;
       case 'nfx.configure':
         this.nfxEnabled = req.a.enabled;
+        this.nfxSeed = req.a.seed !== false;
         this.nfxIrohRelays = req.a.irohRelays;
         this.nfxRtcWire = req.a.rtc ?? null;
         // NFX-18: keeping runs while NFX is on, whatever the seeding switch says.
@@ -437,7 +440,10 @@ export class WorkerHost {
         await this.rtcStep(null, (h) => h.rtcHangup(req.a.peer));
         return undefined;
       case 'nfx.rtc.swarms':
-        return { swarms: this.nfxRtcSeeding?.allSwarms() ?? [] };
+        return {
+          swarms: this.nfxRtcSeeding?.allSwarms() ?? [],
+          kept: this.nfxRtcSeeding?.keptSwarms() ?? [],
+        };
       case 'studio.ffmpeg':
         return this.probe(req.a.recheck, req.a.path);
       case 'studio.upload':
@@ -480,6 +486,7 @@ export class WorkerHost {
     await fs.mkdir(tmpDir, { recursive: true });
     this.seeding = a.seeding;
     this.nfxEnabled = a.nfx?.enabled === true;
+    this.nfxSeed = a.nfx?.seed !== false;
     this.nfxIrohRelays = a.nfx?.irohRelays ?? [];
     if (a.ffmpeg !== undefined) this.ffmpeg = a.ffmpeg;
 
@@ -636,7 +643,7 @@ export class WorkerHost {
         (...p) => fs.join(...p),
       ).storageDir;
       this.keyring = await openCorestoreKeyring(corestore);
-      this.serveNfx(a, nfxStore, this.keyring, () => this.nfxWatch?.dht() ?? null, tmpDir, log);
+      this.serveNfx(a, nfxStore, this.keyring, tmpDir, log);
       log.info('worker initialised without a mint: NFX only', { port: server.port });
       return;
     }
@@ -717,7 +724,7 @@ export class WorkerHost {
     node.start();
     this.net = { providers, seeder, node, payer, credit, record };
     this.keyring = keyringOf(seeder.blobs.store);
-    this.serveNfx(a, nfxStore, this.keyring, () => node.dht, tmpDir, log);
+    this.serveNfx(a, nfxStore, this.keyring, tmpDir, log);
     // ADR 0015: our own profile core (avatar, thumbnails) is served free while seeding.
     this.ownProfile().catch(() => {
       log.warn('the profile core could not be opened');
@@ -732,7 +739,9 @@ export class WorkerHost {
   }
 
   /**
-   * NFX seeding from `store`, with a mint or without (NFX-18): over HyperDHT on `dht`, over iroh
+   * NFX seeding from `store`, with a mint or without (NFX-18): over HyperDHT on the watching
+   * side's node, through `NfxWatching.dht()` in both cases, so the listener tells no peer a local
+   * address of this machine (NFX-18 §4; with a mint that node is the swarm's), over iroh
    * with a helper, to browsers over WebRTC; each only while seeding and NFX are on
    * (`applyNfxSeeding`). Whole videos serve every rendition, kept ones those they hold.
    */
@@ -740,7 +749,6 @@ export class WorkerHost {
     a: WorkerInit,
     store: NfxStore,
     keyring: Keyring,
-    dht: () => NfxDht | null | Promise<NfxDht | null>,
     tmpDir: string,
     log: Logger,
   ): void {
@@ -748,7 +756,12 @@ export class WorkerHost {
     const fs = runtime.seederFs;
     const serving = servingView(store);
     this.nfxSeeding = new NfxSeeding(
-      { dht, keyPair: (name) => keyring.keyPair(name), source: store.source(), logger: log },
+      {
+        dht: () => this.nfxWatch?.dht() ?? null,
+        keyPair: (name) => keyring.keyPair(name),
+        source: store.source(),
+        logger: log,
+      },
       NFX_DEFAULT_NAMESPACE,
     );
     // Slice 5e-3 (ADR 0021): with a helper, over iroh as well. Its store is a cache under `tmp/`
@@ -1342,11 +1355,13 @@ export class WorkerHost {
   }
 
   /**
-   * Slice 5b: NFX videos are served while seeding AND NFX are both on, and only then. Slice 5e-3:
-   * over iroh too, with the network's iroh relays (its imports go on in the background).
+   * Slice 5b: NFX videos are served while NFX is on. Slice 5e-3: over iroh too, with the
+   * network's iroh relays (its imports go on in the background). Contracts v21 (ADR 0027, the
+   * maintainer's decision of 2026-11-26): while seeding free videos is on (`nfxSeed`, on by
+   * default), whatever the paid seeder's switch says; before v21 it took `seeding.enabled` too.
    */
   private async applyNfxSeeding(): Promise<void> {
-    const on = this.seeding.enabled && this.nfxEnabled;
+    const on = this.nfxEnabled && this.nfxSeed;
     await Promise.all([
       this.nfxSeeding?.set(on),
       this.nfxIroh?.set(on, this.nfxIrohRelays),

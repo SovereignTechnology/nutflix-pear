@@ -54,6 +54,10 @@ export function handlers(a: DesktopNetworkAdapter): HandlerTable {
     'library.playlists': (_c, [author]) => a.library.playlists(author),
     'library.savePlaylist': (_c, [p]) => a.library.savePlaylist(p),
     'library.liked': () => a.library.liked(),
+    // Contracts v21 (ADR 0027): the NFX history.
+    'library.nfxHistory': (_c, [cursor]) => a.library.nfxHistory(cursor),
+    'library.recordNfxProgress': (_c, [addr, pos]) => a.library.recordNfxProgress(addr, pos),
+    'library.forget': (_c, [id]) => a.library.forget(id),
     play: async (c, [id, rendition]) => (await a.openSession(c.wc, id, rendition)).toWire(),
     playNfx: async (c, [addr, rendition]) =>
       (await a.openNfxSession(c.wc, addr, rendition)).toWire(),
@@ -73,6 +77,8 @@ export function handlers(a: DesktopNetworkAdapter): HandlerTable {
     'session.stats': (c, [sid]) => a.nfxSessionOf(c.wc, sid).stats(),
     'session.addresses': (c, [sid]) =>
       a.sessions.get(c.wc, sid)?.addresses() ?? a.nfxSessionOf(c.wc, sid).addresses(),
+    // Contracts v21 (ADR 0027): on the caller's own free sessions only.
+    'session.markWatched': (c, [sid]) => a.nfxSessionOf(c.wc, sid).markWatched(),
     'wallet.mints': () => a.wallet.mints(),
     'wallet.balance': (_c, [mint]) => a.wallet.balance(mint),
     'wallet.inputFeePpk': (_c, [mint]) => a.wallet.inputFeePpk(mint),
@@ -116,6 +122,10 @@ export function handlers(a: DesktopNetworkAdapter): HandlerTable {
     'seeder.setEnabled': (_c, [on]) => a.seeder.setEnabled(on),
     'seeder.melt': (_c, [mint, bolt11]) => a.seeder.melt(mint, bolt11),
     'seeder.unban': (_c, [pk]) => a.seeder.unban(pk),
+    // Contracts v21 (ADR 0027): kept videos.
+    'kept.list': () => a.kept.list(),
+    'kept.remove': (_c, [addr, reason]) => a.kept.remove(addr, reason),
+    'kept.retry': (_c, [addr]) => a.kept.retry(addr),
     settings: () => a.settings(),
     updateSettings: (_c, [patch]) => a.updateSettings(patch),
     'desktop.ffmpeg': (_c, [opts]) => a.ffmpeg(opts.recheck),

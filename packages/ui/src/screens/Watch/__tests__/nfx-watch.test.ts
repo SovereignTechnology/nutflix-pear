@@ -7,11 +7,13 @@ import { act, createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mocks } from '@sovit/core';
 import type {
+  KeptState,
   MediaElementLike,
   NfxAddress,
   NfxPlayProblem,
   NfxPlaySession,
   NfxRenditionInfo,
+  UnixSeconds,
 } from '@sovit/core';
 import { click, fire, render, type Rendered } from '../../../components/testing/render.js';
 import type { Route } from '../../shared/route.js';
@@ -458,5 +460,311 @@ describe('NfxWatch', () => {
     click(r.get('.nf-state--error button'));
     await flush();
     expect(nfxVideo).toHaveBeenCalledTimes(2);
+  });
+
+  describe('v21 (ADR 0027): keeping what is watched', () => {
+    const NFX_ON = { enabled: true, network: 'nfx:testnet:1', scopedRelays: [] } as const;
+
+    /** The player's element, made to look like it plays from `t`; `step(dt)` plays dt seconds. */
+    function playing(r: Rendered): { el: HTMLVideoElement; step: (dt: number) => void } {
+      const el = r.get('video.nf-nfxwatch__video') as HTMLVideoElement;
+      let t = 0;
+      Object.defineProperty(el, 'paused', { configurable: true, get: () => false });
+      Object.defineProperty(el, 'currentTime', {
+        configurable: true,
+        get: () => t,
+        set: (v: number) => {
+          t = v;
+        },
+      });
+      return {
+        el,
+        step: (dt: number) => {
+          t += dt;
+          fire(el, new Event('timeupdate'));
+        },
+      };
+    }
+
+    it('a minute played (a seek counts nothing) keeps it, once, and says so; pause saves the position', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON });
+      const record = vi.spyOn(adapter.library, 'recordNfxProgress');
+      const { r } = mount(adapter);
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { el, step } = playing(r);
+      step(0);
+      step(300); // a seek, not playing
+      for (let i = 0; i < 58; i++) step(1);
+      await flush();
+      expect(r.container.querySelector('.nf-nfxwatch__kept')).toBeNull();
+      expect((await adapter.library.nfxHistory()).items).toEqual([]);
+      for (let i = 0; i < 3; i++) step(1);
+      await flush();
+      expect(r.get('.nf-nfxwatch__kept').textContent).toContain('seeding');
+      const page = await adapter.library.nfxHistory();
+      expect(page.items.map((i) => i.address)).toEqual([NFX.id]);
+      expect((await adapter.kept.list()).map((k) => [k.video, k.state])).toEqual([
+        [NFX.id, 'seeding'],
+      ]);
+      // Before the minute nothing was recorded; after it, a pause records where it is.
+      expect(record).not.toHaveBeenCalled();
+      fire(el, new Event('pause'));
+      expect(record).toHaveBeenLastCalledWith(NFX.id, 361);
+    });
+
+    it('faster than 1× it waits for a minute of time too; slower, for a minute of the video', async () => {
+      for (const [rate, dt, before, after] of [
+        // 2×: 100 s of the video is 50 s of time, not yet; 122 s is 61 s.
+        [2, 2, 50, 11],
+        // 0.5×: 50 s of the video (100 s of time), not yet; 61 s is.
+        [0.5, 0.5, 100, 22],
+      ] as const) {
+        const adapter = new MockNetworkAdapter({ nfx: true });
+        await adapter.updateSettings({ nfx: NFX_ON });
+        const { r } = mount(adapter);
+        await flush();
+        click(r.get('.nf-nfxwatch__start button'));
+        await flush();
+        const { el, step } = playing(r);
+        Object.defineProperty(el, 'playbackRate', { configurable: true, get: () => rate });
+        step(0);
+        for (let i = 0; i < before; i++) step(dt);
+        await flush();
+        expect((await adapter.library.nfxHistory()).items).toEqual([]);
+        for (let i = 0; i < after; i++) step(dt);
+        await flush();
+        expect((await adapter.library.nfxHistory()).items.map((i) => i.address)).toEqual([NFX.id]);
+        mounted?.unmount();
+        mounted = undefined;
+      }
+    });
+
+    it('a short visit to a video already in the history saves where it got to', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON });
+      adapter.setNfxHistory(NFX.id, 300, 1000 as UnixSeconds);
+      const { r } = mount(adapter);
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { el, step } = playing(r);
+      for (let i = 0; i < 30; i++) step(1);
+      fire(el, new Event('pause'));
+      await flush();
+      const page = await adapter.library.nfxHistory();
+      expect(page.items.map((i) => [i.address, i.positionSec])).toEqual([[NFX.id, 30]]);
+    });
+
+    it('a rate change between two ticks never counts time ahead of the clock', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON });
+      const { r } = mount(adapter);
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { el, step } = playing(r);
+      let rate = 2;
+      Object.defineProperty(el, 'playbackRate', { configurable: true, get: () => rate });
+      step(0);
+      // 58 s of time at 2×.
+      for (let i = 0; i < 58; i++) step(2);
+      // Slowed to 0.5×; the next step was still played at 2× (1 s of time, not 4).
+      rate = 0.5;
+      step(2);
+      await flush();
+      expect((await adapter.library.nfxHistory()).items).toEqual([]);
+      step(0.5);
+      await flush();
+      expect((await adapter.library.nfxHistory()).items.map((i) => i.address)).toEqual([NFX.id]);
+    });
+
+    it('a video left within a minute leaves nothing', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON });
+      const record = vi.spyOn(adapter.library, 'recordNfxProgress');
+      const { r } = mount(adapter);
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { el, step } = playing(r);
+      for (let i = 0; i < 40; i++) step(1);
+      fire(el, new Event('pause'));
+      mounted?.unmount();
+      mounted = undefined;
+      await flush();
+      // Asked (it would update an entry the history had), but nothing went in.
+      expect(record).toHaveBeenCalledWith(NFX.id, 40);
+      expect((await adapter.library.nfxHistory()).items).toEqual([]);
+      expect(await adapter.kept.list()).toEqual([]);
+    });
+
+    it('with the history off a minute keeps nothing', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON, history: false });
+      const { r } = mount(adapter);
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { step } = playing(r);
+      for (let i = 0; i < 70; i++) step(1);
+      await flush();
+      expect(r.container.querySelector('.nf-nfxwatch__kept')).toBeNull();
+      expect(await adapter.kept.list()).toEqual([]);
+    });
+
+    it('a player that goes while the mark is pending records where it was once that answers', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON });
+      const record = vi.spyOn(adapter.library, 'recordNfxProgress');
+      let answer = (): void => undefined;
+      const realPlay = adapter.playNfx.bind(adapter);
+      vi.spyOn(adapter, 'playNfx').mockImplementation(
+        async (...args: Parameters<typeof realPlay>) => {
+          const s = await realPlay(...args);
+          const mark = s.markWatched?.bind(s);
+          return Object.assign(s, {
+            markWatched: () =>
+              new Promise<KeptState | null>((resolve) => {
+                answer = () => {
+                  void mark?.().then(resolve);
+                };
+              }),
+          });
+        },
+      );
+      const { r } = mount(adapter);
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { step } = playing(r);
+      step(0);
+      for (let i = 0; i < 61; i++) step(1);
+      await flush();
+      mounted?.unmount();
+      mounted = undefined;
+      expect(record).not.toHaveBeenCalled();
+      answer();
+      await flush();
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenLastCalledWith(NFX.id, 61);
+    });
+
+    it('a pause while the mark is pending is recorded once it answers with a state', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON });
+      const record = vi.spyOn(adapter.library, 'recordNfxProgress');
+      let answer = (): void => undefined;
+      const realPlay = adapter.playNfx.bind(adapter);
+      vi.spyOn(adapter, 'playNfx').mockImplementation(
+        async (...args: Parameters<typeof realPlay>) => {
+          const s = await realPlay(...args);
+          const mark = s.markWatched?.bind(s);
+          return Object.assign(s, {
+            markWatched: () =>
+              new Promise<KeptState | null>((resolve) => {
+                answer = () => {
+                  void mark?.().then(resolve);
+                };
+              }),
+          });
+        },
+      );
+      const { r } = mount(adapter);
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { el, step } = playing(r);
+      step(0);
+      for (let i = 0; i < 61; i++) step(1);
+      fire(el, new Event('pause'));
+      await flush();
+      expect(record).not.toHaveBeenCalled();
+      answer();
+      await flush();
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenLastCalledWith(NFX.id, 61);
+    });
+
+    it('what the page says follows the keep after the first answer (no second mark)', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON });
+      const { r } = mount(adapter);
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { step } = playing(r);
+      step(0);
+      for (let i = 0; i < 61; i++) step(1);
+      await flush();
+      expect(r.get('.nf-nfxwatch__kept').textContent).toContain('seeding');
+      adapter.setKept({
+        video: NFX.id,
+        reasons: ['watched'],
+        state: 'failed',
+        held: [],
+        error: 'No seeder sent a file it needed.',
+      });
+      await flush();
+      expect(r.get('.nf-nfxwatch__kept').textContent).toBe(
+        'In your history, but this device could not keep it.',
+      );
+      // Another video's change is not this one's.
+      adapter.setKept({
+        video: NFX_VIDEOS[1]!.id,
+        reasons: ['watched'],
+        state: 'seeding',
+        held: [],
+      });
+      await flush();
+      expect(r.get('.nf-nfxwatch__kept').textContent).toContain('could not keep it');
+    });
+
+    it('resumes from `startAt` once the element knows its duration', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      const navigate = vi.fn<(to: Route) => void>();
+      const r = render(
+        createElement(NfxWatch, {
+          adapter,
+          navigate,
+          videoId: NFX.id,
+          now: mocks.FIXTURE_NOW,
+          startAt: 95,
+        }),
+      );
+      mounted = r;
+      await flush();
+      click(r.get('.nf-nfxwatch__start button'));
+      await flush();
+      const { el } = playing(r);
+      Object.defineProperty(el, 'duration', { configurable: true, get: () => 600 });
+      fire(el, new Event('loadedmetadata'));
+      expect(el.currentTime).toBe(95);
+    });
+
+    it('shows the one-time notice while keeping is on, and Got it dismisses it for good', async () => {
+      const adapter = new MockNetworkAdapter({ nfx: true });
+      await adapter.updateSettings({ nfx: NFX_ON });
+      const { r } = mount(adapter);
+      await flush();
+      expect(r.get('.nf-nfxwatch__notice').textContent).toContain('seeds it to other viewers');
+      click(r.get('.nf-nfxwatch__notice-actions button'));
+      await flush();
+      expect(r.container.querySelector('.nf-nfxwatch__notice')).toBeNull();
+      expect((await adapter.settings()).notices?.keep).toEqual(expect.any(Number));
+      r.unmount();
+      const again = mount(adapter);
+      await flush();
+      expect(again.r.container.querySelector('.nf-nfxwatch__notice')).toBeNull();
+      // Seeding free videos off: no notice.
+      const off = new MockNetworkAdapter({ nfx: true });
+      await off.updateSettings({ nfx: { ...NFX_ON, seed: false } });
+      mounted?.unmount();
+      const third = mount(off);
+      await flush();
+      expect(third.r.container.querySelector('.nf-nfxwatch__notice')).toBeNull();
+    });
   });
 });

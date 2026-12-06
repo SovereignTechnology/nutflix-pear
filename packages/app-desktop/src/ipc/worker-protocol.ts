@@ -113,6 +113,12 @@ export interface WorkerInit {
 /** Slice 5b: `Settings.nfx` as the worker needs it; slice 5e-3 adds the network's iroh relays. */
 export interface NfxConfigureArgs {
   readonly enabled: boolean;
+  /**
+   * Contracts v21 (ADR 0027): serve the NFX store (published, watched and downloaded videos; only
+   * the published ones are beaconed for now). Absent = `true`. Before v21 the worker served it only
+   * while `seeding` was on.
+   */
+  readonly seed?: boolean;
   /** The only relays the iroh helper uses and beacons name (NFX-06 §1); at most 4, unique. */
   readonly irohRelays: readonly IrohRelayUrl[];
   /**
@@ -495,8 +501,12 @@ export interface WorkerMethodTable {
   /**
    * #89: the web swarms the WebRTC side serves now (stored, verified videos' renditions), at most
    * `MAX_NFX_RTC_SWARMS`: the rooms the host's signaling may seed in. Empty while WebRTC is off.
+   * `kept`: those of them that belong to a kept video (NFX-18), not a published one.
    */
-  'nfx.rtc.swarms': [args: Record<string, never>, result: { readonly swarms: readonly string[] }];
+  'nfx.rtc.swarms': [
+    args: Record<string, never>,
+    result: { readonly swarms: readonly string[]; readonly kept: readonly string[] },
+  ];
   /** Probes the binary (`path` = the configured one, when set). */
   'studio.ffmpeg': [
     args: { readonly recheck: boolean; readonly path?: string },

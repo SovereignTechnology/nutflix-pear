@@ -297,6 +297,7 @@ describe('contracts v19: stats for nerds reach the screens', () => {
       source: { kind: 'url', url: 'nf-media://play/tok' },
       stats: () => Promise.resolve(STATS),
       addresses: () => Promise.reject(new Error('session-closed: gone')),
+      markWatched: () => Promise.resolve(null),
       close: () => Promise.resolve(),
     };
     const b = { playNfx: () => Promise.resolve(nfxSession) } as unknown as NutflixBridge;

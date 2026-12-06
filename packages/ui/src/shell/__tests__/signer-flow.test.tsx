@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SignerStatus } from '@sovit/core';
 import { mocks } from '@sovit/core';
 import type * as Screens from '../../screens/index.js';
+import type { Route } from '../../screens/index.js';
 import type { SignerFlow } from '../Shell.js';
 import { Shell } from '../Shell.js';
 import { createShellModel } from '../model.js';
@@ -27,7 +28,7 @@ vi.mock('../../screens/index.js', async (importOriginal) => {
       seen.props.set(name, props);
       return createElement('div', { 'data-screen': name });
     };
-  return { ...orig, Home: stub('Home'), Settings: stub('Settings') };
+  return { ...orig, Home: stub('Home'), Settings: stub('Settings'), Library: stub('Library') };
 });
 
 let cleanup: (() => void)[] = [];
@@ -87,7 +88,7 @@ function fakeFlow(available: boolean): SignerFlow & {
 
 async function mount(
   flow: SignerFlow | undefined,
-  o: { locked?: boolean } = {},
+  o: { locked?: boolean; route?: Route } = {},
 ): Promise<{ container: HTMLElement; adapter: mocks.MockNetworkAdapter; meCalls: () => number }> {
   const adapter = new mocks.MockNetworkAdapter();
   let meCalls = 0;
@@ -100,7 +101,7 @@ async function mount(
     const signer = adapter.signer.bind(adapter);
     adapter.signer = async (): Promise<SignerStatus> => ({ ...(await signer()), locked: true });
   }
-  const model = createShellModel(adapter, { name: 'settings' });
+  const model = createShellModel(adapter, o.route ?? { name: 'settings' });
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -194,6 +195,24 @@ describe('the shell and the desktop signer flow (ADR 0013)', () => {
     });
     await flush();
     expect(meCalls()).toBeGreaterThan(before);
+  });
+
+  it('a status change remounts Settings and Library (the signed-in user own state), not Home', async () => {
+    for (const [route, remounts] of [
+      [{ name: 'library' }, true],
+      [{ name: 'settings' }, true],
+      [{ name: 'home' }, false],
+    ] as const) {
+      const flow = fakeFlow(true);
+      const { container } = await mount(flow, { route });
+      const before = container.querySelector('main.nf-shell__main');
+      expect(before).not.toBeNull();
+      act(() => {
+        flow.fire();
+      });
+      await flush();
+      expect(container.querySelector('main.nf-shell__main') !== before).toBe(remounts);
+    }
   });
 
   it('header: Unlock while locked (and no wallet total is asked for)', async () => {

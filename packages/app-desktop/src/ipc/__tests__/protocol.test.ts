@@ -73,11 +73,13 @@ describe('MethodTable ⇔ NetworkAdapter (contracts v4)', () => {
       'seeder.onStatus': 'seeder.status',
       notifications: 'notifications',
       'wallet.onChange': 'wallet.change',
+      'kept.onChange': 'kept.change',
     });
     expectTypeOf<(typeof TOPIC_NAMES)[number]>().toEqualTypeOf<TopicName>();
     // + `signer.status` (ADR 0013), a shell-only topic like the session and upload ones, and
     // `recovery.progress` (ADR 0016: a restore's progress — numbers and the user's mint URLs).
-    expect(new Set(TOPIC_NAMES).size).toBe(8);
+    // + `kept.change` (v21, ADR 0027).
+    expect(new Set(TOPIC_NAMES).size).toBe(9);
   });
 
   it('argument tuples equal the contract parameters', () => {
@@ -123,6 +125,7 @@ describe('MethodTable ⇔ NetworkAdapter (contracts v4)', () => {
       | 'session.close'
       | 'session.stats'
       | 'session.addresses'
+      | 'session.markWatched'
     >();
     expectTypeOf<ShellMethod>().toExtend<Method>();
   });

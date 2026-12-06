@@ -134,7 +134,9 @@ const isPayments = obj({
 const isNfxConfigure = obj(
   { enabled: bool, irohRelays: isIrohRelays },
   // #89: WebRTC with browsers, with 1-4 STUN servers (a name, IPv4 or bracketed IPv6, and a port).
+  // v21 (ADR 0027): `seed`, serving the NFX store (absent = on).
   {
+    seed: bool,
     rtc: nullable(
       obj({
         stun: arrayOf(
@@ -430,6 +432,14 @@ const isNfxPlayStatsResult = safe(
     x.sources.every((s) => isNfxSourceId(s.kind, s.id)) &&
     new Set(x.sources.map((s) => `${s.kind} ${s.id}`)).size === x.sources.length,
 );
+const isNfxSwarmSet = (x: unknown): x is readonly string[] =>
+  arrayOf(isNfxWebSwarm, MAX_NFX_RTC_SWARMS)(x) && new Set(x).size === x.length;
+/** `kept` names served swarms only. */
+const isNfxRtcSwarms = safe(
+  (x: unknown): x is WorkerMethodTable['nfx.rtc.swarms'][1] =>
+    obj({ swarms: isNfxSwarmSet, kept: isNfxSwarmSet })(x) &&
+    x.kept.every((s) => x.swarms.includes(s)),
+);
 const isNfxAddressesResult = safe(
   (x: unknown): x is WorkerMethodTable['nfx.play.addresses'][1] =>
     obj({ addresses: isPlaySourceAddresses })(x) &&
@@ -515,12 +525,7 @@ export const validateWorkerResult: {
   'nfx.rtc.offer': safe(obj({ peer: isNfxRtcPeer, sdp: isNfxSdp })),
   'nfx.rtc.accept': isVoid,
   'nfx.rtc.hangup': isVoid,
-  'nfx.rtc.swarms': safe(
-    obj({
-      swarms: (x: unknown): x is readonly string[] =>
-        arrayOf(isNfxWebSwarm, MAX_NFX_RTC_SWARMS)(x) && new Set(x).size === x.length,
-    }),
-  ),
+  'nfx.rtc.swarms': isNfxRtcSwarms,
   'studio.ffmpeg': safe(isFfmpegStatus),
   'studio.upload': safe(isVideoManifest),
   'studio.probe': safe(isSourceSizes),
