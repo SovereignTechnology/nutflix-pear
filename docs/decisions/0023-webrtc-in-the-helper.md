@@ -47,6 +47,20 @@ trickle candidates), and both directions.
    - **Session keys are random and never the user's key or the seeder key:** one per run for the
      rooms of what the app seeds, and a separate one for each play session, so a reader of the
      relays cannot tie what the user watches to what they seed or to their other plays.
+     **Amended 2026-11-30 (the maintainer):** what the app seeds because it was kept (watched or
+     downloaded, NFX-18) is not what it published. Each kept room has a key of its own; the
+     per-run key stays for published videos, which the beacons list anyway. A kept room is left
+     without a `disconnect` (its presence runs out within 90 s, its connections end at once) and
+     joined at a random point of a round, since several keys moving in one second tell an
+     observer they are one app's. For the same reason every event of presence, of whichever key,
+     leaves up to a second late by a draw of its own (the clock's one-second beat would be common
+     to all keys of one app), except a play's first `connect` in a room the play holds, which goes
+     when the user opens the play (a kept room keeps its own key and its random point while it is
+     played), and the goodbyes of a stop; and a published room that only lost its place to a play is
+     left without a `disconnect`. Not hidden: the list of rooms from the signaling relays
+     themselves (one subscription, one connection), the address from a peer that connects in
+     several rooms, and timing to the second: an app start, when its keys appear within about
+     half a minute, and a play that begins as another ends.
    - **An open room is treated as hostile.** Anyone can derive a room and sign valid events in
      it with any number of keys. So every negotiation that ends unopened costs its peer a
      backoff; worker calls come from token buckets, one set for this side's offers and one for

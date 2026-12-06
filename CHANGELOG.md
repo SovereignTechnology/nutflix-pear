@@ -45,6 +45,15 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   peers (its WebRTC is off or kept to a proxy) is told so under the player, and a play that waits
   for a peer says "Waiting for peers…". The desktop app is unchanged.
 
+### Security
+
+- **Free videos (NFX) no longer tell a peer this machine's local addresses over HyperDHT**
+  (NFX-18 §4). By hyperdht's default, every play's dial and the free-video listener's handshake
+  replies named each local IPv4 address: LAN, VPN and container bridges. Now neither does, on the
+  app's own DHT node and on the paid swarm's when free videos use it. The iroh helper already gave
+  out none. The cost: two apps on one machine, or two machines behind a router without NAT
+  loopback, may not reach each other over HyperDHT, and use another source.
+
 ### CI
 
 - **The interop runs judge the app against nfx 0.1.4** (nfx 78eb6a8, the commit cut for it):

@@ -432,7 +432,7 @@ describe.skipIf(!RUN)('#89: the app and a browser trade a video, signaled over s
         hangup: async (peer) => {
           await w.call('nfx.rtc.hangup', { peer });
         },
-        swarms: async () => (await w.call('nfx.rtc.swarms', {})).swarms,
+        swarms: () => w.call('nfx.rtc.swarms', {}),
       },
       now: nowS,
       log: memoryLogger(),

@@ -54,7 +54,7 @@ describe('NFX-18: keeping what is watched', () => {
   });
 
   async function seeder(source: NfxFileSource): Promise<NfxHyperdhtEndpointWire> {
-    const dht = new DHT({ bootstrap: testnet.bootstrap });
+    const dht = new DHT({ bootstrap: testnet.bootstrap, host: '127.0.0.1' });
     cleanups.push(() => dht.destroy());
     await dht.fullyBootstrapped();
     const keyPair = DHT.keyPair();

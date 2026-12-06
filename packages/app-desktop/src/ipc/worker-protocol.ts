@@ -495,8 +495,12 @@ export interface WorkerMethodTable {
   /**
    * #89: the web swarms the WebRTC side serves now (stored, verified videos' renditions), at most
    * `MAX_NFX_RTC_SWARMS`: the rooms the host's signaling may seed in. Empty while WebRTC is off.
+   * `kept`: those of them that belong to a kept video (NFX-18), not a published one.
    */
-  'nfx.rtc.swarms': [args: Record<string, never>, result: { readonly swarms: readonly string[] }];
+  'nfx.rtc.swarms': [
+    args: Record<string, never>,
+    result: { readonly swarms: readonly string[]; readonly kept: readonly string[] },
+  ];
   /** Probes the binary (`path` = the configured one, when set). */
   'studio.ffmpeg': [
     args: { readonly recheck: boolean; readonly path?: string },
