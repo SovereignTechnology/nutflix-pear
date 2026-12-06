@@ -138,20 +138,20 @@ describe('the NFX release notice', () => {
     ).rejects.toThrow(/--d takes one of/);
   });
 
-  // From its 0.1.5 the node is nutflixd, its tarball nutflixd-<version>-linux-x64.tar.gz and its
+  // From its 0.2.0 the node is nutflixd, its tarball nutflixd-<version>-linux-x64.tar.gz and its
   // notice d = nutflixd. A notice signed as `nfx` (0.1.4 and earlier) still verifies as `nfx`.
   it('a nutflixd notice verifies with --d nutflixd, and never as nfx or the other way round', async () => {
     const t = await load<Template>('release-template.mjs');
     const v = await load<Verify>('release-verify.mjs');
-    const node = join(dir.dir, 'rel', 'nutflixd-0.1.5-linux-x64.tar.gz');
+    const node = join(dir.dir, 'rel', 'nutflixd-0.2.0-linux-x64.tar.gz');
     writeFileSync(node, 'the bytes of a later tarball');
-    const o = { version: '0.1.5', commit: COMMIT, createdAt: 1_795_000_000 };
+    const o = { version: '0.2.0', commit: COMMIT, createdAt: 1_795_000_000 };
     const unsigned = await t.templateFor([node], { d: 'nutflixd', ...o });
     expect(unsigned.tags.find((x) => x[0] === 'd')).toEqual(['d', 'nutflixd']);
     const { ev, pubkey } = sign({ ...unsigned, pubkey: '' });
     const r = await v.verifyRelease(ev, { files: [node], trustedPubkey: pubkey, d: 'nutflixd' });
-    expect(r).toMatchObject({ version: '0.1.5', d: 'nutflixd' });
-    expect(r.files.map((f) => f.name)).toEqual(['nutflixd-0.1.5-linux-x64.tar.gz']);
+    expect(r).toMatchObject({ version: '0.2.0', d: 'nutflixd' });
+    expect(r.files.map((f) => f.name)).toEqual(['nutflixd-0.2.0-linux-x64.tar.gz']);
     await expect(
       v.verifyRelease(ev, { files: [node], trustedPubkey: pubkey, d: 'nfx' }),
     ).rejects.toThrow(/not a nfx release \(d = "nutflixd"\)/);

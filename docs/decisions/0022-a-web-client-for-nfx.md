@@ -4,8 +4,9 @@ Date: 2026-11-09
 
 ## Status
 
-Accepted (Cameron, 2026-11-09). Reverses [ADR 0019](0019-scope-pear-desktop-only.md)'s web-portal
-ruling for one kind of web client: one that lists and plays NFX videos only. Amends
+Accepted (Cameron, 2026-11-09); item 4 amended 2026-11-30 (STUN is a list, the maintainer's decision
+of 2026-11-26). Reverses [ADR 0019](0019-scope-pear-desktop-only.md)'s web-portal ruling for one kind
+of web client: one that lists and plays NFX videos only. Amends
 [ADR 0020](0020-speak-nfx.md), which repeated that ruling ("ADR 0019 still holds otherwise").
 Restores threat T13 and invariant 8 of `SECURITY.md` for that client. The nfx side, that nfx ships
 its web player as a library this client uses and does not import this repository, belongs in
