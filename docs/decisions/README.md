@@ -36,10 +36,11 @@ supersedes it.
 | [0024](0024-stats-for-nerds.md)                      | Stats for nerds: show where a play's bytes come from                      | Accepted                                                  |
 | [0025](0025-the-web-client-takes-segments-from-peers-first.md) | The web client takes its segments from peers first             | Accepted; amends 0022 item 5 for segments                 |
 | [0026](0026-no-single-relay.md)                      | No single relay: read the network's relay and the read relays together    | Accepted; amends 0020                                     |
+| [0027](0027-keep-and-seed-what-is-watched.md)        | Keep and seed what is watched, with a history (contracts v21)             | Accepted; amends 0020 (serving, "announces nothing")      |
 
 ## Numbering
 
-The next free number is **0027**. Numbers **0006** and **0008** are not
+The next free number is **0028**. Numbers **0006** and **0008** are not
 missing: the sibling [nfx](https://github.com/SovereignTechnology/nfx) repository uses them
 ([0006, the standardisation suite](https://github.com/SovereignTechnology/nfx/blob/main/docs/decisions/0006-standardization-suite-nfx.md)
 and

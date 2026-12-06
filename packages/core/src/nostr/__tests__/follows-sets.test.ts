@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import type { NostrEvent } from '../../contracts/index.js';
 import { NostrKind } from '../../contracts/index.js';
 import { asEventId } from '../../mocks/fixtures.js';
 import {
@@ -14,6 +15,7 @@ import {
   buildSetEvent,
   fetchHistory,
   fetchLiked,
+  forgetHistory,
   fetchPlaylists,
   fetchSet,
   fetchWatchLater,
@@ -350,7 +352,7 @@ describe('NIP-51 sets: private items go through Signer.nip44* only', () => {
   });
 
   it('history: upsert per video, newest first, capped, private', async () => {
-    const { pool, client } = rig();
+    const { pool, client, signer } = rig();
     await recordProgress(client, v1, 10);
     await recordProgress(client, v2, 20);
     await recordProgress(client, v1, 30);
@@ -362,6 +364,32 @@ describe('NIP-51 sets: private items go through Signer.nip44* only', () => {
     expect(pool.events().every((e) => e.tags.every((t) => t[0] === 'd'))).toBe(true);
     await recordProgress(client, asEventId('v3'), 1, 2);
     expect((await fetchHistory(client)).map((e) => e.videoId)).toEqual([asEventId('v3'), v1]);
+    // A change is later than the list it replaces, even one dated ahead of this clock (another
+    // device's, or a change earlier in the same second): the relay keeps the newer.
+    const stored = async (): Promise<NostrEvent> => {
+      const set = await fetchSet(client, signer.pubkey, NostrKind.VideoSet, SetId.History);
+      if (set === null) throw new Error('no history event');
+      return set.event;
+    };
+    const ahead = await stored();
+    pool.store(
+      await sign(signer, {
+        kind: ahead.kind,
+        created_at: ahead.created_at + 100,
+        tags: ahead.tags,
+        content: ahead.content,
+      }),
+    );
+    await recordProgress(client, v2, 50);
+    expect((await fetchHistory(client)).map((e) => [e.videoId, e.positionSec])).toEqual([
+      [v2, 50],
+      [asEventId('v3'), 1],
+      [v1, 30],
+    ]);
+    expect((await stored()).created_at).toBe(ahead.created_at + 101);
+    await forgetHistory(client, v2);
+    expect((await fetchHistory(client)).map((e) => e.videoId)).toEqual([asEventId('v3'), v1]);
+    expect((await stored()).created_at).toBe(ahead.created_at + 102);
     expect(
       parseHistoryItems([
         ['watched', v1, '1.5', '10'],
@@ -370,6 +398,22 @@ describe('NIP-51 sets: private items go through Signer.nip44* only', () => {
         ['e', v2],
       ]),
     ).toEqual([{ videoId: v1, positionSec: 1.5, at: 10 }]);
+  });
+
+  it('history: a list that cannot be decrypted now is never written over', async () => {
+    const { client, now } = rig();
+    await recordProgress(client, v1, 10);
+    // A newer revision its signer cannot decrypt (encrypted to another key).
+    await client.publish({
+      kind: NostrKind.VideoSet,
+      created_at: now(),
+      tags: [['d', SetId.History]],
+      content: `fake44:${'cd'.repeat(32)}:AAAA`,
+    });
+    await expect(recordProgress(client, v2, 20)).rejects.toThrow('cannot be read');
+    await expect(forgetHistory(client, v1)).rejects.toThrow('cannot be read');
+    const set = await fetchSet(client, (await client.me())!, NostrKind.VideoSet, SetId.History);
+    expect(set?.privateStatus).not.toBe('decrypted');
   });
 
   it('a tampered private set from the relay is dropped (never reaches decrypt)', async () => {

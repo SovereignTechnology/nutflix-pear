@@ -140,5 +140,15 @@
  *       (no peer can be reached from this shell). A stored v10 to v19 `nfx` stays valid. Every
  *       v19 consumer compiles; one that switches over the problem kinds without a default must
  *       name the new one.
+ *  21 — 2026-11-27 (ADR 0027, NFX-18: keep and seed what is watched, with a history; the
+ *       maintainer's decisions of 2026-11-26: on by default with a notice and switches, a free
+ *       video kept once a minute of it played). Additive, all optional: `NfxPlaySession
+ *       .markWatched?` → `KeptState | null`; `NetworkAdapter.kept?` (`KeptVideos`: `list`, `remove`,
+ *       `retry`, `onChange`) with `KeptVideo`, `KeptState`, `KeepReason`, `MAX_KEPT_VIDEOS` (4096);
+ *       `library.nfxHistory?`, `.recordNfxProgress?`, `.forget?` with `NfxHistoryItem`,
+ *       `MAX_NFX_HISTORY` (500); `NostrKind.AppData` (30078, NIP-78; the history's event);
+ *       `NfxSettings.seed?` (absent = on; free videos were served only with `seeding.enabled`
+ *       before), `Settings.history?` (absent = on), `Settings.notices?`. A stored v10 to v20 `nfx`
+ *       stays valid. Every v20 consumer compiles. Download (P5) and paid videos (P6) add theirs.
  */
-export const CONTRACTS_VERSION = 20 as const;
+export const CONTRACTS_VERSION = 21 as const;

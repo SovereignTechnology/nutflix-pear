@@ -141,6 +141,18 @@ export function adapterFromBridge(b: NutflixBridge): NetworkAdapter {
         settle(author === undefined ? b.library.playlists() : b.library.playlists(author)),
       savePlaylist: (p) => settle(b.library.savePlaylist(p)),
       liked: () => settle(b.library.liked()),
+      // Contracts v21 (ADR 0027): the NFX history.
+      nfxHistory: (cursor) =>
+        settle(cursor === undefined ? b.library.nfxHistory() : b.library.nfxHistory(cursor)),
+      recordNfxProgress: (video, sec) => settle(b.library.recordNfxProgress(video, sec)),
+      forget: (video) => settle(b.library.forget(video)),
+    },
+    kept: {
+      list: () => settle(b.kept.list()),
+      remove: (video, reason) =>
+        settle(reason === undefined ? b.kept.remove(video) : b.kept.remove(video, reason)),
+      retry: (video) => settle(b.kept.retry(video)),
+      onChange: (cb) => b.kept.onChange(rehydrating(cb)),
     },
     play: async (id, rendition) =>
       sessionFromBridge(
@@ -160,6 +172,8 @@ export function adapterFromBridge(b: NutflixBridge): NetworkAdapter {
         // Contracts v19 (ADR 0024): stats for nerds from the worker, through the host.
         stats: () => settle(s.stats()),
         addresses: () => settle(s.addresses()),
+        // Contracts v21 (ADR 0027): into the history, and kept.
+        markWatched: () => settle(s.markWatched()),
         close: () => settle<undefined>(s.close()),
       };
     },

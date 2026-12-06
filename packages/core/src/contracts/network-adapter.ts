@@ -13,6 +13,7 @@ import type {
   StunServer,
   TrackerUrl,
   UnixSeconds,
+  VideoId,
 } from './primitives.js';
 import type { SignerStatus } from './signer.js';
 import type { Wallet } from './wallet.js';
@@ -336,7 +337,92 @@ export interface NfxPlaySession {
    * addresses: called only while the viewer has asked to see them. Absent: the shell cannot say.
    */
   addresses?(): Promise<readonly PlaySourceAddress[]>;
+  /**
+   * v21 (ADR 0027, NFX-18): the viewer has played a minute of this video. A shell that keeps
+   * (`NetworkAdapter.kept`) records it in the NFX history and keeps the video: it finishes the
+   * rendition playing in the background, then seeds it. Resolves the keep's state, or `null` when
+   * this device keeps nothing now (the user switched history off, or NFX is off). Rejects
+   * `rate-limited` when the hour's budget of new keeps is spent, `forbidden` when the video does
+   * not fit in the disk cap. Called at most once per session; a shell may refuse a call made
+   * before a minute was played (`invalid-argument`). Absent: the shell keeps nothing.
+   */
+  markWatched?(): Promise<KeptState | null>;
   close(): Promise<void>;
+}
+
+/**
+ * v21 (ADR 0027, NFX-18): why this device keeps a free video. `watched`: a minute of it was played;
+ * `downloaded`: the user asked for it (Download). A video the user published is kept whole and
+ * listed by neither.
+ */
+export type KeepReason = 'watched' | 'downloaded';
+
+/**
+ * v21 (ADR 0027): how far keeping a video got.
+ *
+ * - `fetching`: its files are being fetched;
+ * - `waiting`: in line, for its own play to close, for another keep, for the hour's budget, or for
+ *   NFX to be switched on;
+ * - `seeding`: at least one rendition is held whole and served to other viewers;
+ * - `kept`: held, but not served (seeding free videos is off);
+ * - `failed`: stopped short (`error` says why); `kept.retry` tries again.
+ */
+export type KeptState = 'fetching' | 'waiting' | 'seeding' | 'kept' | 'failed';
+
+/** v21: at most this many kept videos are listed (`kept.list`). */
+export const MAX_KEPT_VIDEOS = 4096 as const;
+
+/** v21 (ADR 0027): a free video this device keeps, and how far that got. */
+export interface KeptVideo {
+  readonly video: NfxAddress;
+  /** Each reason once; never empty. */
+  readonly reasons: readonly KeepReason[];
+  readonly state: KeptState;
+  /** The renditions held whole (hash-list rendition ids). */
+  readonly held: readonly string[];
+  /** The rendition being fetched, and how many of its files (the hash list included) are on disk. */
+  readonly filling?: {
+    readonly rendition: string;
+    readonly done: number;
+    readonly total: number;
+  };
+  /** With `failed`: one line for a viewer. It names no key, address or secret. */
+  readonly error?: string;
+}
+
+/**
+ * v21 (ADR 0027): an entry of the NFX history. `video` is the manifest's current revision, or
+ * `null` when it is gone (deleted, or no longer free), so the entry can still be removed.
+ */
+export interface NfxHistoryItem {
+  readonly address: NfxAddress;
+  readonly video: NfxVideo | null;
+  readonly positionSec: number;
+  readonly at: UnixSeconds;
+}
+
+/** v21: the most entries the NFX history holds (the oldest go first). */
+export const MAX_NFX_HISTORY = 500 as const;
+
+/**
+ * v21 (ADR 0027): the videos this device keeps (NFX-18). Absent: the shell keeps nothing (it
+ * plays from the network only).
+ */
+export interface KeptVideos {
+  /** Most recently used first, at most `MAX_KEPT_VIDEOS`. */
+  list(): Promise<readonly KeptVideo[]>;
+  /**
+   * Stop keeping `video` for `reason` (absent: for every reason). With no reason left, its files
+   * go from this device, unless the user published it. Resolves also when it was not kept.
+   */
+  remove(video: NfxAddress, reason?: KeepReason): Promise<void>;
+  /** Try a `failed` or stalled keep again, from the seeders its beacons name now. */
+  retry(video: NfxAddress): Promise<void>;
+  /**
+   * `cb(video)` after `list()` would answer differently for `video` (at most about once a second
+   * per video).
+   */
+  onChange(cb: (video: NfxAddress) => void): Unsubscribe;
 }
 
 export interface PeerSpend {
@@ -520,6 +606,16 @@ export interface NfxSettings {
    * to v19 `nfx` stays valid.
    */
   readonly peersOnly?: boolean;
+  /**
+   * v21 (ADR 0027, NFX-18): seed free videos: those the user published, watched or downloaded are
+   * served to other viewers: the published ones announced by beacons, the kept ones found only
+   * over WebRTC for now. Absent = `true` (the
+   * maintainer's decision of 2026-11-26: on by default, with a notice). `false`: nothing is
+   * served or announced, at once; kept videos stay on the device. It needs `enabled`. Before v21
+   * free videos were served only with `Settings.seeding.enabled`. A stored v10 to v20 `nfx` stays
+   * valid.
+   */
+  readonly seed?: boolean;
 }
 
 export interface Settings {
@@ -546,6 +642,17 @@ export interface Settings {
   readonly theme: 'dark' | 'light' | 'system';
   /** v10 (ADR 0020): absent = off. */
   readonly nfx?: NfxSettings;
+  /**
+   * v21 (ADR 0027): keep a watch history. Absent = `true` (the maintainer's decision of
+   * 2026-11-26). `false`: nothing new is recorded, and no watched video is kept; what is there
+   * stays until the user removes it.
+   */
+  readonly history?: boolean;
+  /**
+   * v21 (ADR 0027): notices the user has seen, each the time they dismissed it. `keep`: that what
+   * they watch for a minute is kept and seeded, who can see that, and where to switch it off.
+   */
+  readonly notices?: { readonly keep?: UnixSeconds };
   /**
    * v16 (pear #97): the rendition sizes Studio pre-selects for the next upload, the creator's
    * last choice: whole numbers from 2 to `MAX_UPLOAD_HEIGHT`, unique, 1 to `MAX_UPLOAD_SIZES` of
@@ -649,7 +756,28 @@ export interface NetworkAdapter {
     playlists(author?: NostrPubkey): Promise<readonly Playlist[]>;
     savePlaylist(p: Omit<Playlist, 'id' | 'author'> & { readonly id?: string }): Promise<Playlist>;
     liked(): Promise<readonly VideoManifest[]>;
+    /**
+     * v21 (ADR 0027): the free videos watched for at least a minute, most recent first. Kept in a
+     * private NIP-78 event (kind 30078, encrypted to the user's key) when signed in, on the device
+     * when not. Absent: the shell keeps no NFX history.
+     */
+    nfxHistory?(cursor?: string): Promise<Page<NfxHistoryItem>>;
+    /**
+     * v21: how far into `video` the viewer got. Updates its entry; adds one only once the video
+     * was marked watched (`NfxPlaySession.markWatched`). Nothing while `Settings.history` is off.
+     */
+    recordNfxProgress?(video: NfxAddress, positionSec: number): Promise<void>;
+    /**
+     * v21: remove `video` from the history it is in (a NIP-71 id, or an NFX address). A free
+     * video watched here also stops being kept for `watched` (`KeptVideos.remove`), so its files
+     * go unless it was downloaded or published.
+     */
+    forget?(video: VideoId): Promise<void>;
   };
+
+  // ---- keeping (v21, ADR 0027) ------------------------------------------------------
+  /** The free videos this device keeps and seeds. Absent: the shell keeps nothing. */
+  readonly kept?: KeptVideos;
 
   // ---- playback ------------------------------------------------------------------
   play(videoId: NostrEventId, rendition?: string): Promise<PlaySession>;

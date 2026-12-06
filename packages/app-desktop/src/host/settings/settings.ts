@@ -113,6 +113,9 @@ const SETTINGS_KEYS: readonly (keyof Settings)[] = [
   'autoTopUp',
   'nfx',
   'publishSizes',
+  // Contracts v21 (ADR 0027): absent = a history is kept; the notices the user has dismissed.
+  'history',
+  'notices',
 ];
 
 /** True when `patch` is a valid `Partial<Settings>` — the same guard main and the host run on IPC. */
@@ -128,7 +131,8 @@ export function isSettingsPatch(patch: unknown): patch is Partial<Settings> {
  * the default ON (`DEFAULT_NFX`), and leaves the rest of the file standing. An absent one is the
  * default: on (ADR 0020's 2026-11-08 amendment). A v10/v11 `nfx` (no `irohRelays`) is still valid.
  * `publishSizes` (contracts v16) is checked on its own too: an invalid one is dropped (Studio then
- * pre-selects 720p) and leaves the rest of the file standing.
+ * pre-selects 720p) and leaves the rest of the file standing. So is `notices` (contracts v21): a
+ * newer build's notice this one does not know is dropped, keeping the ones it does (`keep`).
  */
 export function parseStoredSettings(raw: unknown): StoredSettings | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
@@ -139,9 +143,10 @@ export function parseStoredSettings(raw: unknown): StoredSettings | null {
   const picked: Record<string, unknown> = {};
   for (const k of SETTINGS_KEYS)
     if (Object.prototype.hasOwnProperty.call(s, k)) picked[k] = (s as Record<string, unknown>)[k];
-  const { nfx, publishSizes, ...rest } = picked;
+  const { nfx, publishSizes, notices, ...rest } = picked;
   if (!isSettingsPatch(rest)) return null;
   const sizes: unknown = publishSizes === undefined ? {} : { publishSizes };
+  const seen = readNotices(notices);
   const nfxPatch: unknown = nfx === undefined ? {} : { nfx };
   // A stored `nfx` this build cannot read never becomes "on": it falls back to the defaults, off.
   // Contracts v17/v18: when only its WebRTC fields are unreadable, WebRTC alone goes off.
@@ -161,8 +166,17 @@ export function parseStoredSettings(raw: unknown): StoredSettings | null {
       ...rest,
       ...filled,
       ...(isSettingsPatch(sizes) ? sizes : {}),
+      ...seen,
     },
   };
+}
+
+/** Contracts v21: the stored notices this build reads (`keep`); anything else is dropped. */
+function readNotices(notices: unknown): Partial<Settings> {
+  if (typeof notices !== 'object' || notices === null || Array.isArray(notices)) return {};
+  const keep = (notices as Record<string, unknown>)['keep'];
+  const patch: unknown = { notices: keep === undefined ? {} : { keep } };
+  return isSettingsPatch(patch) ? patch : {};
 }
 
 /**

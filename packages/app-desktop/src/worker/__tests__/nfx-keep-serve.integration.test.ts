@@ -54,15 +54,15 @@ describe('NFX-18: a worker with no mint serves what it keeps', () => {
     return a.value;
   };
 
-  /** No providers: no seeder, no swarm. Seeding and NFX on. */
-  async function start(): Promise<{ w: WorkerClient; store: NfxStore }> {
+  /** No providers: no seeder, no swarm. NFX on; the paid seeder's switch as `paidSeeding` says. */
+  async function start(paidSeeding = true): Promise<{ w: WorkerClient; store: NfxStore }> {
     await current?.close();
     const w = startWorker({ logLevel: 'info', testBootstrap: testnet.bootstrap });
     current = w;
     await w.call('init', {
       v: 1,
       storage,
-      seeding: { enabled: true, diskCapBytes: 1024 ** 3 },
+      seeding: { enabled: paidSeeding, diskCapBytes: 1024 ** 3 },
       prefetchSeconds: 30,
       nfx: { enabled: true, irohRelays: [] },
     });
@@ -160,5 +160,17 @@ describe('NFX-18: a worker with no mint serves what it keeps', () => {
     expect(await peer(again.w)).toBe(key);
     const seg = await fetchFrom(key, v.segmentShas[0]!);
     expect(seg === null ? null : sha256(seg)).toBe(v.segmentShas[0]);
+  });
+
+  it('contracts v21: free videos follow their own switch (`seed`), not the paid seeder’s', async () => {
+    // The paid switch off, `seed` absent: served (ADR 0027, on by default).
+    const { w } = await start(false);
+    await peer(w);
+    // `seed: false`: the listener goes, and no beacon names it.
+    await w.call('nfx.configure', { enabled: true, seed: false, irohRelays: [] });
+    expect((await w.call('nfx.endpoint', { seeder: SEEDER, video: v.video })).hyperdht).toBeNull();
+    // On again: back.
+    await w.call('nfx.configure', { enabled: true, seed: true, irohRelays: [] });
+    await peer(w);
   });
 });

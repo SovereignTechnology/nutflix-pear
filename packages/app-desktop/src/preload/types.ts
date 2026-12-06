@@ -59,6 +59,8 @@ export interface BridgeNfxPlaySession {
   readonly source: { readonly kind: 'url'; readonly url: NfMediaPlayUrl };
   stats(): Promise<ResultOf<'session.stats'>>;
   addresses(): Promise<ResultOf<'session.addresses'>>;
+  /** Contracts v21 (ADR 0027): `session.markWatched`. */
+  markWatched(): Promise<ResultOf<'session.markWatched'>>;
   close(): Promise<void>;
 }
 
@@ -100,6 +102,17 @@ export interface NutflixBridge {
     playlists: Call<'library.playlists'>;
     savePlaylist: Call<'library.savePlaylist'>;
     liked: Call<'library.liked'>;
+    // Contracts v21 (ADR 0027).
+    nfxHistory: Call<'library.nfxHistory'>;
+    recordNfxProgress: Call<'library.recordNfxProgress'>;
+    forget: Call<'library.forget'>;
+  };
+  /** Contracts v21 (ADR 0027): kept videos; changes on `kept.change`. */
+  readonly kept: {
+    list: Call<'kept.list'>;
+    remove: Call<'kept.remove'>;
+    retry: Call<'kept.retry'>;
+    onChange: Listen<TopicPayload['kept.change']>;
   };
   play(videoId: NostrEventId, rendition?: string): Promise<BridgePlaySession>;
   playNfx(addr: NfxAddress, rendition?: string): Promise<BridgeNfxPlaySession>;

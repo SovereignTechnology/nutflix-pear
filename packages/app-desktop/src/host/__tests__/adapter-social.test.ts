@@ -5,10 +5,18 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { NostrEvent, NostrEventId, RelayUrl } from '@sovit/core';
+import type {
+  NostrEvent,
+  NostrEventId,
+  NostrPubkey,
+  RelayUrl,
+  Signer,
+  SignerStatus,
+} from '@sovit/core';
 import { NostrKind, mocks, nostr } from '@sovit/core';
 
 import type { IpcError } from '../../ipc/errors.js';
+import type { IdentityProvider } from '../identity.js';
 import { SignerIdentity } from '../identity.js';
 import { DELETION_KIND, buildUnreactDeletion, ownReactionIds } from '../social/reactions.js';
 import type { SeededVideo } from './support/catalog.js';
@@ -47,6 +55,23 @@ async function signedIn(): Promise<{
   r = await rig({ identity: new SignerIdentity(viewer) });
   const videos = await seedVideos(kit, r.pool, creator, mocks.VIDEOS.slice(0, 4));
   return { r, viewer, creator, videos };
+}
+
+/** A signer that another user's can replace mid-test (a sign-in while a change waits). */
+class SwitchIdentity implements IdentityProvider {
+  s: Signer;
+  constructor(s: Signer) {
+    this.s = s;
+  }
+  signer(): Signer {
+    return this.s;
+  }
+  status(): Promise<SignerStatus> {
+    return new SignerIdentity(this.s).status();
+  }
+  me(): Promise<NostrPubkey | null> {
+    return this.s.getPublicKey();
+  }
 }
 
 const publishedSince = (rr: Rig, n: number): NostrEvent[] =>
@@ -326,6 +351,31 @@ describe('reads through L1', () => {
 });
 
 describe('library with a signer (NIP-51, private sets)', () => {
+  it('paid history changes run one after another: a removal is not undone by a progress save', async () => {
+    const { r, videos } = await signedIn();
+    const a = r.host.adapter;
+    const [v0, v1] = [videos[0]!.video, videos[1]!.video];
+    await a.library.recordProgress(v0.id, 42);
+    // Both asked for at once: the save must not publish the list it read before the removal.
+    await Promise.all([a.library.recordProgress(v1.id, 7), a.library.forget(v0.id)]);
+    const h = await a.library.history();
+    expect(h.items.map((i) => [i.video.id, i.positionSec])).toEqual([[v1.id, 7]]);
+  });
+
+  it('a paid history change is for the user who asked for it, not one signed in before its turn', async () => {
+    const viewer = new kit.TestSigner();
+    const other = new kit.TestSigner();
+    const id = new SwitchIdentity(viewer);
+    r = await rig({ identity: id });
+    const videos = await seedVideos(kit, r.pool, new kit.TestSigner(), mocks.VIDEOS.slice(0, 1));
+    const a = r.host.adapter;
+    const asked = a.library.recordProgress(videos[0]!.video.id, 5);
+    id.s = other;
+    expect(await codeOf(asked)).toBe('no-signer');
+    // Nothing was written as the other user.
+    expect((await a.library.history()).items).toEqual([]);
+  });
+
   it('watch later, history, liked and playlists round-trip through L1', async () => {
     const { r, viewer, videos } = await signedIn();
     const a = r.host.adapter;
