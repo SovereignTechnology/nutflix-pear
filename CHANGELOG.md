@@ -7,8 +7,41 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ## [Unreleased]
 
+### Added
+
+- **An `.rpm` and arm64 builds** (ADR 0017, amended 2026-11-26). Each release now carries the
+  `.deb`, an `.rpm` (`nutflix-<version>-1.x86_64.rpm`, for Fedora, openSUSE and other rpm-based
+  distributions) and the AppImage, for x86_64 and for 64-bit ARM (`arm64` / `aarch64`), all
+  covered by `SHA256SUMS` and the signed notice. The `.rpm` installs the same setuid sandbox
+  helper as the `.deb`, with no install scripts, and recommends ffmpeg.
+- **AppStream metadata.** Every Linux package installs `pro.sovtech.Nutflix.metainfo.xml`, so
+  software centres can list the app with its description, licence and releases.
+- **Studio finds ffmpeg in `/app/bin`** as well, after `PATH`: where a Flatpak build would ship it.
+- **A "No HTTPS" switch in stats for nerds, on the web client** (ADR 0025). On, the video comes
+  from peers only: nothing more is fetched over HTTPS for it, and playback waits when no peer
+  delivers. It takes effect at once and is remembered in that browser. The start of each video
+  still loads a few small files over HTTPS; that goes away when nfx can send them over WebRTC.
+- **The free videos you watch are kept and seeded** (ADR 0027, the maintainer's decision of
+  2026-11-26). Once you have watched a free video for a minute, the app finishes downloading the
+  quality you watched in the background, keeps it, and seeds it to other viewers. It picks up
+  after a restart. A video you leave within a minute keeps nothing.
+- **A history of the free videos you watch**, in Library › History, signed in or out. Each shows
+  what this device does with it: Seeding, Downloading n%, Kept, Waiting for seeders, Not kept, or
+  Failed with a Retry. "Remove from history" also stops keeping it. Signed in, the history is one
+  private event encrypted to your key (kind 30078); signed out, it stays on this device. Resume
+  picks up where you stopped.
+- **Settings:** "Keep a watch history" (Playback and performance) and "Seed free videos" (NFX
+  network). The watch page shows a one-time notice of what is shared.
+
 ### Changed
 
+- **The app id is `pro.sovtech.Nutflix`** (was `xyz.sovit.nutflix`), and the packages'
+  maintainer is `SovTech <git@sovtech.pro>` (was `git@sovit.xyz`). The desktop entry and icon are
+  now `pro.sovtech.Nutflix.desktop` and a hicolor icon of the same name, replacing
+  `nutflix.desktop` and `/usr/share/pixmaps/nutflix.png`: a launcher or dock pinned to the old
+  entry needs pinning again after the upgrade. The app's windows now carry the same id (Wayland
+  app_id and X11 `WM_CLASS`), so the desktop matches them to their entry. Your data stays where it
+  was (`~/.config/Nutflix`).
 - **STUN is a list** (ADR 0022 item 4, amended; the maintainer's decision of 2026-11-26). The web
   client, and the desktop app's default, ask `relay.nutflix.xyz:3478` and then two public servers,
   `stun.cloudflare.com:3478` and `stun.l.google.com:19302`, so a viewer behind a home router can
@@ -30,24 +63,6 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   room under a random key of its own, new each run, so their keys tie them neither to each other
   nor to what you published.
 - **History off records nothing,** for paid videos too; it deletes nothing.
-
-### Added
-
-- **A "No HTTPS" switch in stats for nerds, on the web client** (ADR 0025). On, the video comes
-  from peers only: nothing more is fetched over HTTPS for it, and playback waits when no peer
-  delivers. It takes effect at once and is remembered in that browser. The start of each video
-  still loads a few small files over HTTPS; that goes away when nfx can send them over WebRTC.
-- **The free videos you watch are kept and seeded** (ADR 0027, the maintainer's decision of
-  2026-11-26). Once you have watched a free video for a minute, the app finishes downloading the
-  quality you watched in the background, keeps it, and seeds it to other viewers. It picks up
-  after a restart. A video you leave within a minute keeps nothing.
-- **A history of the free videos you watch**, in Library › History, signed in or out. Each shows
-  what this device does with it: Seeding, Downloading n%, Kept, Waiting for seeders, Not kept, or
-  Failed with a Retry. "Remove from history" also stops keeping it. Signed in, the history is one
-  private event encrypted to your key (kind 30078); signed out, it stays on this device. Resume
-  picks up where you stopped.
-- **Settings:** "Keep a watch history" (Playback and performance) and "Seed free videos" (NFX
-  network). The watch page shows a one-time notice of what is shared.
 
 ### Security
 
