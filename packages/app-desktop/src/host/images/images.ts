@@ -88,7 +88,9 @@ function webvtt(b: Uint8Array): boolean {
   if (b.length < off + 6) return false;
   for (let i = 0; i < 6; i++) if (b[off + i] !== magic[i]) return false;
   const after = b[off + 6];
-  return after === undefined || after === 0x20 || after === 0x09 || after === 0x0d || after === 0x0a;
+  return (
+    after === undefined || after === 0x20 || after === 0x09 || after === 0x0d || after === 0x0a
+  );
 }
 
 function sha256Hex(b: Uint8Array): string {

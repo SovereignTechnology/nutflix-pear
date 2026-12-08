@@ -197,7 +197,11 @@ export function describeSettingsPatch(
     );
   }
   if (patch.relays !== undefined) {
-    const key = (r: { readonly url: string; readonly read: boolean; readonly write: boolean }): string =>
+    const key = (r: {
+      readonly url: string;
+      readonly read: boolean;
+      readonly write: boolean;
+    }): string =>
       `${r.url} (${r.read ? 'read' : ''}${r.read && r.write ? '+' : ''}${r.write ? 'write' : ''})`;
     const before = new Map((known?.relays ?? []).map((r) => [key(r), r.url]));
     const after = new Set(patch.relays.map(key));

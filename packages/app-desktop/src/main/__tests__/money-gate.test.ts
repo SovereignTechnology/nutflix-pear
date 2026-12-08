@@ -180,7 +180,10 @@ describe('2026-12 audit additions', () => {
       ),
     ).toEqual({ kind: 'allow' });
     expect(
-      describeSettingsPatch({ seeding: { enabled: true, diskCapBytes: 0 } }, { ...off, seeding: { enabled: true, diskCapBytes: 0 } }),
+      describeSettingsPatch(
+        { seeding: { enabled: true, diskCapBytes: 0 } },
+        { ...off, seeding: { enabled: true, diskCapBytes: 0 } },
+      ),
     ).toEqual({ kind: 'allow' }); // already on → no change, no ask
   });
 
@@ -208,7 +211,9 @@ describe('2026-12 audit additions', () => {
       expect(d.prompt.message).toContain('take.mkv');
       expect(d.prompt.confirmLabel).toBe('Inspect');
     }
-    expect(describe_({ wc: 1, method: 'studio.probe', file: { name: 'take.mkv', size: 1 } })).toMatchObject({
+    expect(
+      describe_({ wc: 1, method: 'studio.probe', file: { name: 'take.mkv', size: 1 } }),
+    ).toMatchObject({
       kind: 'ask',
     });
   });

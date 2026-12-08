@@ -1597,7 +1597,10 @@ export class Spender {
         try {
           keys = w.getKeyset(p.id);
         } catch {
-          throw new WalletError('bad-mint-response', 'an output names a keyset the mint does not have');
+          throw new WalletError(
+            'bad-mint-response',
+            'an output names a keyset the mint does not have',
+          );
         }
         // Sync `hasValidDleq`, deprecated in cashu-ts 4.11 for the async `verifyMintSignatures`
         // and removed in v5; same call as the send path, same reason (payment/engine.ts).
@@ -1610,7 +1613,10 @@ export class Spender {
       const got = proofTotal(fresh.map(fromCashu));
       const paid = proofTotal(inputs.map(fromCashu));
       if (got > paid)
-        throw new WalletError('bad-mint-response', 'the mint returned more than the inputs were worth');
+        throw new WalletError(
+          'bad-mint-response',
+          'the mint returned more than the inputs were worth',
+        );
     }
     const added = fresh.map(fromCashu);
     const got = proofTotal(added) as Sats;

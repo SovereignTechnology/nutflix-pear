@@ -31,7 +31,12 @@ export function isAppUrl(url: unknown): boolean {
   if (typeof url !== 'string' || url.length > 4096) return false;
   try {
     const u = new URL(url);
-    return u.protocol === `${APP_SCHEME}:` && u.host === APP_HOST && u.username === '' && u.password === '';
+    return (
+      u.protocol === `${APP_SCHEME}:` &&
+      u.host === APP_HOST &&
+      u.username === '' &&
+      u.password === ''
+    );
   } catch {
     return false;
   }

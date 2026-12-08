@@ -660,7 +660,11 @@ function view(q: WindowForm): View {
         return {
           title: 'Open this invoice in your Lightning wallet?',
           body: [
-            el('p', {}, 'The link opens a Lightning invoice with the wallet app your OS hands it to:'),
+            el(
+              'p',
+              {},
+              'The link opens a Lightning invoice with the wallet app your OS hands it to:',
+            ),
             el('p', { class: 'host' }, el('code', {}, shown)),
             el(
               'p',
