@@ -139,6 +139,13 @@ if (app.isPackaged && remoteDebuggingSwitch(app.commandLine) !== undefined) {
   app.exit(78);
   throw new Error('remote debugging is refused in a packaged build');
 }
+// 2026-12 audit: nor a private profile — a packaged build keys the single-instance lock on the
+// real userData; --user-data-dir would fork a second profile with its own sealed keychain.
+if (app.isPackaged && opts.userDataDir !== undefined) {
+  log('error', 'app.user-data-dir-refused');
+  app.exit(78);
+  throw new Error('--user-data-dir is refused in a packaged build');
+}
 // Cross-lane review (round 4): nor wrapped — process-wrapper, V8 and isolation switches are
 // refused too (security.ts PACKAGED_REFUSED_SWITCHES). The dev build keeps them for debugging.
 if (app.isPackaged && packagedRefusedSwitch(app.commandLine) !== undefined) {
@@ -353,9 +360,17 @@ const gate = new IpcGate({
 });
 
 app.on('web-contents-created', (_event, wc) => {
-  hardenWebContents(wc, (url, id) => {
-    externalLinks.request(url, appWebContents.has(id));
-  });
+  hardenWebContents(
+    wc,
+    (url, id) => {
+      externalLinks.request(url, appWebContents.has(id));
+    },
+    (url, id) => {
+      // A clicked link (no target) lands here instead of a silent dead navigation: ask, then open.
+      if (typeof url === 'string' && /^(https:|lightning:)/i.test(url))
+        externalLinks.request(url, appWebContents.has(id));
+    },
+  );
   wc.once('destroyed', () => {
     appWebContents.delete(wc.id);
     gate.webContentsGone(wc.id);

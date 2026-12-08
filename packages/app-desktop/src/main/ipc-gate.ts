@@ -310,11 +310,12 @@ export class IpcGate {
       }
     }
     let question: ConfirmRequest | undefined;
-    // A probe only reads the file (ffprobe); publishing it is what is asked about (F7).
-    if (file !== undefined && msg.method === 'studio.upload')
+    // F7, widened (2026-12): a probe runs ffprobe on the file — as with an upload, main asks
+    // first, naming the file main resolved from the token.
+    if (file !== undefined && (msg.method === 'studio.upload' || msg.method === 'studio.probe'))
       question = {
         wc: st.wc.id,
-        method: 'studio.upload',
+        method: msg.method,
         file: { name: file.name, size: file.size },
       };
     else if (msg.method === 'updateSettings')

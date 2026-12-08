@@ -34,10 +34,16 @@ export interface HardenableWebContents {
   ): unknown;
 }
 
-/** Called from `app.on('web-contents-created')` for every webContents, devtools included. */
+/**
+ * `onNavigate`, when given, sees the URL of every navigation attempt before it is blocked
+ * (`will-navigate`/`will-redirect`): main routes `https:` and `lightning:` links to the
+ * confirm-link flow instead of a silent dead click. The navigation is ALWAYS prevented
+ * either way — the callback only decides what main does with the URL.
+ */
 export function hardenWebContents(
   wc: HardenableWebContents,
   onWindowOpen?: (url: unknown, webContentsId: number) => void,
+  onNavigate?: (url: unknown, webContentsId: number) => void,
 ): void {
   wc.setWindowOpenHandler((details) => {
     try {
@@ -50,9 +56,17 @@ export function hardenWebContents(
   const block = (e: PreventableEvent): void => {
     e.preventDefault();
   };
-  wc.on('will-navigate', block);
+  const blockAndReport = (e: PreventableEvent, ...rest: unknown[]): void => {
+    try {
+      onNavigate?.(rest[0], wc.id);
+    } catch {
+      // the navigation is blocked either way
+    }
+    e.preventDefault();
+  };
+  wc.on('will-navigate', blockAndReport);
+  wc.on('will-redirect', blockAndReport);
   wc.on('will-frame-navigate', block);
-  wc.on('will-redirect', block);
   wc.on('will-attach-webview', block);
 }
 

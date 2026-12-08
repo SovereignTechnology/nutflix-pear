@@ -170,6 +170,37 @@ describe('MoneyPlane: the NIP-60 wallet', () => {
   });
 });
 
+describe('MoneyPlane: aggregate session budget (2026-12 audit)', () => {
+  it('refuses the 9th concurrent session', async () => {
+    const { plane } = await rig({ fund: 200 });
+    for (let i = 0; i < 8; i++) {
+      const sid = `${String.fromCharCode(0x61 + i)}${'0'.repeat(31)}` as SessionId;
+      plane.authorizeSession(sid, { core: CORE, blob: BLOB, policy: POLICY });
+    }
+    const ninth = `9${'0'.repeat(31)}` as SessionId;
+    expect(() =>
+      plane.authorizeSession(ninth, { core: CORE, blob: BLOB, policy: POLICY }),
+    ).toThrowError(/rate-limited/);
+  });
+
+  it('refuses when the open sessions already commit too many sats', async () => {
+    const { plane } = await rig({ fund: 200 });
+    const rich: PricePolicy = { ...POLICY, satsPerBlock: 1_000_000 as Sats };
+    plane.authorizeSession(`a${'0'.repeat(31)}` as SessionId, {
+      core: CORE,
+      blob: BLOB,
+      policy: rich,
+    });
+    expect(() =>
+      plane.authorizeSession(`b${'0'.repeat(31)}` as SessionId, {
+        core: CORE,
+        blob: BLOB,
+        policy: POLICY,
+      }),
+    ).toThrowError(/rate-limited/);
+  });
+});
+
 describe('MoneyPlane: pay.build is authorised', () => {
   it('only for a registered session, its core, its blob range, its manifest terms and its budget', async () => {
     const { plane, h } = await rig({ fund: 200 });

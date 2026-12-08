@@ -6,11 +6,15 @@ import { describe, expect, it } from 'vitest';
 
 import { mocks } from '@sovit/core';
 
+import type { RelayUrl } from '@sovit/core';
+
 import {
+  MAX_NUTZAP_SATS,
   bolt11AmountSats,
   createMoneyGate,
   describe as describe_,
   describeMoneyCall,
+  describeProbe,
   describeSettingsPatch,
   describeUpload,
 } from '../money-gate.js';
@@ -151,6 +155,62 @@ describe('describeSettingsPatch (F4/F8)', () => {
     expect(
       describeSettingsPatch({ autoTopUp: { belowSats: 500 as never, fromMint: MINT } }, on),
     ).toEqual({ kind: 'allow' });
+  });
+});
+
+describe('2026-12 audit additions', () => {
+  it('nutzap above the hard cap is refused without asking', () => {
+    const over = { wc: 1, method: 'nutzap', args: [VIDEO, MAX_NUTZAP_SATS + 1, MINT] } as const;
+    expect(describeMoneyCall(over as never)).toMatchObject({ kind: 'refuse' });
+    const at = { wc: 1, method: 'nutzap', args: [VIDEO, MAX_NUTZAP_SATS, MINT] } as const;
+    expect(describeMoneyCall(at as never)).toMatchObject({ kind: 'ask' });
+    const fractional = { wc: 1, method: 'nutzap', args: [VIDEO, 1.5, MINT] } as const;
+    expect(describeMoneyCall(fractional as never)).toMatchObject({ kind: 'refuse' });
+  });
+
+  it('seeding turned on is asked; off or unchanged is not', () => {
+    const off = { ...SETTINGS, seeding: { enabled: false, diskCapBytes: 0 } };
+    const on = describeSettingsPatch({ seeding: { enabled: true, diskCapBytes: 0 } }, off);
+    expect(on).toMatchObject({ kind: 'ask' });
+    if (on.kind === 'ask') expect(on.prompt.detail).toContain('Seed videos');
+    expect(
+      describeSettingsPatch(
+        { seeding: { enabled: false, diskCapBytes: 0 } },
+        { ...off, seeding: { enabled: true, diskCapBytes: 0 } },
+      ),
+    ).toEqual({ kind: 'allow' });
+    expect(
+      describeSettingsPatch({ seeding: { enabled: true, diskCapBytes: 0 } }, { ...off, seeding: { enabled: true, diskCapBytes: 0 } }),
+    ).toEqual({ kind: 'allow' }); // already on → no change, no ask
+  });
+
+  it('a relay-set change asks and names the hosts; an unchanged set does not', () => {
+    const relay = (url: string) => ({ url: url as RelayUrl, read: true, write: true });
+    const before = { ...SETTINGS, relays: [relay('wss://a.example.com')] };
+    const after = describeSettingsPatch({ relays: [relay('wss://b.example.com')] }, before);
+    expect(after).toMatchObject({ kind: 'ask' });
+    if (after.kind === 'ask') {
+      expect(after.prompt.detail).toContain('b.example.com');
+      expect(after.prompt.detail).toContain('a.example.com');
+    }
+    expect(describeSettingsPatch({ relays: before.relays }, before)).toEqual({ kind: 'allow' });
+    const flipped = describeSettingsPatch(
+      { relays: [{ url: 'wss://a.example.com' as RelayUrl, read: false, write: true }] },
+      before,
+    );
+    expect(flipped).toMatchObject({ kind: 'ask' });
+  });
+
+  it('studio.probe asks like studio.upload, naming the file', () => {
+    const d = describeProbe({ name: 'take.mkv', size: 1024 });
+    expect(d).toMatchObject({ kind: 'ask' });
+    if (d.kind === 'ask') {
+      expect(d.prompt.message).toContain('take.mkv');
+      expect(d.prompt.confirmLabel).toBe('Inspect');
+    }
+    expect(describe_({ wc: 1, method: 'studio.probe', file: { name: 'take.mkv', size: 1 } })).toMatchObject({
+      kind: 'ask',
+    });
   });
 });
 

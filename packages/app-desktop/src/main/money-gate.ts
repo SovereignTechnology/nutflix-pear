@@ -2,9 +2,12 @@
  * The confirm gate (design §3 "Stage 2 hook"; security review F7, F8): main asks the USER — with
  * a native dialog, outside the renderer's reach — before relaying a call that
  *
- *   - moves sats out: `wallet.melt`, `seeder.melt`, `nutzap` (`MONEY_METHODS`);
- *   - widens where money may go: an `updateSettings` patch that adds trusted mints or turns an
- *     auto top-up on (F4/F8);
+ *   - moves sats out: `wallet.melt`, `seeder.melt`, `nutzap` (`MONEY_METHODS`; a nutzap is also
+ *     capped at `MAX_NUTZAP_SATS` — a compromised renderer does not get to ask for absurd amounts);
+ *   - widens where money may go: an `updateSettings` patch that adds trusted mints, turns an
+ *     auto top-up on (F4/F8), enables seeding, or changes the relays the app talks to;
+ *   - reads a file: `studio.probe`, naming it the way `studio.upload` does (F7 — a compromised
+ *     renderer PROCESS can mint a token for any path it knows, so ffprobe is not run unasked);
  *   - publishes a file: `studio.upload`, naming the file main resolved from the SE-1 token (F7 —
  *     a compromised renderer PROCESS can mint a token for any path it knows);
  *   - signs out (`desktop.signer.signOut`, ADR 0013): it forgets the keychain's secrets.
@@ -19,6 +22,12 @@ import type { Method, MethodTable } from '../ipc/protocol.js';
 import { LIMITS } from '../ipc/protocol.js';
 
 export const MONEY_METHODS = ['wallet.melt', 'seeder.melt', 'nutzap'] as const;
+
+/**
+ * A nutzap is a tip, not a settlement: no single zap may ask for more than this, no matter
+ * what the renderer puts in the dialog. 100_000 sats ≈ 0.001 BTC.
+ */
+export const MAX_NUTZAP_SATS = 100_000;
 export type MoneyMethod = (typeof MONEY_METHODS)[number];
 
 export function isMoneyMethod(m: Method): m is MoneyMethod {
@@ -45,6 +54,12 @@ export type ConfirmRequest =
   | {
       readonly wc: number;
       readonly method: 'studio.upload';
+      readonly file: { readonly name: string; readonly size: number };
+    }
+  /** F7, widened (2026-12): probing runs ffprobe on the file; same rule as publishing it. */
+  | {
+      readonly wc: number;
+      readonly method: 'studio.probe';
       readonly file: { readonly name: string; readonly size: number };
     }
   /** ADR 0013: signing out forgets the signer and what the OS keychain holds for it. */
@@ -147,6 +162,11 @@ export function describeMoneyCall(req: MoneyRequest): GateDecision {
     }
     case 'nutzap': {
       const [videoId, amount, mint] = req.args;
+      if (!Number.isSafeInteger(amount) || amount < 1 || amount > MAX_NUTZAP_SATS)
+        return {
+          kind: 'refuse',
+          reason: `a nutzap is capped at ${String(MAX_NUTZAP_SATS)} sats`,
+        };
       return {
         kind: 'ask',
         prompt: {
@@ -161,15 +181,36 @@ export function describeMoneyCall(req: MoneyRequest): GateDecision {
 }
 
 /**
- * What to ask before a settings patch. Only the parts that decide where the user's sats may go
- * are asked about: mints ADDED to the trusted list, and an auto top-up switched on or changed.
- * Removing mints, turning top-ups off and every other setting pass without a question.
+ * What to ask before a settings patch. Only the parts that widen exposure are asked about:
+ * mints ADDED to the trusted list, an auto top-up switched on or changed, seeding switched ON,
+ * and any change to the relay set (they all see the IP and the read/write filters). Removing
+ * mints, turning top-ups or seeding off and every other setting pass without a question.
  */
 export function describeSettingsPatch(
   patch: SettingsPatch,
   known: SettingsValue | undefined,
 ): GateDecision {
   const lines: string[] = [];
+  if (patch.seeding?.enabled === true && known?.seeding?.enabled !== true) {
+    lines.push(
+      `Seed videos to other viewers from this device: it spends your disk (up to the configured cap) and your upload bandwidth, and your IP address is visible to peers you send blocks to.`,
+    );
+  }
+  if (patch.relays !== undefined) {
+    const key = (r: { readonly url: string; readonly read: boolean; readonly write: boolean }): string =>
+      `${r.url} (${r.read ? 'read' : ''}${r.read && r.write ? '+' : ''}${r.write ? 'write' : ''})`;
+    const before = new Map((known?.relays ?? []).map((r) => [key(r), r.url]));
+    const after = new Set(patch.relays.map(key));
+    const added = patch.relays.filter((r) => !before.has(key(r))).map((r) => clip(r.url));
+    const removed = (known?.relays ?? []).filter((r) => !after.has(key(r))).map((r) => clip(r.url));
+    if (added.length > 0 || removed.length > 0)
+      lines.push(
+        `Change the relays this app talks to — every relay you list sees your IP and your read/write filters:\n${[
+          ...added.map((u) => `  + ${u}`),
+          ...removed.map((u) => `  − ${u}`),
+        ].join('\n')}`,
+      );
+  }
   if (patch.defaultMints !== undefined) {
     const before = new Set(known?.defaultMints ?? []);
     const added = patch.defaultMints.filter((m) => !before.has(m));
@@ -223,6 +264,22 @@ export function describeUpload(file: {
   };
 }
 
+/** What to ask before ffprobe reads a file (F7, widened 2026-12): same file, same question. */
+export function describeProbe(file: {
+  readonly name: string;
+  readonly size: number;
+}): GateDecision {
+  return {
+    kind: 'ask',
+    prompt: {
+      title: 'Inspect a file',
+      message: `Run ffprobe on “${clip(file.name, 120)}”?`,
+      detail: `${bytes(file.size)}. ffprobe reads the file's structure to report duration and dimensions — it does not decode or send it anywhere.`,
+      confirmLabel: 'Inspect',
+    },
+  };
+}
+
 /** What to ask before signing out (ADR 0013): a compromised page must not do it silently. */
 export function describeSignOut(): GateDecision {
   return {
@@ -239,6 +296,7 @@ export function describeSignOut(): GateDecision {
 
 export function describe(req: ConfirmRequest): GateDecision {
   if (req.method === 'studio.upload') return describeUpload(req.file);
+  if (req.method === 'studio.probe') return describeProbe(req.file);
   if (req.method === 'desktop.signer.signOut') return describeSignOut();
   if (req.method === 'updateSettings') return describeSettingsPatch(req.args[0], req.known);
   return describeMoneyCall(req);

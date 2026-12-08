@@ -117,7 +117,19 @@ These are known limits of the released app, not bugs awaiting a report:
   create, import or unlock a local key (#150).
 - **No NIP-05 check.** The desktop app never looks up a creator's NIP-05 name, so it establishes
   only the signed event's public key (T9).
-- **Mint risk.** Funds held at a mint are the mint's to lose or withhold (T8).
+- **Mint risk.** Funds held at a mint are the mint's to lose or withhold (T8). Keep balances
+  small, and prefer mints you know. Nothing in the app can compensate you if a mint fails.
+- **The recovery phrase is the only backup.** It is shown once at creation (and again only via
+  Settings → Recovery, which re-seals it). Losing the phrase and the device loses the funds —
+  there is no server-side recovery and no support path that can restore them. Write it down;
+  the NUT-13 restore rebuilds the wallet from any 256-seed words or the 12 shown.
+- **Nutzap spam.** A creator can receive unsolicited zaps; each redeemed zap is a swap at the
+  mint. There is no rate limit and no blocklist in the app: ignore what you do not want to
+  redeem. Nutzaps are also the one message kind the app accepts from any pubkey that knows
+  your creator key.
+- **Relay censorship.** A relay may drop, delay or reorder your reads and writes silently; the
+  app has no relay reputation or automatic failover scoring. If your posts 404, switch relays in
+  Settings → Relays.
 
 ---
 
