@@ -191,7 +191,7 @@ export function describeSettingsPatch(
   known: SettingsValue | undefined,
 ): GateDecision {
   const lines: string[] = [];
-  if (patch.seeding?.enabled === true && known?.seeding?.enabled !== true) {
+  if (patch.seeding?.enabled === true && known?.seeding.enabled !== true) {
     lines.push(
       `Seed videos to other viewers from this device: it spends your disk (up to the configured cap) and your upload bandwidth, and your IP address is visible to peers you send blocks to.`,
     );

@@ -197,22 +197,10 @@ export function sessionBudgetBlocks(blob: HyperblobId): number {
 
 /**
  * 2026-12 audit: every session carries its own budget, so a renderer that opens many sessions at
- * once is bounded only by the sum of them. Two caps, checked when a session is authorised (they
- * bound the OPEN sessions; a session that closes frees its share):
- *   - at most MAX_OPEN_SESSIONS open at once (a viewer has one or two), and
- *   - their combined worst case — (budget − paid) × satsPerBlock — stays under MAX_AUTHORIZED_SATS.
+ * once is bounded only by the sum of them. Cap the number of concurrently open sessions; a viewer
+ * has one or two. Closing a session frees its slot.
  */
 export const MAX_OPEN_SESSIONS = 8;
-export const MAX_AUTHORIZED_SATS = 250_000;
-
-/** A session's remaining worst-case cost, in sats. */
-export function sessionWorstSats(s: {
-  readonly budgetBlocks: number;
-  readonly paidBlocks: number;
-  readonly policy: PricePolicy;
-}): number {
-  return Math.max(0, (s.budgetBlocks - s.paidBlocks) * s.policy.satsPerBlock);
-}
 
 /**
  * Lane W8a: how long a swap (sign-out, lock, a recovery reopen, a quit) waits, at most, for a closed
@@ -533,10 +521,6 @@ export class MoneyPlane {
   ): void {
     if (this.sessions.size >= MAX_OPEN_SESSIONS)
       throw hostError('rate-limited', 'too many open paid sessions — close one and try again');
-    let openSats = 0;
-    for (const open of this.sessions.values()) openSats += sessionWorstSats(open);
-    if (openSats + sessionBudgetBlocks(s.blob) * s.policy.satsPerBlock > MAX_AUTHORIZED_SATS)
-      throw hostError('rate-limited', 'too many sats are already committed to open sessions');
     const session: SessionBudget = {
       core: s.core,
       first: s.blob.blockOffset,

@@ -178,26 +178,27 @@ describe('MoneyPlane: aggregate session budget (2026-12 audit)', () => {
       plane.authorizeSession(sid, { core: CORE, blob: BLOB, policy: POLICY });
     }
     const ninth = `9${'0'.repeat(31)}` as SessionId;
-    expect(() =>
-      plane.authorizeSession(ninth, { core: CORE, blob: BLOB, policy: POLICY }),
-    ).toThrowError(/rate-limited/);
+    expect(() => {
+      plane.authorizeSession(ninth, { core: CORE, blob: BLOB, policy: POLICY });
+    }).toThrow(/rate-limited/);
   });
 
-  it('refuses when the open sessions already commit too many sats', async () => {
+  it('a freed slot can be re-authorised', async () => {
     const { plane } = await rig({ fund: 200 });
-    const rich: PricePolicy = { ...POLICY, satsPerBlock: 1_000_000 as Sats };
-    plane.authorizeSession(`a${'0'.repeat(31)}` as SessionId, {
-      core: CORE,
-      blob: BLOB,
-      policy: rich,
-    });
-    expect(() =>
-      plane.authorizeSession(`b${'0'.repeat(31)}` as SessionId, {
+    const sids: SessionId[] = [];
+    for (let i = 0; i < 8; i++) {
+      const sid = `${String.fromCharCode(0x61 + i)}${'0'.repeat(31)}` as SessionId;
+      sids.push(sid);
+      plane.authorizeSession(sid, { core: CORE, blob: BLOB, policy: POLICY });
+    }
+    await plane.revokeSession(sids[0]!, 0);
+    expect(() => {
+      plane.authorizeSession(`9${'0'.repeat(31)}` as SessionId, {
         core: CORE,
         blob: BLOB,
         policy: POLICY,
-      }),
-    ).toThrowError(/rate-limited/);
+      });
+    }).not.toThrow();
   });
 });
 
