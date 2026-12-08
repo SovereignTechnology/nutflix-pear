@@ -196,6 +196,13 @@ export function sessionBudgetBlocks(blob: HyperblobId): number {
 }
 
 /**
+ * 2026-12 audit: every session carries its own budget, so a renderer that opens many sessions at
+ * once is bounded only by the sum of them. Cap the number of concurrently open sessions; a viewer
+ * has one or two. Closing a session frees its slot.
+ */
+export const MAX_OPEN_SESSIONS = 8;
+
+/**
  * Lane W8a: how long a swap (sign-out, lock, a recovery reopen, a quit) waits, at most, for a closed
  * plane's wallet to drain — its running operations to end and its NUT-13 watermark to be written —
  * before it moves on. After that the watermark write is skipped for good (`MoneyPlane.drained`):
@@ -512,6 +519,8 @@ export class MoneyPlane {
     s: { readonly core: CoreKeyHex; readonly blob: HyperblobId; readonly policy: PricePolicy },
     creator?: NostrPubkey,
   ): void {
+    if (this.sessions.size >= MAX_OPEN_SESSIONS)
+      throw hostError('rate-limited', 'too many open paid sessions — close one and try again');
     const session: SessionBudget = {
       core: s.core,
       first: s.blob.blockOffset,

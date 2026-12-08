@@ -889,11 +889,22 @@ const isSecretBytes: Guard<Uint8Array> = (x): x is Uint8Array =>
 export const isAuthUrl: Guard<string> = safe(matches(AUTH_URL_RE, MAX_AUTH_URL));
 
 /**
+ * A BOLT11 invoice as an OS-handled link: `lightning:ln…` (bech32-ish charset, no host, bounded).
+ * Opened only through the same ask flow as https links; the OS decides which wallet handler runs.
+ */
+const LIGHTNING_URL_RE = /^lightning:ln[02-9ac-hj-np-z]{20,8000}$/i;
+
+export const isLightningLink: Guard<string> = safe(matches(LIGHTNING_URL_RE, MAX_AUTH_URL));
+const isExternalLinkHttps: Guard<string> = safe(matches(AUTH_URL_RE, MAX_AUTH_URL));
+
+/**
  * Security review F25: an external link main may offer to open (a Markdown link the user clicked)
  * — the same rule as a NIP-46 approval link: `https:`, an ASCII host, no user-info, no
- * whitespace / control / bidi characters, bounded.
+ * whitespace / control / bidi characters, bounded — or a Lightning invoice link.
  */
-export const isExternalLink: Guard<string> = safe(matches(AUTH_URL_RE, MAX_AUTH_URL));
+export const isExternalLink: Guard<string> = safe(
+  (v: unknown): v is string => isExternalLinkHttps(v) || isLightningLink(v),
+);
 
 /**
  * Issue #2: the first auto top-up into a mint — two distinct mint URLs (a top-up never funds a

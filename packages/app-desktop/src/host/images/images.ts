@@ -44,8 +44,14 @@ export interface ImageBytes {
   readonly type: ImageMime;
 }
 
-/** The image type the bytes actually are (magic numbers), or `null`. */
+/**
+ * The media type the bytes actually are (magic numbers), or `null`. WebVTT (captions) is
+ * recognised by its `WEBVTT` signature, BOM-tolerant — captions are fetched through this same
+ * path so they get the same hash verification and size cap (2026-12 audit L4).
+ */
 export function sniffImage(b: Uint8Array): ImageMime | null {
+  const vtt = webvtt(b);
+  if (vtt) return 'text/vtt';
   if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
   if (
     b.length >= 8 &&
@@ -72,6 +78,19 @@ export function sniffImage(b: Uint8Array): ImageMime | null {
   )
     return 'image/webp';
   return null;
+}
+
+/** `WEBVTT` at offset 0 (after an optional UTF-8 BOM), per the WebVTT spec. */
+function webvtt(b: Uint8Array): boolean {
+  let off = 0;
+  if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) off = 3;
+  const magic = [0x57, 0x45, 0x42, 0x56, 0x54, 0x54]; // "WEBVTT"
+  if (b.length < off + 6) return false;
+  for (let i = 0; i < 6; i++) if (b[off + i] !== magic[i]) return false;
+  const after = b[off + 6];
+  return (
+    after === undefined || after === 0x20 || after === 0x09 || after === 0x0d || after === 0x0a
+  );
 }
 
 function sha256Hex(b: Uint8Array): string {
@@ -179,7 +198,7 @@ export class ImageService {
       if (bytes.byteLength !== size || sha256Hex(bytes) !== sha256)
         fail('hash-mismatch', 'image hash mismatch');
       const type = sniffImage(bytes);
-      if (type === null) fail('forbidden', 'not a JPEG, PNG or WebP image');
+      if (type === null) fail('forbidden', 'not a JPEG, PNG, WebP image or WebVTT caption file');
       const id = this.newId();
       this.entries.set(id, { kind: 'bytes', img: { bytes, type } });
       this.byKey.set(key, id);
@@ -264,7 +283,8 @@ export class ImageService {
         }
         if (res.status !== 200) fail('not-found', `image request failed (${res.status})`);
         const ct = (res.contentType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-        if (!ct.startsWith('image/')) fail('forbidden', 'not an image');
+        if (!ct.startsWith('image/') && ct !== 'text/vtt' && ct !== 'application/octet-stream')
+          fail('forbidden', 'not an image or caption file');
         if (res.contentLength !== undefined && res.contentLength > MAX_IMAGE_BYTES)
           fail('forbidden', 'image larger than 5 MiB');
         const bytes = await readCapped(res.body, MAX_IMAGE_BYTES);

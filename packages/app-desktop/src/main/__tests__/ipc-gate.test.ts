@@ -167,7 +167,7 @@ describe('IPC gate — SE-1 file tokens', () => {
     );
   });
 
-  it('contracts v16: studio.probe swaps its own token, once, and asks nothing', async () => {
+  it('contracts v16: studio.probe asks like studio.upload (2026-12), token single-use', async () => {
     const h = createHarness();
     const seen: unknown[] = [];
     const gate = h.gate as unknown as {
@@ -180,19 +180,28 @@ describe('IPC gate — SE-1 file tokens', () => {
     h.files.set('/home/u/Videos/clip.mp4', fileStat('file', 1234));
     const g = await h.gate.grant(h.ev(), { v: 1, path: '/home/u/Videos/clip.mp4' });
     const token = g.ok ? (g.result as string) : '';
-    const r = await h.gate.call(h.ev(), callMsg('studio.probe', [token]));
+    // Declined at the gate: nothing reaches the host.
+    const refused = await h.gate.call(h.ev(), callMsg('studio.probe', [token]));
+    expectError(refused, 'forbidden');
+    expect(h.host.lastProbe).toBeUndefined();
+    // The question names the file the token resolved to (F7).
+    expect(seen).toEqual([
+      { wc: 1, method: 'studio.probe', file: { name: 'clip.mp4', size: 1234 } },
+    ]);
+    // Second token, gate allows: the probe runs and the token is single use.
+    gate.deps.moneyGate.confirm = () => Promise.resolve(true);
+    const g2 = await h.gate.grant(h.ev(), { v: 1, path: '/home/u/Videos/clip.mp4' });
+    const token2 = g2.ok ? (g2.result as string) : '';
+    const r = await h.gate.call(h.ev(), callMsg('studio.probe', [token2]));
     expect(r.ok).toBe(true);
     expect(h.host.lastProbe).toEqual({
       path: '/home/u/Videos/clip.mp4',
       name: 'clip.mp4',
       size: 1234,
     });
-    // Nothing is published, so nothing is asked.
-    expect(seen).toEqual([]);
-    // Single use: the upload needs a token of its own.
-    expectError(await h.gate.call(h.ev(), callMsg('studio.probe', [token])), 'file-token-invalid');
+    expectError(await h.gate.call(h.ev(), callMsg('studio.probe', [token2])), 'file-token-invalid');
     expectError(
-      await h.gate.call(h.ev(), callMsg('studio.upload', uploadArgs(token))),
+      await h.gate.call(h.ev(), callMsg('studio.upload', uploadArgs(token2))),
       'file-token-invalid',
     );
     // A raw path is never a probe's file.

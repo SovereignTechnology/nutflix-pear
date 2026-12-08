@@ -170,6 +170,38 @@ describe('MoneyPlane: the NIP-60 wallet', () => {
   });
 });
 
+describe('MoneyPlane: aggregate session budget (2026-12 audit)', () => {
+  it('refuses the 9th concurrent session', async () => {
+    const { plane } = await rig({ fund: 200 });
+    for (let i = 0; i < 8; i++) {
+      const sid = `${String.fromCharCode(0x61 + i)}${'0'.repeat(31)}` as SessionId;
+      plane.authorizeSession(sid, { core: CORE, blob: BLOB, policy: POLICY });
+    }
+    const ninth = `9${'0'.repeat(31)}` as SessionId;
+    expect(() => {
+      plane.authorizeSession(ninth, { core: CORE, blob: BLOB, policy: POLICY });
+    }).toThrow(/rate-limited/);
+  });
+
+  it('a freed slot can be re-authorised', async () => {
+    const { plane } = await rig({ fund: 200 });
+    const sids: SessionId[] = [];
+    for (let i = 0; i < 8; i++) {
+      const sid = `${String.fromCharCode(0x61 + i)}${'0'.repeat(31)}` as SessionId;
+      sids.push(sid);
+      plane.authorizeSession(sid, { core: CORE, blob: BLOB, policy: POLICY });
+    }
+    await plane.revokeSession(sids[0]!, 0);
+    expect(() => {
+      plane.authorizeSession(`9${'0'.repeat(31)}` as SessionId, {
+        core: CORE,
+        blob: BLOB,
+        policy: POLICY,
+      });
+    }).not.toThrow();
+  });
+});
+
 describe('MoneyPlane: pay.build is authorised', () => {
   it('only for a registered session, its core, its blob range, its manifest terms and its budget', async () => {
     const { plane, h } = await rig({ fund: 200 });

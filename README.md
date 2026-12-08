@@ -158,8 +158,11 @@ your `PATH` to transcode uploads (`sudo apt install ffmpeg`); the package only r
 
 ### Verify a download
 
-The files are not signed by an operating-system vendor, so your system may warn about them. Their
-integrity rests on two things published with every release:
+The files are not signed by an operating-system vendor, and there is no signed apt/rpm channel yet —
+if some repository offers "nutflix" packages other than these release files, it is not this project.
+The `.deb` also installs a setuid-root Chromium sandbox helper (`/usr/lib/nutflix/chrome-sandbox`); the
+app refuses to start without it. Your system may warn about the file; verifier beware. Integrity rests
+on two things published with every release:
 
 - `SHA256SUMS`. Check a download with `sha256sum -c SHA256SUMS --ignore-missing`. This shows the
   file is intact; it does not show who made it, because it comes from the same page.

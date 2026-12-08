@@ -194,11 +194,12 @@ export type FileToken = `nf-file:${string}`;
 export type NfMediaPlayUrl = `nf-media://play/${string}`;
 /** What `image()` resolves to and Studio thumbnail candidates are: served by main from the host. */
 export type NfMediaImgUrl = `nf-media://img/${string}`;
-export type ImageMime = 'image/jpeg' | 'image/png' | 'image/webp';
+export type ImageMime = 'image/jpeg' | 'image/png' | 'image/webp' | 'text/vtt';
 export const IMAGE_MIMES = [
   'image/jpeg',
   'image/png',
   'image/webp',
+  'text/vtt',
 ] as const satisfies readonly ImageMime[];
 
 // ---- Map-free wire shapes ---------------------------------------------------------------

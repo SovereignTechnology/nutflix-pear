@@ -21,6 +21,7 @@ export type LogEvent =
   // Issue #6 (ADR 0017): a packaged build refuses Chromium's remote-debugging switches, and
   // handles Squirrel.Windows' lifecycle launches (squirrel.ts) before anything else.
   | 'app.debug-switch-refused'
+  | 'app.user-data-dir-refused'
   // Cross-lane review (round 4): and the process-wrapper / V8 / isolation switches.
   | 'app.process-switch-refused'
   // ADR 0017 open question 11: a feature named outside the allow-list (packaged builds).
