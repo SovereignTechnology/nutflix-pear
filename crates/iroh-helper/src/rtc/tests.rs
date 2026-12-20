@@ -197,6 +197,55 @@ async fn a_browser_shaped_peer_fetches_what_is_served() {
     seeder.stop().await;
 }
 
+/// Nutflix #142 (NFX-10 §6.10): a page that offered opens an `nfx-files/1` channel beside the
+/// first, once that is open. The helper serves no start-up files: it closes that channel and
+/// the connection goes on. Another file channel, or a second channel of any other label, still
+/// drops the peer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pages_file_channel_is_closed_and_the_connection_goes_on() {
+    let dir = Dir::new("file-channel");
+    let seeder = RtcHandle::start(loopback()).await.unwrap();
+    let page = RtcHandle::start(loopback()).await.unwrap();
+    let swarm = "nfx/1/web/nfx:testnet:1:clip/720p";
+    let mut s0 = dir.file("s0", b"segment");
+    s0.id = 0;
+    seeder.serve(swarm.into(), vec![s0], false).await.unwrap();
+
+    let (p_peer, s_peer) = connect(&page, &seeder, swarm).await;
+    let mut p_events = Feed::new(&page);
+    let mut s_events = Feed::new(&seeder);
+    p_events.wait_for("open", is("open", p_peer)).await;
+    s_events.wait_for("open", is("open", s_peer)).await;
+
+    // The file channel: the seeder closes it, and the first channel serves as before.
+    page.channel(p_peer, "nfx-files/1").await.unwrap();
+    p_events
+        .wait_for("file channel closed", is("test-channel-closed", p_peer))
+        .await;
+    assert_eq!(page.get(p_peer, 0, 1024).await.unwrap(), b"segment");
+    assert_eq!(seeder.path(s_peer).await.unwrap(), Some(page.local));
+
+    // Another file channel on the same connection is a second channel.
+    page.channel(p_peer, "nfx-files/1").await.unwrap();
+    let closed = s_events.wait_for("closed", is("closed", s_peer)).await;
+    assert_eq!(closed["why"], "second-channel");
+    // The page's end goes too before the next connection: the two helpers have one socket each,
+    // so a connection left open here would send from the address the next one uses.
+    let _ = page.hangup(p_peer).await;
+    p_events.wait_for("closed", is("closed", p_peer)).await;
+
+    // So is a second channel of any other label, with no file channel before it.
+    let (p_peer, s_peer) = connect(&page, &seeder, swarm).await;
+    p_events.wait_for("open", is("open", p_peer)).await;
+    s_events.wait_for("open", is("open", s_peer)).await;
+    page.channel(p_peer, "webtorrent").await.unwrap();
+    let closed = s_events.wait_for("closed", is("closed", s_peer)).await;
+    assert_eq!(closed["why"], "second-channel");
+
+    page.stop().await;
+    seeder.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requests_are_checked_and_bounded() {
     let h = RtcHandle::start(loopback()).await.unwrap();

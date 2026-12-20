@@ -53,6 +53,9 @@ pub const MAX_RANGES: usize = 512;
 
 /// The data channel's label: what p2p-media-loader's WebTorrent client opens.
 const CHANNEL: &str = "webtorrent";
+/// The file channel's label (NFX-10 §6.10): a page that offered opens one beside the first, once
+/// that is open, to ask for a video's start-up files. The helper serves none.
+const FILE_CHANNEL: &str = "nfx-files/1";
 /// A connection's channel must be open this soon, and is closed after this long idle.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -234,6 +237,14 @@ enum Cmd {
         cmd: Command,
         reply: oneshot::Sender<Result<(), RtcError>>,
     },
+    /// Tests only: open another data channel on a peer's connection, as a page does for its
+    /// file channel (NFX-10 §6.10). When the peer closes it, a `test-channel-closed` event says so.
+    #[cfg(test)]
+    Channel {
+        peer: u32,
+        label: String,
+        reply: oneshot::Sender<Result<(), RtcError>>,
+    },
 }
 
 /// A new connection's id and the SDP to send to the other side, with how many candidates it
@@ -383,6 +394,12 @@ impl RtcHandle {
     #[cfg(test)]
     async fn raw(&self, peer: u32, cmd: Command) -> Result<(), RtcError> {
         self.call(|reply| Cmd::Raw { peer, cmd, reply }).await
+    }
+
+    #[cfg(test)]
+    async fn channel(&self, peer: u32, label: &str) -> Result<(), RtcError> {
+        let label = label.to_owned();
+        self.call(|reply| Cmd::Channel { peer, label, reply }).await
     }
 
     /// Serve `segments` in `swarm` (replacing what it served, unless `append`). Returns how
@@ -651,6 +668,11 @@ struct Peer {
     outgoing: bool,
     pending: Option<SdpPendingOffer>,
     channel: Option<ChannelId>,
+    /// The peer opened a file channel, which was closed (NFX-10 §6.10): one, never another.
+    file_channel_closed: bool,
+    /// Tests only: channels this side opened with `Cmd::Channel`.
+    #[cfg(test)]
+    extra: Vec<ChannelId>,
     joiner: p2pml::Joiner,
     /// Command messages waiting to be written.
     out: VecDeque<Vec<u8>>,
@@ -1057,6 +1079,9 @@ impl Engine {
                 outgoing,
                 pending,
                 channel: None,
+                file_channel_closed: false,
+                #[cfg(test)]
+                extra: Vec::new(),
                 joiner: p2pml::Joiner::default(),
                 out: VecDeque::new(),
                 queued: 0,
@@ -1334,6 +1359,22 @@ impl Engine {
                 };
                 let _ = reply.send(result);
             }
+            #[cfg(test)]
+            Cmd::Channel { peer, label, reply } => {
+                let result = match self.peers.get_mut(&peer) {
+                    Some(p) if p.channel.is_some() => {
+                        let config = str0m::channel::ChannelConfig {
+                            label,
+                            ..Default::default()
+                        };
+                        let id = p.rtc.direct_api().create_data_channel(config);
+                        p.extra.push(id);
+                        Ok(())
+                    }
+                    _ => Err(fail("no-peer", "no open connection")),
+                };
+                let _ = reply.send(result);
+            }
         }
     }
 
@@ -1446,8 +1487,26 @@ impl Engine {
 
     fn event(&mut self, id: u32, p: &mut Peer, e: Event, now: Instant) {
         match e {
+            // Tests only: a channel this side opened (`Cmd::Channel`) is not the peer's doing.
+            #[cfg(test)]
+            Event::ChannelOpen(ch, _) if p.extra.contains(&ch) => {}
+            #[cfg(test)]
+            Event::ChannelClose(ch) if p.extra.contains(&ch) => {
+                self.events
+                    .push(json!({"t": "test-channel-closed", "peer": id}));
+            }
             // One data channel per connection (nfx's audit, M1). A peer that opens another is
             // dropped: str0m would keep each one's state for as long as the connection lives.
+            // The one exception is the file channel (NFX-10 §6.10, nutflix #142), which a page
+            // that offered opens once the first is open, by its label. The helper serves no
+            // start-up files, so it closes that channel, and the page asks another peer or an
+            // origin; the connection goes on. One per connection: another is a second channel.
+            Event::ChannelOpen(ch, label)
+                if p.channel.is_some() && label == FILE_CHANNEL && !p.file_channel_closed =>
+            {
+                p.file_channel_closed = true;
+                p.rtc.direct_api().close_data_channel(ch);
+            }
             Event::ChannelOpen(..) if p.channel.is_some() => p.dead = Some("second-channel"),
             Event::ChannelOpen(ch, _) => {
                 p.channel = Some(ch);

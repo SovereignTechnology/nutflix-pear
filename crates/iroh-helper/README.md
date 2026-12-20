@@ -70,7 +70,8 @@ only in CI.
    it sends or accepts (an egress and ingress check), whatever str0m learned. It shows no
    private address of its own: its host candidate stays out of the SDP it hands out when private,
    a server-reflexive candidate's `raddr` is zeroed and its foundation (a hash of the base
-   address) renumbered. Data channels only (no codecs), one per connection. No TURN.
+   address) renumbered. Data channels only (no codecs), one per connection (a page's file
+   channel is closed, below). No TURN.
 
 ## Running
 
@@ -121,7 +122,7 @@ run concurrently (at most 16; one more gets `busy`), except `init`, which runs a
 
 - `init` waits up to 10 s for the home relay when relays are given. Without `secret` the node has
   a fresh key, so its id changes at every start, as nutflixd's does (`nfxd` before its 0.2.0, and
-  at the commits this repository's CI pins). Empty `relays` means no relay at all, never n0's. The
+  at the nfx 0.1.4 commit the interop runs pin). Empty `relays` means no relay at all, never n0's. The
   portmapper (UPnP, PCP, NAT-PMP) is off unless `portmapper` is true. `addrs` and every ticket name
   the relays and only global direct addresses (the rule `rtc/candidates.rs` shows the WebRTC side's
   own candidates by): a LAN, loopback, link-local or CGNAT address is never handed out unless
@@ -150,7 +151,10 @@ run concurrently (at most 16; one more gets `busy`), except `init`, which runs a
 
 One UDP socket, full ICE ([str0m](https://github.com/algesten/str0m) 0.24.1, the version and
 crypto backend nutflix's bridge builds), one data channel per connection carrying p2p-media-loader
-4.0.0's binary commands (`src/rtc/p2pml.rs`, written from the library's source). A connection
+4.0.0's binary commands (`src/rtc/p2pml.rs`, written from the library's source). A page that
+offered may open a second channel labelled `nfx-files/1` once the first is open, to ask for a
+video's start-up files (NFX-10 §6.10, nutflix #142): the helper serves none, so it closes that
+channel and the connection goes on. A connection
 belongs to one swarm, the NFX-10 §2 stream swarm id the worker gives. The `rtc-*` requests need no
 `init`; they need `rtc-init` first.
 
@@ -208,7 +212,8 @@ belongs to one swarm, the NFX-10 §2 stream swarm id the worker gives. The `rtc-
 - **Bounds:** 4 file reads at once and 64 waiting, 256 MiB of segment bytes held for uploads, 4 MiB
   of queued commands per peer, 60 requests a peer then 20/s (above it the peer is dropped), 400
   then 200/s for all (above it, `Absent`), 8 remote addresses learned per connection, one data
-  channel (a second drops the peer), error text cut to 200 bytes.
+  channel (a second drops the peer; one `nfx-files/1` channel per connection is closed instead,
+  and another drops the peer), error text cut to 200 bytes.
 
 ## Exit codes
 
