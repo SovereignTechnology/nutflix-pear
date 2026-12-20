@@ -75,6 +75,12 @@ interface SubmissionError {
   readonly text: string;
 }
 
+/** The paid-video amount as typed, and the submission it was sent as (0: edited since; round 5). */
+interface PlayAboveDraft {
+  readonly text: string;
+  readonly owner: number;
+}
+
 export function WalletSection({
   id,
   view,
@@ -256,25 +262,51 @@ export function WalletSection({
 
   // ---- paid plays (contracts v22) ---------------------------------------------------------
   const above = playConfirmAbove(view);
-  const [playAbove, setPlayAbove] = useState<string | null>(null);
   /**
-   * Review round 4: an error belongs to a submission (`seq`; an amount that does not parse, to the
-   * next one). A save that succeeds clears the errors of its own and older submissions, never a
-   * newer one's.
+   * Review rounds 4 and 5: the draft names the submission it was sent as (`owner`; 0 once edited
+   * since), and an error the submission it belongs to (`seq`; an amount that does not parse
+   * belongs to the next one). When a save ends, it clears the draft only if it still owns it, and
+   * the errors of its own and older submissions, never a newer one's. A Retry from the failure
+   * toast is the same submission again.
    */
+  const [playAbove, setPlayAbove] = useState<PlayAboveDraft | null>(null);
   const [playAboveError, setPlayAboveError] = useState<SubmissionError | null>(null);
   const playAboveSeq = useRef(0);
+  /** The submission the last save of this field carries (for a Retry, the one it retries). */
+  const playAboveQueued = useRef(0);
+  const settlePlayAbove = (seq: number, ok: boolean): void => {
+    if (!alive.current) return;
+    if (ok) {
+      setPlayAbove((cur) => (cur !== null && cur.owner === seq ? null : cur));
+      setPlayAboveError((cur) => (cur !== null && cur.seq <= seq ? null : cur));
+    } else
+      setPlayAboveError((cur) =>
+        cur !== null && cur.seq > seq
+          ? cur
+          : {
+              seq,
+              text: 'Not saved — the amount was not changed. Your amount is kept; try again.',
+            },
+      );
+  };
   const commitPlayAbove = (): void => {
     if (playAbove === null) return;
-    const parsed = parsePlayConfirmSats(playAbove);
+    const parsed = parsePlayConfirmSats(playAbove.text);
     if (!parsed.ok) {
       setPlayAboveError({ seq: playAboveSeq.current + 1, text: parsed.error });
       return;
     }
     if (pending.has('confirmPlayAboveSats')) {
-      // Review round 4: this amount is already on its way (`view` shows it before it is saved).
-      // The draft stays: that save clears it, or it is kept for a retry if the save fails.
-      if (parsed.value === above) return;
+      if (parsed.value === above) {
+        // This amount is already on its way (`view` shows the last save queued). The draft joins
+        // that save: it is cleared when the save succeeds and kept for a retry if it fails. An
+        // error about an amount typed since (one that did not parse) no longer applies.
+        const owner = playAboveQueued.current;
+        const latest = playAboveSeq.current;
+        setPlayAbove((cur) => (cur === null ? cur : { text: cur.text, owner }));
+        setPlayAboveError((cur) => (cur !== null && cur.seq > latest ? null : cur));
+        return;
+      }
     } else if (parsed.value === playConfirmAbove(saved)) {
       // The saved amount, and nothing on its way: nothing to save or retry.
       setPlayAbove(null);
@@ -282,27 +314,22 @@ export function WalletSection({
       return;
     }
     const seq = ++playAboveSeq.current;
-    const submitted = playAbove;
+    playAboveQueued.current = seq;
+    setPlayAbove({ text: playAbove.text, owner: seq });
     setPlayAboveError(null);
     // Raising it is asked in a dialog outside this screen; declined, nothing is saved.
     void save({
       field: 'confirmPlayAboveSats',
       label: PLAY_CONFIRM_LABEL,
       patch: () => ({ confirmPlayAboveSats: parsed.value as Sats }),
+      onRetry: (outcome) => {
+        playAboveQueued.current = seq;
+        void outcome.then((ok) => {
+          settlePlayAbove(seq, ok);
+        });
+      },
     }).then((ok) => {
-      if (!alive.current) return;
-      if (ok) {
-        setPlayAbove((cur) => (cur === submitted ? null : cur));
-        setPlayAboveError((cur) => (cur !== null && cur.seq <= seq ? null : cur));
-      } else
-        setPlayAboveError((cur) =>
-          cur !== null && cur.seq > seq
-            ? cur
-            : {
-                seq,
-                text: 'Not saved — the amount was not changed. Your amount is kept; try again.',
-              },
-        );
+      settlePlayAbove(seq, ok);
     });
   };
 
@@ -557,13 +584,13 @@ export function WalletSection({
                 inputMode="numeric"
                 autoComplete="off"
                 className="nf-settings__input nf-settings__input--number"
-                value={playAbove ?? String(above)}
+                value={playAbove?.text ?? String(above)}
                 aria-invalid={playAboveError !== null || undefined}
                 aria-describedby={
                   playAboveError !== null ? `${playAboveId}-error` : `${playAboveId}-hint`
                 }
                 onChange={(e) => {
-                  setPlayAbove(e.currentTarget.value);
+                  setPlayAbove({ text: e.currentTarget.value, owner: 0 });
                 }}
                 onBlur={commitPlayAbove}
                 onKeyDown={(e) => {

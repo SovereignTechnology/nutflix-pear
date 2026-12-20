@@ -29,6 +29,12 @@ export interface SaveSpec {
    * `seeder.setEnabled`). Resolves to the confirmed settings.
    */
   readonly write?: (patch: Partial<Settings>, base: Settings) => Promise<Settings>;
+  /**
+   * Review round 5 (pear #196): the failure toast's Retry queued this write again; `outcome` is
+   * how that retry ends (`true` once confirmed), so the control that made it can clear or keep
+   * its own error. Called again for a retry of the retry.
+   */
+  readonly onRetry?: (outcome: Promise<boolean>) => void;
 }
 
 interface Op extends SaveSpec {
@@ -172,13 +178,15 @@ export function useSettingsStore(
             label: op.label,
             patch: op.patch,
             ...(op.write ? { write: op.write } : {}),
+            ...(op.onRetry ? { onRetry: op.onRetry } : {}),
           };
           const notice: FailureNotice = {
             id: `settings-save-${String(op.id)}`,
             title: `Could not save ${op.label}`,
             description: describeSaveError(failure),
             retry: () => {
-              void enqueueRef.current(retrySpec);
+              const outcome = enqueueRef.current(retrySpec);
+              notify(() => retrySpec.onRetry?.(outcome));
             },
           };
           notify(() => {

@@ -1565,15 +1565,22 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
    * saved; rejecting would make the screen show the old value).
    */
   async updateSettings(patch: Partial<Settings>): Promise<Settings> {
-    const prev = this.o.settings.get();
     let next: Settings;
     try {
-      next = await this.o.settings.update(patch);
+      // Round 5 (pear #196): the worker hears about a change inside the store's turn, compared
+      // with the settings that save replaced, so a late enable queued before a stop can never
+      // reach the worker after it.
+      next = await this.o.settings.update(patch, (now, was) => this.pushSettings(now, was));
     } catch (e) {
       if (e instanceof TypeError) fail('invalid-argument', 'invalid settings');
       this.log.error('settings could not be saved');
       fail('internal', 'settings could not be saved');
     }
+    return next;
+  }
+
+  /** What a settings save changes for the worker and the mesh (`SettingsStore.update`'s `then`). */
+  private async pushSettings(next: Settings, prev: Settings): Promise<void> {
     if (
       next.seeding.enabled !== prev.seeding.enabled ||
       next.seeding.diskCapBytes !== prev.seeding.diskCapBytes
@@ -1604,7 +1611,6 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     }
     // #89: signaling follows WebRTC on or off (a change of relays is read at the next tick).
     this.applyMesh();
-    return next;
   }
 
   // ---- live ------------------------------------------------------------------------------

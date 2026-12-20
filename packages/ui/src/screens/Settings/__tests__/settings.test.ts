@@ -619,6 +619,104 @@ describe('Settings — the amount above which a paid video asks first (contracts
     expect(above.value).toBe('lots');
     expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('whole numbers');
   });
+
+  it('review round 5: an amount that did not parse, corrected to the one on its way, drops its error and joins that save', async () => {
+    const adapter = adapterWith();
+    const real = adapter.updateSettings.bind(adapter);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((res) => {
+      release = res;
+    });
+    const update = vi
+      .spyOn(adapter, 'updateSettings')
+      .mockImplementationOnce(async (p) => {
+        await held;
+        return real(p);
+      })
+      .mockImplementation(real);
+    const { r } = await ready(adapter);
+    const above = input(r, '-mints-play-above');
+    type(above, '20000');
+    enter(above);
+    await flush();
+    type(above, 'lots');
+    enter(above);
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('whole numbers');
+    type(above, '20000');
+    blur(above);
+    expect(r.all(`[id="${above.id}-error"]`)).toHaveLength(0);
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(update).toHaveBeenCalledTimes(1); // no second save of the same amount
+    expect(r.all(`[id="${above.id}-error"]`)).toHaveLength(0);
+    expect(above.value).toBe('20000');
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(20_000);
+  });
+
+  it('review round 5: a save clears only the draft it was sent as, never a newer one with the same text', async () => {
+    const adapter = adapterWith();
+    const real = adapter.updateSettings.bind(adapter);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((res) => {
+      release = res;
+    });
+    vi.spyOn(adapter, 'updateSettings')
+      .mockImplementationOnce(async (p) => {
+        await held;
+        return real(p);
+      })
+      .mockImplementationOnce(real)
+      .mockImplementationOnce(() => Promise.reject(new Error('timeout')))
+      .mockImplementation(real);
+    const { r } = await ready(adapter);
+    const above = input(r, '-mints-play-above');
+    type(above, '20000');
+    enter(above); // held
+    type(above, '30000');
+    enter(above); // saved
+    type(above, '20000');
+    enter(above); // fails
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await flush();
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(30_000);
+    expect(above.value).toBe('20000'); // the failed amount, kept for a retry
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('Your amount is kept');
+  });
+
+  it('review round 5: Retry on the failure toast clears the field error once it saves; a newer error stays', async () => {
+    const adapter = adapterWith();
+    const update = vi.spyOn(adapter, 'updateSettings').mockRejectedValueOnce(new Error('timeout'));
+    const { r } = await ready(adapter);
+    const above = input(r, '-mints-play-above');
+    type(above, '20000');
+    enter(above);
+    await flush();
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('Your amount is kept');
+    click(r.get('.nf-toast__action'));
+    await flush();
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(r.all(`[id="${above.id}-error"]`)).toHaveLength(0);
+    expect(above.value).toBe('20000');
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(20_000);
+    // Failed again; an amount that does not parse typed after it; then the Retry saves.
+    update.mockRejectedValueOnce(new Error('timeout'));
+    type(above, '30000');
+    enter(above);
+    await flush();
+    type(above, 'lots');
+    enter(above);
+    click(r.get('.nf-toast__action'));
+    await flush();
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(30_000);
+    expect(above.value).toBe('lots');
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('whole numbers');
+  });
 });
 
 describe('Settings — seeding, playback, appearance', () => {

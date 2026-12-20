@@ -91,7 +91,17 @@ export interface ConfirmPrompt {
 export type GateDecision =
   | { readonly kind: 'allow' }
   | { readonly kind: 'refuse'; readonly reason: string }
-  | { readonly kind: 'ask'; readonly prompt: ConfirmPrompt };
+  | {
+      readonly kind: 'ask';
+      readonly prompt: ConfirmPrompt;
+      /**
+       * Review round 5 (pear #196): exactly what a settings question asks the user to allow,
+       * built from the full values in order-free form, never from the dialog's clipped text. A
+       * confirmed settings change is posted without a new question only while its key is the
+       * same (`ipc-gate.ts`); a question without one is always asked again.
+       */
+      readonly key?: string;
+    };
 
 export interface MoneyGate {
   /** `true` = relay the call; `false` = answer `forbidden`. Must never throw. */
@@ -203,6 +213,14 @@ const NFX_SEEDING_LINE =
 
 type NfxValue = NonNullable<SettingsValue['nfx']>;
 
+/** One thing a settings question allows, in full (review round 5): a name and exact values. */
+type Fact = readonly [string, unknown];
+
+/** A copy in code-unit order: the same values in any order give the same key. */
+function sorted(xs: readonly string[]): string[] {
+  return [...xs].sort();
+}
+
 /** Free videos are seeded over NFX (contracts v21, as the host reads it: `seed` absent = on). */
 function nfxSeeds(nfx: NfxValue | undefined): boolean {
   return nfx?.enabled === true && nfx.seed !== false;
@@ -236,18 +254,25 @@ const HOST_HAS_WEBRTC_HELPER = true;
  * relays); switching NFX or WebRTC on makes lists that did not change reached; NFX off reaches
  * nothing. `known` undefined: every server the patch would have NFX reach is named.
  */
-function describeNfxPatch(nfx: NfxValue, known: SettingsValue | undefined): string[] {
+function describeNfxPatch(
+  nfx: NfxValue,
+  known: SettingsValue | undefined,
+  facts: Fact[],
+): string[] {
   const lines: string[] = [];
-  if (nfxSeeds(nfx) && (known === undefined || !nfxSeeds(known.nfx))) lines.push(NFX_SEEDING_LINE);
+  if (nfxSeeds(nfx) && (known === undefined || !nfxSeeds(known.nfx))) {
+    lines.push(NFX_SEEDING_LINE);
+    facts.push(['nfx-seeding', true]);
+  }
   const was = nfxEndpoints(known?.nfx, HOST_HAS_WEBRTC_HELPER);
   const will = nfxEndpoints(nfx, HOST_HAS_WEBRTC_HELPER);
   const added: string[] = [];
   for (const [field, label] of NFX_SERVERS) {
     const before = new Set<string>(known === undefined ? [] : was[field]);
-    for (const url of will[field]) {
-      if (before.has(url)) continue;
+    const urls = will[field].filter((url) => !before.has(url));
+    for (const url of urls)
       added.push(`  ${known === undefined ? '=' : '+'} ${label} ${clip(url)}`);
-    }
+    if (urls.length > 0) facts.push([`nfx ${field}`, sorted(urls)]);
   }
   if (added.length > 0) {
     const head =
@@ -277,9 +302,14 @@ export function describeSettingsPatch(
   known: SettingsValue | undefined,
 ): GateDecision {
   const lines: string[] = [];
+  // Review round 5: what each line allows, in full (the dialog clips URLs and shows a mint's host).
+  const facts: Fact[] = [['baseline', known === undefined ? 'unread' : 'read']];
   let money = false;
-  if (patch.seeding?.enabled === true && known?.seeding.enabled !== true) lines.push(SEEDING_LINE);
-  if (patch.nfx !== undefined) lines.push(...describeNfxPatch(patch.nfx, known));
+  if (patch.seeding?.enabled === true && known?.seeding.enabled !== true) {
+    lines.push(SEEDING_LINE);
+    facts.push(['seeding', true]);
+  }
+  if (patch.nfx !== undefined) lines.push(...describeNfxPatch(patch.nfx, known, facts));
   if (patch.relays !== undefined) {
     const key = (r: {
       readonly url: string;
@@ -289,6 +319,7 @@ export function describeSettingsPatch(
       `${r.url} (${r.read ? 'read' : ''}${r.read && r.write ? '+' : ''}${r.write ? 'write' : ''})`;
     if (known === undefined) {
       const listed = patch.relays.map((r) => `  = ${clip(r.url)}`);
+      facts.push(['relays', sorted(patch.relays.map(key))]);
       lines.push(
         `Set the relays this app talks to (the current list could not be read) — every relay you list sees your IP and your read/write filters:\n${
           listed.length > 0 ? listed.join('\n') : '  (none: the app would talk to no relay)'
@@ -297,15 +328,19 @@ export function describeSettingsPatch(
     } else {
       const before = new Map(known.relays.map((r) => [key(r), r.url]));
       const after = new Set(patch.relays.map(key));
-      const added = patch.relays.filter((r) => !before.has(key(r))).map((r) => clip(r.url));
-      const removed = known.relays.filter((r) => !after.has(key(r))).map((r) => clip(r.url));
-      if (added.length > 0 || removed.length > 0)
+      const adds = patch.relays.filter((r) => !before.has(key(r)));
+      const removes = known.relays.filter((r) => !after.has(key(r)));
+      const added = adds.map((r) => clip(r.url));
+      const removed = removes.map((r) => clip(r.url));
+      if (added.length > 0 || removed.length > 0) {
+        facts.push(['relays +', sorted(adds.map(key))], ['relays -', sorted(removes.map(key))]);
         lines.push(
           `Change the relays this app talks to — every relay you list sees your IP and your read/write filters:\n${[
             ...added.map((u) => `  + ${u}`),
             ...removed.map((u) => `  − ${u}`),
           ].join('\n')}`,
         );
+      }
     }
   }
   if (patch.defaultMints !== undefined) {
@@ -313,6 +348,7 @@ export function describeSettingsPatch(
     const added = patch.defaultMints.filter((m) => !before.has(m));
     if (added.length > 0) {
       money = true;
+      facts.push(['mints +', sorted(added)]);
       lines.push(
         `Trust ${added.length === 1 ? 'this mint' : `these ${String(added.length)} mints`} with your sats:\n${added.map((m) => `  • ${clip(m)}`).join('\n')}`,
       );
@@ -332,6 +368,7 @@ export function describeSettingsPatch(
       was.amountSats !== top.amountSats
     ) {
       money = true;
+      facts.push(['auto top-up', [top.belowSats, top.fromMint, top.amountSats ?? null]]);
       lines.push(
         `Top up automatically: whenever a trusted mint you pay from falls below ${sats(top.belowSats)}, move ${sats(amount)} there from ${host(top.fromMint)} — at most ${sats(LIMITS.maxAutoTopUpSatsPerDay)} in any 24 hours, Lightning fees included. The first top-up into each mint asks you first; later ones run without asking.`,
       );
@@ -345,6 +382,7 @@ export function describeSettingsPatch(
       known === undefined ? 0 : (known.confirmPlayAboveSats ?? DEFAULT_PLAY_CONFIRM_ABOVE_SATS);
     if (above > was) {
       money = true;
+      facts.push(['play without asking up to', [above, was]]);
       lines.push(
         `Start paid videos without asking when a play may cost up to ${sats(above)} (${known === undefined ? 'the current amount could not be read' : `now ${sats(was)}`}). Above it, Nutflix still asks first.`,
       );
@@ -361,6 +399,7 @@ export function describeSettingsPatch(
       detail: lines.join('\n\n'),
       confirmLabel: 'Change settings',
     },
+    key: JSON.stringify(facts),
   };
 }
 

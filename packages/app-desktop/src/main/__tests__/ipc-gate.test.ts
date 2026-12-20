@@ -684,6 +684,41 @@ describe('IPC gate — money gate (Stage 2 hook)', () => {
     expect((await a.settings()).defaultMints).toEqual(both);
   });
 
+  it('round 5: consent is reused for exactly the same servers, never for the same dialog text', async () => {
+    const h = createHarness();
+    const a = h.host.adapter;
+    // Two scoped relays that read the same in the dialog: they differ only past its 80-character clip.
+    const stem = `wss://relay.example.com/${'x'.repeat(90)}`;
+    const A = `${stem}/a`;
+    const B = `${stem}/b`;
+    const nfx = (scopedRelays: string[]): never =>
+      ({
+        enabled: true,
+        network: 'nfx:testnet:1',
+        seed: false,
+        webrtc: false,
+        scopedRelays,
+      }) as never;
+    await a.updateSettings({ nfx: nfx([B]) });
+    const asked: string[] = [];
+    const gate = h.gate as unknown as { deps: { moneyGate: MoneyGate } };
+    gate.deps.moneyGate = createMoneyGate({
+      devMocks: false,
+      ask: async (_wc, p) => {
+        asked.push(p.detail);
+        // While the first question (about A) is open, another window swaps B for A.
+        if (asked.length === 1) await a.updateSettings({ nfx: nfx([A]) });
+        return true;
+      },
+    });
+    const both = h.gate.call(h.ev(), callMsg('updateSettings', [{ nfx: nfx([A, B]) }]));
+    expect((await both).ok).toBe(true);
+    // Judged again, the change now adds B: the same text as the question about A, asked anyway.
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toBe(asked[0]);
+    expect((await a.settings()).nfx?.scopedRelays).toEqual([A, B]);
+  });
+
   it('round 2: a change the host leaves unanswered gives up the turn after its time; until it is answered, later ones are judged as if nothing were known', async () => {
     const h = createHarness({ settingsAnswerMs: 20 });
     const a = h.host.adapter;

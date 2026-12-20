@@ -437,6 +437,47 @@ describe('2026-12 review, round 4: NFX servers judged as the host reaches them',
   });
 });
 
+describe('2026-12 review, round 5: the key of a question is its full values, never its clipped text', () => {
+  const NET = { network: 'nfx:testnet:1', enabled: true, seed: false, webrtc: false } as const;
+  const stem = `wss://relay.example.com/${'x'.repeat(90)}`;
+  const A = `${stem}/a`;
+  const B = `${stem}/b`;
+  const known = (scopedRelays: string[]): never =>
+    ({ ...SETTINGS, nfx: { ...NET, scopedRelays } }) as never;
+  const patch = (scopedRelays: string[]): never => ({ nfx: { ...NET, scopedRelays } }) as never;
+  const ask = (d: ReturnType<typeof describeSettingsPatch>): { detail: string; key: string } => {
+    if (d.kind !== 'ask' || d.key === undefined) throw new Error('expected a settings question');
+    return { detail: d.prompt.detail, key: d.key };
+  };
+
+  it('two servers of one role that read the same past the clip get different keys', () => {
+    const forA = ask(describeSettingsPatch(patch([A, B]), known([B])));
+    const forB = ask(describeSettingsPatch(patch([A, B]), known([A])));
+    expect(forA.detail).toBe(forB.detail); // the dialog cannot tell them apart...
+    expect(forA.key).not.toBe(forB.key); // ...the key can
+    expect(forA.key).toContain(A);
+  });
+
+  it('the same additions give the same key, in any order', () => {
+    const C = 'wss://c.example.com';
+    expect(ask(describeSettingsPatch(patch([A, B]), known([B]))).key).toBe(
+      ask(describeSettingsPatch(patch([A, B]), known([B]))).key,
+    );
+    expect(ask(describeSettingsPatch(patch([A, C]), known([]))).key).toBe(
+      ask(describeSettingsPatch(patch([C, A]), known([]))).key,
+    );
+  });
+
+  it('two mints on one host read the same in the top-up line; the key tells them apart', () => {
+    const top = (fromMint: string): never =>
+      ({ autoTopUp: { belowSats: 500, fromMint, amountSats: 2_000 } }) as never;
+    const one = ask(describeSettingsPatch(top('https://mint.example.com/one'), SETTINGS));
+    const two = ask(describeSettingsPatch(top('https://mint.example.com/two'), SETTINGS));
+    expect(one.detail).toBe(two.detail);
+    expect(one.key).not.toBe(two.key);
+  });
+});
+
 describe('describeUpload (F7)', () => {
   it('names the file main resolved, strips control and bidi-override characters, bounds the length', () => {
     const d = describeUpload({ name: 'holiday‮gpj.exe\u0007', size: 3 * 1024 * 1024 });

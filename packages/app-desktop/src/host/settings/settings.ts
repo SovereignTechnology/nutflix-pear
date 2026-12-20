@@ -222,11 +222,30 @@ export class SettingsStore {
    * patch into the settings the update before it LEFT, never into a snapshot taken while that one
    * was still being written — which would put back, with an unrelated patch, a change the user had
    * just approved (seeding switched on, then a theme change saving it off again).
+   *
+   * Round 5: `then` runs in the same turn, once the save is done, with the settings before and
+   * after it — so what follows a save (the adapter's worker updates) happens in save order too,
+   * compared with the settings this save replaced, never with a snapshot from the call. A `then`
+   * that throws is logged; the save stands.
    */
-  async update(patch: Partial<Settings>): Promise<Settings> {
+  async update(
+    patch: Partial<Settings>,
+    then?: (next: Settings, prev: Settings) => Promise<void>,
+  ): Promise<Settings> {
     if (!isSettingsPatch(patch)) throw new TypeError('invalid settings patch');
     // Queued at the call, in call order (this runs before the first await).
-    const run = this.turn.then(() => this.apply(patch));
+    const run = this.turn.then(async () => {
+      const prev = this.current;
+      const next = await this.apply(patch);
+      if (then !== undefined) {
+        try {
+          await then(next, prev);
+        } catch {
+          this.log.warn('what follows a settings save failed');
+        }
+      }
+      return next;
+    });
     this.turn = run.catch(() => undefined);
     return await run;
   }

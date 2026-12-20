@@ -53,13 +53,7 @@ import { wireError } from '../ipc/errors.js';
 import type { FileTokenRegistry } from './file-tokens.js';
 import type { Logger } from './log.js';
 import { silentLogger } from './log.js';
-import type {
-  ConfirmPrompt,
-  ConfirmRequest,
-  GateDecision,
-  MoneyGate,
-  MoneyRequest,
-} from './money-gate.js';
+import type { ConfirmRequest, GateDecision, MoneyGate, MoneyRequest } from './money-gate.js';
 import { describe as judge, isMoneyMethod } from './money-gate.js';
 import { isAppUrl } from './schemes.js';
 
@@ -123,14 +117,14 @@ export const SETTINGS_ANSWER_MS = 10_000;
 /** How many questions one settings change may take while the settings keep moving under it. */
 export const SETTINGS_ASK_ROUNDS = 3;
 
-function samePrompt(a: ConfirmPrompt, b: ConfirmPrompt | undefined): boolean {
-  if (b === undefined) return false;
-  return (
-    a.title === b.title &&
-    a.message === b.message &&
-    a.detail === b.detail &&
-    a.confirmLabel === b.confirmLabel
-  );
+/**
+ * Review round 5 (pear #196): whether `d` asks for exactly what the user just confirmed. Judged by
+ * the decision's key, built from the full values (`describeSettingsPatch`), never by the dialog's
+ * text, which clips URLs: two servers that differ only past the clip read the same. A question
+ * without a key is never taken as confirmed.
+ */
+function sameConsent(key: string | undefined, confirmed: string | undefined): boolean {
+  return key !== undefined && key === confirmed;
 }
 
 function fail(id: number, error: WireError): ReplyMsg {
@@ -423,11 +417,11 @@ export class IpcGate {
    * settings are read and the change is judged against them: one that widens nothing is posted at
    * once; one that needs a question leaves the turn while the user is asked, then comes back for
    * a new turn and is judged again against the settings as they are THEN — posted if it now needs
-   * no question, or the very question the user just confirmed; asked again otherwise, at most
-   * `SETTINGS_ASK_ROUNDS` times in all.
+   * no question, or asks for exactly what the user just confirmed (the same key, round 5); asked
+   * again otherwise, at most `SETTINGS_ASK_ROUNDS` times in all.
    */
   private async relaySettings(st: WcState, msg: SettingsCall): Promise<void> {
-    let confirmed: ConfirmPrompt | undefined;
+    let confirmed: string | undefined;
     for (let asked = 0; ; asked += 1) {
       const prior = confirmed;
       const ask = await this.inSettingsTurn(() => this.settingsStep(st, msg, prior));
@@ -442,7 +436,7 @@ export class IpcGate {
         this.settle(st, msg.id, fail(msg.id, wireError('forbidden', 'not confirmed')));
         return;
       }
-      confirmed = ask.prompt;
+      confirmed = ask.key;
     }
   }
 
@@ -453,8 +447,8 @@ export class IpcGate {
   private async settingsStep(
     st: WcState,
     msg: SettingsCall,
-    confirmed: ConfirmPrompt | undefined,
-  ): Promise<{ question: ConfirmRequest; prompt: ConfirmPrompt } | undefined> {
+    confirmed: string | undefined,
+  ): Promise<{ question: ConfirmRequest; key: string | undefined } | undefined> {
     if (!st.calls.has(msg.id)) return undefined; // the page went away while it waited
     const read = await this.readSettings(st.wc.id);
     if (!st.calls.has(msg.id)) return undefined;
@@ -474,7 +468,7 @@ export class IpcGate {
       this.settle(st, msg.id, fail(msg.id, wireError('forbidden', 'not confirmed')));
       return undefined;
     }
-    if (d.kind === 'ask' && !samePrompt(d.prompt, confirmed)) return { question, prompt: d.prompt };
+    if (d.kind === 'ask' && !sameConsent(d.key, confirmed)) return { question, key: d.key };
     await this.postSettings(st, msg);
     return undefined;
   }
