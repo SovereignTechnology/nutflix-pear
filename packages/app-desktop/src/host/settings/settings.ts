@@ -111,6 +111,8 @@ const SETTINGS_KEYS: readonly (keyof Settings)[] = [
   'loadRemoteImages',
   'theme',
   'autoTopUp',
+  // Contracts v22 (pear #196): a paid play above this many sats asks first.
+  'confirmPlayAboveSats',
   'nfx',
   'publishSizes',
   // Contracts v21 (ADR 0027): absent = a history is kept; the notices the user has dismissed.
@@ -228,6 +230,8 @@ export class SettingsStore {
   private readonly log: Logger;
   private current: Settings = DEFAULT_SETTINGS;
   private readonly listeners = new Set<(next: Settings, prev: Settings) => void>();
+  /** The updates run one at a time, each from the settings the previous one left (`update`). */
+  private turn: Promise<unknown> = Promise.resolve();
 
   constructor(userData: string, log: Logger) {
     this.log = log.child('settings');
@@ -248,9 +252,21 @@ export class SettingsStore {
   /**
    * Validates `patch`, merges it, persists atomically, then notifies listeners. A persist
    * failure rejects and leaves the in-memory settings unchanged.
+   *
+   * 2026-12 review, round 3: the whole read-merge-save runs one update at a time. Each merges its
+   * patch into the settings the update before it LEFT, never into a snapshot taken while that one
+   * was still being written — which would put back, with an unrelated patch, a change the user had
+   * just approved (seeding switched on, then a theme change saving it off again).
    */
   async update(patch: Partial<Settings>): Promise<Settings> {
     if (!isSettingsPatch(patch)) throw new TypeError('invalid settings patch');
+    // Queued at the call, in call order (this runs before the first await).
+    const run = this.turn.then(() => this.apply(patch));
+    this.turn = run.catch(() => undefined);
+    return await run;
+  }
+
+  private async apply(patch: Partial<Settings>): Promise<Settings> {
     const prev = this.current;
     const next: Settings = { ...prev, ...patch };
     await this.file.save({ v: FILE_V, settings: next });

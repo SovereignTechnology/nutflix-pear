@@ -489,6 +489,38 @@ describe('Settings — auto top-up amount (issue #2)', () => {
   });
 });
 
+describe('Settings — the amount above which a paid video asks first (contracts v22)', () => {
+  it('shows the default 10,000, saves 0 and the max, refuses past the max and non-numbers', async () => {
+    const adapter = adapterWith();
+    const update = vi.spyOn(adapter, 'updateSettings');
+    const { r } = await ready(adapter);
+    const s = section(r, 'Mints and top-up');
+    const above = input(r, '-mints-play-above');
+    expect(above.value).toBe('10000');
+    expect(s.textContent).toContain('0 asks before every paid video');
+    type(above, '10,000,001');
+    enter(above);
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('between 0 and 10,000,000');
+    type(above, 'lots');
+    enter(above);
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('whole numbers');
+    expect(update).not.toHaveBeenCalled();
+    type(above, '0');
+    enter(above);
+    await flush();
+    expect(update.mock.calls[0]![0]).toEqual({ confirmPlayAboveSats: 0 });
+    type(above, '10,000,000');
+    enter(above);
+    await flush();
+    expect(update.mock.calls[1]![0]).toEqual({ confirmPlayAboveSats: 10_000_000 });
+  });
+
+  it('shows the stored amount', async () => {
+    const { r } = await ready(adapterWith({}, { confirmPlayAboveSats: 2_500 as never }));
+    expect(input(r, '-mints-play-above').value).toBe('2500');
+  });
+});
+
 describe('Settings — seeding, playback, appearance', () => {
   it('switches the live seeder through seeder.setEnabled (not updateSettings)', async () => {
     const adapter = adapterWith();

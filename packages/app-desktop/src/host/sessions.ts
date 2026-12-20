@@ -283,6 +283,11 @@ function sessionClosed(): Error {
 export interface OpeningSession {
   /** The owner went away (`closeOwner`) since the open began: register nothing for it. */
   gone(): boolean;
+  /**
+   * Aborted when the owner goes away (round 3): what the open holds meanwhile — its paid-session
+   * slot, its price question — is given back then, not when the step it waits on ends.
+   */
+  readonly signal: AbortSignal;
   /** The open finished, either way. Idempotent. */
   done(): void;
 }
@@ -295,14 +300,15 @@ export class SessionRegistry {
    * so an open that outlives its page never registers a session — nor keeps its paid slot — for
    * a page that is no longer there.
    */
-  private readonly opening = new Set<{ readonly owner: number; gone: boolean }>();
+  private readonly opening = new Set<{ readonly owner: number; readonly gone: AbortController }>();
 
   /** An open for `owner` begins; see `OpeningSession`. */
   beginOpen(owner: number): OpeningSession {
-    const entry = { owner, gone: false };
+    const entry = { owner, gone: new AbortController() };
     this.opening.add(entry);
     return {
-      gone: () => entry.gone,
+      gone: () => entry.gone.signal.aborted,
+      signal: entry.gone.signal,
       done: () => {
         this.opening.delete(entry);
       },
@@ -345,7 +351,7 @@ export class SessionRegistry {
 
   /** `wc-gone`: close every session of `owner`, and mark its opens still in progress. */
   async closeOwner(owner: number): Promise<void> {
-    for (const o of this.opening) if (o.owner === owner) o.gone = true;
+    for (const o of this.opening) if (o.owner === owner) o.gone.abort();
     await Promise.all(this.ofOwner(owner).map((s) => s.closeAsync()));
   }
 

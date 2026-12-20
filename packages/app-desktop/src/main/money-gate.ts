@@ -5,9 +5,11 @@
  *   - moves sats out: `wallet.melt`, `seeder.melt`, `nutzap` (`MONEY_METHODS`; a nutzap is also
  *     capped at `MAX_NUTZAP_SATS` — a compromised renderer does not get to ask for absurd amounts);
  *   - widens where money may go: an `updateSettings` patch that adds trusted mints, turns an
- *     auto top-up on (F4/F8), enables seeding (the paid seeder, or free videos over NFX), changes
- *     the relays the app talks to, or adds a server NFX reaches; and `seeder.setEnabled(true)`,
- *     the other way to switch seeding on. Each is judged against the host's CURRENT settings,
+ *     auto top-up on (F4/F8), raises the amount a paid play may cost without asking
+ *     (`confirmPlayAboveSats`, contracts v22), enables seeding (the paid seeder, or free videos
+ *     over NFX), changes the relays the app talks to, or adds a server NFX reaches; and
+ *     `seeder.setEnabled(true)`, the other way to switch seeding on. Each is judged against the
+ *     host's CURRENT settings,
  *     which the IPC gate reads under its settings turn (`ipc-gate.ts`); settings it could not
  *     read are never taken for empty ones;
  *   - reads a file: `studio.probe`, naming it the way `studio.upload` does (F7 — a compromised
@@ -24,7 +26,7 @@
  * (`studio.upload`, `studio.probe`) or sign-out.
  */
 import type { Method, MethodTable } from '../ipc/protocol.js';
-import { LIMITS } from '../ipc/protocol.js';
+import { DEFAULT_PLAY_CONFIRM_ABOVE_SATS, LIMITS } from '../ipc/protocol.js';
 
 export const MONEY_METHODS = ['wallet.melt', 'seeder.melt', 'nutzap'] as const;
 
@@ -117,7 +119,7 @@ function bytes(n: number): string {
 }
 
 /** Shorten an untrusted string for a dialog line (no control characters, bounded). */
-function clip(s: string, max = 80): string {
+export function clip(s: string, max = 80): string {
   // eslint-disable-next-line no-control-regex -- stripping control characters is the point
   const clean = s.replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, '');
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
@@ -318,6 +320,19 @@ export function describeSettingsPatch(
       money = true;
       lines.push(
         `Top up automatically: whenever a trusted mint you pay from falls below ${sats(top.belowSats)}, move ${sats(amount)} there from ${host(top.fromMint)} — at most ${sats(LIMITS.maxAutoTopUpSatsPerDay)} in any 24 hours, Lightning fees included. The first top-up into each mint asks you first; later ones run without asking.`,
+      );
+    }
+  }
+  // Round 3 (pear #196): plays up to this amount start without asking, so RAISING it is a money
+  // setting; lowering it is never asked. Settings that could not be read count as 0, the lowest.
+  const above = patch.confirmPlayAboveSats;
+  if (above !== undefined) {
+    const was =
+      known === undefined ? 0 : (known.confirmPlayAboveSats ?? DEFAULT_PLAY_CONFIRM_ABOVE_SATS);
+    if (above > was) {
+      money = true;
+      lines.push(
+        `Start paid videos without asking when a play may cost up to ${sats(above)} (${known === undefined ? 'the current amount could not be read' : `now ${sats(was)}`}). Above it, Nutflix still asks first.`,
       );
     }
   }

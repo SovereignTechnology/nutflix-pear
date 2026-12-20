@@ -6,9 +6,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { NfxSettings, RelayUrl, UnixSeconds } from '@sovit/core';
+import type { NfxSettings, RelayUrl, Sats, UnixSeconds } from '@sovit/core';
 import type { signer as signerMod } from '@sovit/core';
-import { nostr } from '@sovit/core';
+import { PLAY_CONFIRM_MAX_SATS, nostr } from '@sovit/core';
 
 import type { HostOut } from '../../../ipc/protocol.js';
 import type { HostFlags } from '../../flags.js';
@@ -65,6 +65,12 @@ export interface RigOptions {
   readonly nfx?: NfxSettings;
   /** #89: a path for the iroh helper, as a packaged build has (the fake worker never runs it). */
   readonly irohHelper?: string;
+  /**
+   * Contracts v22: `Settings.confirmPlayAboveSats` at start. Default here: the HIGHEST amount, so a
+   * suite that plays with a real wallet is not asked about the price unless it sets one (the
+   * app's own default is `PLAY_CONFIRM_DEFAULT_SATS`).
+   */
+  readonly confirmPlayAboveSats?: Sats;
 }
 
 /** Polls `check` every few ms until it returns a value, or fails with `what` after `ms`. */
@@ -126,6 +132,7 @@ export async function rig(o: RigOptions = {}): Promise<Rig> {
       { url: RELAY_B, read: true, write: false },
     ],
     ...(o.nfx === undefined ? {} : { nfx: o.nfx }),
+    confirmPlayAboveSats: o.confirmPlayAboveSats ?? (PLAY_CONFIRM_MAX_SATS as Sats),
   });
   return {
     host,

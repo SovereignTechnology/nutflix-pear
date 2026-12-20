@@ -65,7 +65,14 @@ import type {
   WalletChangeEvent,
   WalletHistoryEntry,
 } from '@sovit/core';
-import { MAX_IMAGE_BYTES, NostrKind, manifest, nfx, nostr } from '@sovit/core';
+import {
+  MAX_IMAGE_BYTES,
+  NostrKind,
+  PLAY_CONFIRM_DEFAULT_SATS,
+  manifest,
+  nfx,
+  nostr,
+} from '@sovit/core';
 
 import { toHex } from '../ipc/codec.js';
 import { IpcError } from '../ipc/errors.js';
@@ -73,6 +80,7 @@ import type {
   FfmpegStatus,
   ImageMime,
   NfMediaImgUrl,
+  PlayPriceForm,
   RecoveryProgressWire,
   RecoveryStatusWire,
   TopUpHoldWire,
@@ -126,6 +134,7 @@ import type { OpeningSession, WorkerCall } from './sessions.js';
 import { HostPlaySession, SessionRegistry } from './sessions.js';
 import { buildUnreactDeletion, fetchReactionSummary, ownReactionIds } from './social/reactions.js';
 import type { MoneyPlane } from './money.js';
+import { sessionBudgetBlocks } from './money.js';
 import type { AutoTopUp, TopUpOutcome } from './topup/auto-topup.js';
 import type { WalletProvider } from './wallet.js';
 import { DEV_BALANCE_SATS, SwitchingWallet } from './wallet.js';
@@ -160,6 +169,13 @@ export interface DesktopAdapterOptions {
    * where a due top-up is only logged).
    */
   readonly autoTopUp?: AutoTopUp;
+  /**
+   * Contracts v22 (pear #196): main's native dialog for a paid play above
+   * `Settings.confirmPlayAboveSats` — `true` only for its confirm button; `signal` (the page went
+   * away) closes it. Absent (`--dev-mocks`, whose sats are fake, or a host with no main): a play
+   * with the user's REAL wallet that is due a question is refused, never opened unasked.
+   */
+  readonly confirmPlay?: (form: PlayPriceForm, signal: AbortSignal) => Promise<boolean>;
   readonly images: ImageService;
   /** `WorkerSupervisor.request`, bound. */
   readonly worker: WorkerCall;
@@ -1130,16 +1146,28 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       label === undefined ? video.renditions[0] : video.renditions.find((x) => x.label === label);
     if (r === undefined)
       fail('not-found', label === undefined ? 'video has no renditions' : 'no such rendition');
+    // Round 3 (pear #196, the maintainer's decision): above the amount set, the user confirms the
+    // price first — before a slot is held, a top-up runs or anything is paused or opened.
+    await this.confirmPrice(opening, video, r);
+    if (opening.gone()) fail('session-closed', 'the page went away while the session opened');
     // 2026-12 review: a session slot is held BEFORE the balance check — the auto top-up it may
     // start moves sats, never for a session the cap would refuse — and the session is authorised
     // before any other is paused: a refused open (a quality switch at the cap) leaves the current
     // session playing.
     const slot = this.o.money?.()?.reserveSession();
+    // Round 3: a page that goes away gives its slot back at once, not when its balance check or
+    // top-up ends (it is refused below, before the session is authorised).
+    const giveBack = (): void => {
+      slot?.release();
+    };
+    opening.signal.addEventListener('abort', giveBack, { once: true });
     const sid = this.hex(16) as HostPlaySession['sid'];
     const token = this.hex(32);
     let plane: MoneyPlane | undefined;
     try {
       await this.checkBalance(video);
+      // Nothing awaits between this check and the authorisation.
+      if (opening.gone()) fail('session-closed', 'the page went away while the session opened');
       plane = this.o.money?.();
       plane?.authorizeSession(
         sid,
@@ -1148,11 +1176,8 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
         slot,
       );
     } finally {
+      opening.signal.removeEventListener('abort', giveBack);
       slot?.release(); // a no-op once the session took it over
-    }
-    if (opening.gone()) {
-      void plane?.revokeSession(sid);
-      fail('session-closed', 'the page went away while the session opened');
     }
     const prefetchSeconds = carry?.prefetchSeconds ?? this.o.settings.get().prefetchSeconds;
     let res: WorkerMethodTable['play.open'][1];
@@ -1216,6 +1241,48 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     await this.sessions.pauseOthers(session);
     if (carry?.paused === true) await session.pauseAsync();
     return session;
+  }
+
+  /**
+   * Round 3 (pear #196, the maintainer's decision of 2026-12-20: confirm above an amount, no
+   * aggregate cap). A play's worst case is the session's whole budget at the manifest's price
+   * (`sessionBudgetBlocks` × `satsPerBlock`, what the money plane authorises); above
+   * `Settings.confirmPlayAboveSats` the user confirms it in main's dialog. A price that is not a
+   * whole, non-negative number of sats, or a worst case past the safe integers, is refused before
+   * anything. Mock sats (`--dev-mocks`) are never asked about, as the money gate never asks about
+   * them; without a wallet the balance check refuses next.
+   */
+  private async confirmPrice(
+    opening: OpeningSession,
+    video: VideoManifest,
+    r: VideoManifest['renditions'][number],
+  ): Promise<void> {
+    const price = video.price.satsPerBlock;
+    if (!Number.isSafeInteger(price) || price < 0)
+      fail('forbidden', 'the video’s price is not a whole number of sats');
+    const budgetBlocks = sessionBudgetBlocks(r.hyper.blob);
+    const worst = budgetBlocks * price;
+    if (!Number.isSafeInteger(budgetBlocks) || !Number.isSafeInteger(worst))
+      fail('forbidden', 'the video’s price is out of range');
+    if (this.o.wallet.kind !== 'real') return;
+    const above = (this.o.settings.get().confirmPlayAboveSats ?? PLAY_CONFIRM_DEFAULT_SATS) as Sats;
+    if (worst <= above) return;
+    const form: PlayPriceForm = {
+      kind: 'play-price',
+      // The creator's words: control characters out, bounded (main clips it again).
+      // eslint-disable-next-line no-control-regex -- stripping control characters is the point
+      title: video.title.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').slice(0, 200),
+      rendition: r.label,
+      satsPerBlock: price,
+      blocks: r.hyper.blob.blockLength,
+      budgetBlocks,
+      worstSats: worst as Sats,
+      aboveSats: above,
+    };
+    const ask = this.o.confirmPlay;
+    const ok = ask === undefined ? false : await ask(form, opening.signal).catch(() => false);
+    if (opening.gone()) fail('session-closed', 'the page went away while the session opened');
+    if (!ok) fail('forbidden', 'the play was not confirmed');
   }
 
   private async checkBalance(video: VideoManifest): Promise<void> {

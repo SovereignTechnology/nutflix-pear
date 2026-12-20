@@ -7,6 +7,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   AUTO_TOP_UP_MAX_SATS,
   AUTO_TOP_UP_MAX_SATS_PER_DAY,
+  PLAY_CONFIRM_DEFAULT_SATS,
+  PLAY_CONFIRM_MAX_SATS,
   DEFAULT_MIN_PAY_SATS,
   mocks,
 } from '@sovit/core';
@@ -44,6 +46,8 @@ import {
   UI_AUTO_TOP_UP_MAX_SATS,
   UI_AUTO_TOP_UP_PER_DAY_SATS,
   UI_DEFAULT_MIN_PAY_SATS,
+  UI_PLAY_CONFIRM_DEFAULT_SATS,
+  UI_PLAY_CONFIRM_MAX_SATS,
   estimateMintFeeSats,
 } from '../shared/format.js';
 
@@ -59,6 +63,13 @@ describe('issue #2: the auto top-up caps the screens state', () => {
   it('equal core’s (the UI imports no core runtime code)', () => {
     expect(UI_AUTO_TOP_UP_MAX_SATS).toBe(AUTO_TOP_UP_MAX_SATS);
     expect(UI_AUTO_TOP_UP_PER_DAY_SATS).toBe(AUTO_TOP_UP_MAX_SATS_PER_DAY);
+  });
+});
+
+describe('contracts v22: the paid-play confirmation amounts the screens state', () => {
+  it('equal core’s', () => {
+    expect(UI_PLAY_CONFIRM_DEFAULT_SATS).toBe(PLAY_CONFIRM_DEFAULT_SATS);
+    expect(UI_PLAY_CONFIRM_MAX_SATS).toBe(PLAY_CONFIRM_MAX_SATS);
   });
 });
 

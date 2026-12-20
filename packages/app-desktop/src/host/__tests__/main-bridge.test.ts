@@ -160,3 +160,32 @@ describe('MainBridge', () => {
     expect(out.filter((o) => o.kind === 'prompt')).toHaveLength(1);
   });
 });
+
+describe('MainBridge.confirm with a signal (round 3: the page that asked went away)', () => {
+  it('an abort closes the dialog (confirm-cancel) and answers no; a late click answers nobody', async () => {
+    const { b, out, clock } = bridge();
+    const gone = new AbortController();
+    const p = b.confirm({ kind: 'recovery-reveal' }, gone.signal);
+    const req = reqOf(out.find((o) => o.kind === 'confirm'));
+    gone.abort();
+    expect(await p).toBe(false);
+    expect(out).toContainEqual({ kind: 'confirm-cancel', req });
+    expect(clock.due.size).toBe(0); // its timeout is gone with it
+    b.onConfirmResult(req, true);
+    expect(out.filter((o) => o.kind === 'confirm-cancel')).toHaveLength(1);
+  });
+
+  it('a signal already aborted asks nothing; one that never aborts changes nothing', async () => {
+    const { b, out } = bridge();
+    const gone = new AbortController();
+    gone.abort();
+    expect(await b.confirm({ kind: 'recovery-reveal' }, gone.signal)).toBe(false);
+    expect(out).toEqual([]);
+    const live = new AbortController();
+    const p = b.confirm({ kind: 'recovery-reveal' }, live.signal);
+    b.onConfirmResult(reqOf(out.find((o) => o.kind === 'confirm')), true);
+    expect(await p).toBe(true);
+    live.abort(); // answered already: nothing more is posted
+    expect(out.filter((o) => o.kind === 'confirm-cancel')).toEqual([]);
+  });
+});

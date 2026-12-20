@@ -3,7 +3,8 @@
  * validation, shown as `MintChip`s with the wallet's balance at each), one-tap adds from the
  * wallet's own mints, and the optional auto top-up (threshold, source mint and — issue #2 — the
  * amount per top-up; off by default, at most `AUTO_TOP_UP_PER_DAY_SATS` a day, the first top-up
- * into each mint confirmed in a trusted window outside this screen).
+ * into each mint confirmed in a trusted window outside this screen); and (contracts v22) the amount
+ * above which a paid play asks first, in a dialog outside this screen.
  */
 import { useEffect, useState, type SubmitEvent, type ReactElement } from 'react';
 import type { MintUrl, NetworkAdapter, Sats, Settings } from '@sovit/core';
@@ -25,7 +26,9 @@ import {
   autoTopUpAmount,
   autoTopUpEnabled,
   normaliseMintUrl,
+  parsePlayConfirmSats,
   parseThresholdSats,
+  playConfirmAbove,
   parseTopUpAmountSats,
   validateMintUrl,
 } from './model.js';
@@ -64,6 +67,7 @@ export function useWalletMints(adapter: NetworkAdapter, enabled = true): WalletM
 
 const MINTS_LABEL = 'your default mints';
 const TOP_UP_LABEL = 'auto top-up';
+const PLAY_CONFIRM_LABEL = 'the paid-video amount';
 
 export function WalletSection({
   id,
@@ -244,7 +248,37 @@ export function WalletSection({
     }));
   };
 
+  // ---- paid plays (contracts v22) ---------------------------------------------------------
+  const above = playConfirmAbove(view);
+  const [playAbove, setPlayAbove] = useState<string | null>(null);
+  const [playAboveError, setPlayAboveError] = useState<string | null>(null);
+  const commitPlayAbove = (): void => {
+    if (playAbove === null) return;
+    const parsed = parsePlayConfirmSats(playAbove);
+    if (!parsed.ok) {
+      setPlayAboveError(parsed.error);
+      return;
+    }
+    if (parsed.value === above && playAboveError === null) {
+      setPlayAbove(null);
+      return;
+    }
+    const submitted = playAbove;
+    setPlayAboveError(null);
+    // Raising it is asked in a dialog outside this screen; declined, nothing is saved.
+    void save({
+      field: 'confirmPlayAboveSats',
+      label: PLAY_CONFIRM_LABEL,
+      patch: () => ({ confirmPlayAboveSats: parsed.value as Sats }),
+    }).then((ok) => {
+      if (!alive.current) return;
+      if (ok) setPlayAbove((cur) => (cur === submitted ? null : cur));
+      else setPlayAboveError('Not saved — the amount was not changed. Try again.');
+    });
+  };
+
   const addId = `${id}-add`;
+  const playAboveId = `${id}-play-above`;
   const thresholdId = `${id}-threshold`;
   const amountId = `${id}-amount`;
   const mintSelectId = `${id}-topup-mint`;
@@ -254,7 +288,11 @@ export function WalletSection({
       id={id}
       title="Mints and top-up"
       description="Cashu mints hold the ecash you pay with. Your defaults are pre-selected when you publish a video and suggested when you tip."
-      busy={pending.has('defaultMints') || pending.has('autoTopUp')}
+      busy={
+        pending.has('defaultMints') ||
+        pending.has('autoTopUp') ||
+        pending.has('confirmPlayAboveSats')
+      }
       headingRef={headingRef}
     >
       <div className="nf-settings__group">
@@ -474,6 +512,53 @@ export function WalletSection({
           </>
         ) : null}
         <TopUpHolds id={`${id}-topup`} controls={topUpHolds} />
+      </div>
+
+      <div className="nf-settings__group">
+        <h3 className="nf-settings__group-title">Paid videos</h3>
+        <div className="nf-settings__fields">
+          <div className="nf-settings__field">
+            <label htmlFor={playAboveId} className="nf-settings__label">
+              Ask before playing when a video may cost more than
+            </label>
+            <div className="nf-settings__input-unit">
+              <input
+                id={playAboveId}
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                className="nf-settings__input nf-settings__input--number"
+                value={playAbove ?? String(above)}
+                aria-invalid={playAboveError !== null || undefined}
+                aria-describedby={
+                  playAboveError !== null ? `${playAboveId}-error` : `${playAboveId}-hint`
+                }
+                onChange={(e) => {
+                  setPlayAbove(e.currentTarget.value);
+                }}
+                onBlur={commitPlayAbove}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitPlayAbove();
+                  }
+                }}
+              />
+              <span className="nf-settings__unit" aria-hidden="true">
+                sats
+              </span>
+            </div>
+            {playAboveError !== null ? (
+              <FieldError id={`${playAboveId}-error`}>{playAboveError}</FieldError>
+            ) : (
+              <p id={`${playAboveId}-hint`} className="nf-settings__desc">
+                A play may pay for a little more than twice a video’s listed price, room for blocks
+                that more than one peer delivers. When that is above this amount, Nutflix shows the
+                price and asks first, in a separate window. 0 asks before every paid video.
+              </p>
+            )}
+          </div>
+        </div>
       </div>
 
       <div className="nf-settings__links">

@@ -324,6 +324,57 @@ describe('SettingsStore (atomic JSON in userData)', () => {
     expect((await reread.load()).prefetchSeconds).toBe(s.get().prefetchSeconds);
   });
 
+  it('round 3 (2026-12 review): an update made while an earlier one is still being saved keeps that change — on disk, in memory and in what listeners see', async () => {
+    const s = new SettingsStore(dir, memoryLogger());
+    await s.load();
+    const seen: [boolean, boolean, string][] = [];
+    s.onChange((next, prev) => {
+      seen.push([prev.seeding.enabled, next.seeding.enabled, next.theme]);
+    });
+    // Seeding switched on (asked, approved), then an unrelated change from another window while
+    // that save is still in flight. Before, the second merged into the settings read BEFORE the
+    // first committed, and its save put seeding back off.
+    const on = s.update({ seeding: { ...DEFAULT_SETTINGS.seeding, enabled: true } });
+    const theme = s.update({ theme: 'light' });
+    await Promise.all([on, theme]);
+    expect(s.get().seeding.enabled).toBe(true);
+    expect(s.get().theme).toBe('light');
+    expect((await theme).seeding.enabled).toBe(true);
+    const reread = await new SettingsStore(dir, memoryLogger()).load();
+    expect([reread.seeding.enabled, reread.theme]).toEqual([true, 'light']);
+    // The second listener call starts from the first's result: nothing reads as switched back.
+    expect(seen).toEqual([
+      [false, true, 'system'],
+      [true, true, 'light'],
+    ]);
+  });
+
+  it('round 3: a failed save leaves the settings as they were, and the update queued after it still runs', async () => {
+    // userData is a FILE here: every save fails.
+    await writeFile(join(dir, 'blocker'), '');
+    const broken = new SettingsStore(join(dir, 'blocker'), memoryLogger());
+    await broken.load();
+    const failed = broken.update({ theme: 'dark' });
+    const next = broken.update({ prefetchSeconds: 45 });
+    await expect(failed).rejects.toThrow();
+    await expect(next).rejects.toThrow(); // it ran (and failed alike), it did not wait forever
+    expect(broken.get()).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('contracts v22: `confirmPlayAboveSats` is whole sats in 0 … PLAY_CONFIRM_MAX_SATS, absent by default', async () => {
+    const s = new SettingsStore(dir, memoryLogger());
+    expect((await s.load()).confirmPlayAboveSats).toBeUndefined();
+    for (const n of [0, 1, 10_000, 10_000_000])
+      expect((await s.update({ confirmPlayAboveSats: n as Sats })).confirmPlayAboveSats).toBe(n);
+    for (const bad of [-1, 1.5, 10_000_001, Number.NaN, '5'])
+      await expect(s.update({ confirmPlayAboveSats: bad as Sats }), String(bad)).rejects.toThrow(
+        TypeError,
+      );
+    expect((await new SettingsStore(dir, memoryLogger()).load()).confirmPlayAboveSats).toBe(
+      10_000_000,
+    );
+  });
+
   it('SE-4: accepts the v4 "off" sentinel belowSats: 0', async () => {
     const s = new SettingsStore(dir, memoryLogger());
     await s.load();

@@ -127,16 +127,29 @@ export class MainBridge {
    * tells main to close the dialog (`confirm-cancel`, round-8 review): left open, a later click
    * would answer nobody while main refused every other confirm.
    */
-  confirm(form: ConfirmForm): Promise<boolean> {
-    if (this.closed) return Promise.resolve(false);
+  confirm(form: ConfirmForm, signal?: AbortSignal): Promise<boolean> {
+    if (this.closed || signal?.aborted === true) return Promise.resolve(false);
     const req = this.id();
     return new Promise((resolve) => {
-      const timer = this.timers.setTimeout(() => {
-        if (!this.confirms.delete(req)) return;
+      // Round 3 (2026-12 review): `signal` (the page that asked went away) closes the dialog the
+      // same way: nobody waits for its answer any more.
+      const drop = (): void => {
+        const c = this.confirms.get(req);
+        if (c === undefined) return;
+        this.confirms.delete(req);
+        this.timers.clearTimeout(c.timer);
         this.o.post({ kind: 'confirm-cancel', req });
-        resolve(false);
-      }, this.o.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS);
-      this.confirms.set(req, { resolve, timer });
+        c.resolve(false);
+      };
+      const timer = this.timers.setTimeout(drop, this.o.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS);
+      this.confirms.set(req, {
+        resolve: (ok) => {
+          signal?.removeEventListener('abort', drop);
+          resolve(ok);
+        },
+        timer,
+      });
+      signal?.addEventListener('abort', drop, { once: true });
       this.o.post({ kind: 'confirm', req, form });
     });
   }

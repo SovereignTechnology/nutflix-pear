@@ -23,6 +23,8 @@ import type {
   MAX_NFX_STUN_SERVERS,
   MAX_NFX_TRACKERS,
   MAX_PLAY_SOURCES,
+  PLAY_CONFIRM_DEFAULT_SATS,
+  PLAY_CONFIRM_MAX_SATS,
   MAX_UPLOAD_HEIGHT,
   MAX_UPLOAD_SIZES,
   CatalogVideo,
@@ -143,6 +145,8 @@ export const LIMITS = {
   maxAutoTopUpAmountSats: 10_000,
   /** Issue #2: the most auto top-ups move in any rolling 24 h — core's `AUTO_TOP_UP_MAX_SATS_PER_DAY`. */
   maxAutoTopUpSatsPerDay: 50_000,
+  /** Contracts v22: `Settings.confirmPlayAboveSats` ceiling — core's `PLAY_CONFIRM_MAX_SATS`. */
+  maxPlayConfirmAboveSats: 10_000_000,
   /** Contracts v10: `NfxSettings.scopedRelays` — core's `MAX_NFX_SCOPED_RELAYS`. */
   maxNfxScopedRelays: 8,
   /** Contracts v12: `NfxSettings.irohRelays` — core's `MAX_NFX_IROH_RELAYS`. */
@@ -521,7 +525,8 @@ export interface ReissuePlanWire {
  *   `recovery-reveal`   show the phrase again (the re-authentication of a signer without a local
  *                       passphrase: NIP-46);
  *   `recovery-rotate`   replace the phrase with a new one (the same re-authentication, worded for
- *                       what it does: independent review IR8).
+ *                       what it does: independent review IR8);
+ *   `play-price`        open a paid play that may cost more than the amount set (contracts v22).
  */
 export type ConfirmForm =
   | { readonly kind: 'recovery-reissue'; readonly plans: readonly ReissuePlanWire[] }
@@ -533,7 +538,28 @@ export type ConfirmForm =
       readonly target: MintUrl;
       readonly amount: Sats;
       readonly reason: TopUpHoldReason;
-    };
+    }
+  | PlayPriceForm;
+
+/**
+ * Contracts v22 (pear #196, the maintainer's decision of 2026-12-20): open a paid play whose worst
+ * case is more than `Settings.confirmPlayAboveSats` (`aboveSats`). `worstSats` is
+ * `budgetBlocks` × `satsPerBlock`; `blocks` is the rendition's own length (a full watch). `title`
+ * is the manifest's, the creator's words: main clips it and strips control characters.
+ */
+export interface PlayPriceForm {
+  readonly kind: 'play-price';
+  readonly title: string;
+  readonly rendition: string;
+  readonly satsPerBlock: Sats;
+  readonly blocks: number;
+  readonly budgetBlocks: number;
+  readonly worstSats: Sats;
+  readonly aboveSats: Sats;
+}
+
+/** Contracts v22: `Settings.confirmPlayAboveSats` when absent — core's `PLAY_CONFIRM_DEFAULT_SATS`. */
+export const DEFAULT_PLAY_CONFIRM_ABOVE_SATS = 10_000;
 
 /**
  * R5-R1: why an open auto top-up holds back its target (Settings shows it; main words it).
@@ -1170,6 +1196,12 @@ interface Checks {
     (typeof LIMITS)['maxAutoTopUpSatsPerDay'],
     typeof AUTO_TOP_UP_MAX_SATS_PER_DAY
   >;
+  /** Contracts v22: the play confirmation's default and ceiling are core's too. */
+  playConfirmDefault: Mutual<
+    typeof DEFAULT_PLAY_CONFIRM_ABOVE_SATS,
+    typeof PLAY_CONFIRM_DEFAULT_SATS
+  >;
+  playConfirmMax: Mutual<(typeof LIMITS)['maxPlayConfirmAboveSats'], typeof PLAY_CONFIRM_MAX_SATS>;
   /** ADR 0016: the recovery wire shapes are exactly the seam's (`wallet/recovery-api.ts`). */
   restoreOutcomes: Mutual<(typeof RESTORE_OUTCOMES)[number], walletTypes.RestoreOutcome>;
   reissuePlan: Mutual<ReissuePlanWire, walletTypes.ReissuePlan>;

@@ -602,6 +602,8 @@ const isSettingsPatch = obj(
     notices: obj({}, { keep: isUnixSeconds }),
     // Contracts v16: Studio's next default sizes; at least one (absent = 720p).
     publishSizes: (x: unknown): x is readonly number[] => isUploadSizes(x) && x.length > 0,
+    // Contracts v22 (pear #196): a paid play above this many sats asks first (absent = 10 000).
+    confirmPlayAboveSats: int(0, LIMITS.maxPlayConfirmAboveSats) as Guard<Sats>,
     // SE-4: `belowSats: 0` is the v4 "off" sentinel; the host treats `<= 0` as disabled.
     // Issue #2: `amountSats` is a whole number of sats in 1 … `AUTO_TOP_UP_MAX_SATS` (absent =
     // the max) — anything else refuses the whole patch (and a stored file, which then reads as
@@ -981,6 +983,22 @@ export const isConfirmForm: Guard<ConfirmForm> = safe(
       amount: isPositiveSats,
       reason: oneOf(['checking', 'unreadable', 'unreachable', 'owed', 'waiting'] as const),
     }),
+    // Contracts v22 (pear #196): a paid play above the amount set. The sums must add up, and the
+    // play must cost more than the amount: main never shows a question that was not due.
+    (x): x is Extract<ConfirmForm, { kind: 'play-price' }> =>
+      obj({
+        kind: literal('play-price'),
+        title: text(0, LIMITS.maxLabel),
+        rendition: isLabel,
+        satsPerBlock: isPositiveSats,
+        blocks: int(1, LIMITS.maxSats),
+        budgetBlocks: int(1, LIMITS.maxSats),
+        worstSats: isPositiveSats,
+        aboveSats: int(0, LIMITS.maxPlayConfirmAboveSats) as Guard<Sats>,
+      })(x) &&
+      x.blocks <= x.budgetBlocks &&
+      x.worstSats === x.budgetBlocks * x.satsPerBlock &&
+      x.worstSats > x.aboveSats,
   ),
 );
 

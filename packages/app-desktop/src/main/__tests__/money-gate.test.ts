@@ -438,3 +438,59 @@ describe('createMoneyGate — fails closed', () => {
     expect(await createMoneyGate({ devMocks: false }).confirm(out)).toBe(false);
   });
 });
+
+describe('round 3 (contracts v22): the amount above which a paid play asks first', () => {
+  it('raising it is a money setting and is asked; lowering it, or the same amount, is not', () => {
+    // Absent = the default, 10 000.
+    expect(describeSettingsPatch({ confirmPlayAboveSats: 10_000 as never }, SETTINGS)).toEqual({
+      kind: 'allow',
+    });
+    expect(describeSettingsPatch({ confirmPlayAboveSats: 0 as never }, SETTINGS)).toEqual({
+      kind: 'allow',
+    });
+    const raise = describeSettingsPatch({ confirmPlayAboveSats: 10_001 as never }, SETTINGS);
+    expect(raise).toMatchObject({
+      kind: 'ask',
+      prompt: { title: 'Wallet settings', message: 'Change where your wallet may send sats?' },
+    });
+    if (raise.kind !== 'ask') throw new Error('asked');
+    expect(raise.prompt.detail).toContain('up to 10,001 sats (now 10,000 sats)');
+    const set = { ...SETTINGS, confirmPlayAboveSats: 50_000 as never };
+    expect(describeSettingsPatch({ confirmPlayAboveSats: 40_000 as never }, set)).toEqual({
+      kind: 'allow',
+    });
+    expect(describeSettingsPatch({ confirmPlayAboveSats: 50_001 as never }, set)).toMatchObject({
+      kind: 'ask',
+    });
+  });
+
+  it('settings that could not be read count as 0: any amount above it is asked', () => {
+    expect(describeSettingsPatch({ confirmPlayAboveSats: 0 as never }, undefined)).toEqual({
+      kind: 'allow',
+    });
+    const any = describeSettingsPatch({ confirmPlayAboveSats: 1 as never }, undefined);
+    if (any.kind !== 'ask') throw new Error('asked');
+    expect(any.prompt.detail).toContain('the current amount could not be read');
+  });
+
+  it('--dev-mocks skips it like every money setting', async () => {
+    const gate = createMoneyGate({ devMocks: true });
+    expect(
+      await gate.confirm({
+        wc: 1,
+        method: 'updateSettings',
+        args: [{ confirmPlayAboveSats: 10_000_000 as never }],
+        known: SETTINGS,
+      }),
+    ).toBe(true);
+    // Not in dev mode, and nothing to ask with: refused (fail closed).
+    expect(
+      await createMoneyGate({ devMocks: false }).confirm({
+        wc: 1,
+        method: 'updateSettings',
+        args: [{ confirmPlayAboveSats: 10_000_000 as never }],
+        known: SETTINGS,
+      }),
+    ).toBe(false);
+  });
+});
