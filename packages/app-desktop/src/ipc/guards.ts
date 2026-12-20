@@ -60,6 +60,7 @@ import type {
   NfMediaImgUrl,
   ReplyMsg,
   SeederStatusWire,
+  ServedImageMime,
   SessionId,
   SubMsg,
   Topic,
@@ -82,6 +83,7 @@ import {
   NFX_NETWORK_IDS,
   RECOVERY_CONFIRM_WORDS,
   RECOVERY_WORDS,
+  SERVED_IMAGE_MIMES,
 } from './protocol.js';
 
 export type { Guard };
@@ -440,6 +442,8 @@ export const isReaction = text(0, 64);
 /** A Lightning invoice as the screens pass it (shape only; the mint decodes it). */
 export const isInvoice = matches(/^[\x21-\x7e]+$/, LIMITS.maxString);
 export const isImageMime = oneOf<ImageMime>(IMAGE_MIMES);
+/** What `nf-media://img/` serves: an image or a caption file (never a thumbnail's type). */
+export const isServedImageMime = oneOf<ServedImageMime>(SERVED_IMAGE_MIMES);
 export const isPageLimit = int(1, LIMITS.maxPage);
 
 // ---- contract shapes (arguments) ------------------------------------------------------------
@@ -889,10 +893,16 @@ const isSecretBytes: Guard<Uint8Array> = (x): x is Uint8Array =>
 export const isAuthUrl: Guard<string> = safe(matches(AUTH_URL_RE, MAX_AUTH_URL));
 
 /**
- * A BOLT11 invoice as an OS-handled link: `lightning:ln…` (bech32-ish charset, no host, bounded).
- * Opened only through the same ask flow as https links; the OS decides which wallet handler runs.
+ * A BOLT11 invoice as an OS-handled link: `lightning:` + the invoice's human-readable part (`ln`,
+ * a network — bc, tb, tbs, bcrt, sb — and an optional amount with its multiplier), the bech32
+ * separator `1`, then the data part in the bech32 charset (no host, bounded). Opened only through
+ * the same ask flow as https links; the OS decides which wallet handler runs.
+ *
+ * 2026-12 review: the HRP is spelled out — the old `ln[bech32]{20,}` excluded the `b` of `lnbc`
+ * and the separator `1`, so it refused every real invoice.
  */
-const LIGHTNING_URL_RE = /^lightning:ln[02-9ac-hj-np-z]{20,8000}$/i;
+const LIGHTNING_URL_RE =
+  /^lightning:ln(?:bc|tb|tbs|bcrt|sb)(?:\d{1,20}[munp]?)?1[02-9ac-hj-np-z]{20,8000}$/i;
 
 export const isLightningLink: Guard<string> = safe(matches(LIGHTNING_URL_RE, MAX_AUTH_URL));
 const isExternalLinkHttps: Guard<string> = safe(matches(AUTH_URL_RE, MAX_AUTH_URL));
@@ -1099,7 +1109,7 @@ export const isHostOut: Guard<HostOut> = safe(
       kind: literal('image'),
       req: isMsgId,
       bytes: nullable(bytes(LIMITS.maxThumbnailBytes)),
-      type: nullable(isImageMime),
+      type: nullable(isServedImageMime),
     }),
     obj({ kind: literal('prompt'), req: isMsgId, form: isPromptForm }),
     obj({ kind: literal('prompt-cancel'), req: isMsgId }),

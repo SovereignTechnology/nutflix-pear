@@ -194,13 +194,23 @@ export type FileToken = `nf-file:${string}`;
 export type NfMediaPlayUrl = `nf-media://play/${string}`;
 /** What `image()` resolves to and Studio thumbnail candidates are: served by main from the host. */
 export type NfMediaImgUrl = `nf-media://img/${string}`;
-export type ImageMime = 'image/jpeg' | 'image/png' | 'image/webp' | 'text/vtt';
+/** An image's type: what a thumbnail or a profile picture may be. */
+export type ImageMime = 'image/jpeg' | 'image/png' | 'image/webp';
 export const IMAGE_MIMES = [
   'image/jpeg',
   'image/png',
   'image/webp',
-  'text/vtt',
 ] as const satisfies readonly ImageMime[];
+/**
+ * What `nf-media://img/` may serve: an image, or a WebVTT caption file — captions are fetched
+ * through the image path for its hash check and size cap (2026-12 audit L4). Never a thumbnail's
+ * or a profile picture's type: those keep `IMAGE_MIMES`.
+ */
+export type ServedImageMime = ImageMime | 'text/vtt';
+export const SERVED_IMAGE_MIMES = [
+  ...IMAGE_MIMES,
+  'text/vtt',
+] as const satisfies readonly ServedImageMime[];
 
 // ---- Map-free wire shapes ---------------------------------------------------------------
 
@@ -941,7 +951,7 @@ export type HostOut =
       readonly kind: 'image';
       readonly req: number;
       readonly bytes: Uint8Array | null;
-      readonly type: ImageMime | null;
+      readonly type: ServedImageMime | null;
     }
   /** ADR 0013: ask the user in main's trusted prompt window; answered by `prompt-answer`. */
   | { readonly kind: 'prompt'; readonly req: number; readonly form: PromptForm }

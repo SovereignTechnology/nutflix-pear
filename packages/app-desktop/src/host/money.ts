@@ -198,9 +198,20 @@ export function sessionBudgetBlocks(blob: HyperblobId): number {
 /**
  * 2026-12 audit: every session carries its own budget, so a renderer that opens many sessions at
  * once is bounded only by the sum of them. Cap the number of concurrently open sessions; a viewer
- * has one or two. Closing a session frees its slot.
+ * has one or two. Closing a session frees its slot. A slot held for a play still being opened
+ * (`reserveSession`) counts too.
  */
 export const MAX_OPEN_SESSIONS = 8;
+
+/** A session slot held while a play is opened (`MoneyPlane.reserveSession`). */
+export interface SessionSlot {
+  /** Frees the slot; idempotent (`authorizeSession` takes it over the same way). */
+  release(): void;
+}
+
+function tooManySessions(): Error {
+  return hostError('rate-limited', 'too many open paid sessions — close one and try again');
+}
 
 /**
  * Lane W8a: how long a swap (sign-out, lock, a recovery reopen, a quit) waits, at most, for a closed
@@ -246,6 +257,8 @@ export class MoneyPlane {
    */
   readonly settles: walletMod.SettleLoop;
   private readonly sessions = new Map<SessionId, SessionBudget>();
+  /** Slots held for plays still being opened (`reserveSession`); they count against the cap. */
+  private reserved = 0;
   /** Lane P2-owed-viewer: closed sessions' tails, per identity (see the module comment). */
   private readonly tails: TailBook;
   private readonly creators = new Map<string, NostrPubkey>();
@@ -513,14 +526,40 @@ export class MoneyPlane {
     return { pubkey: this.pubkey, p2pk: this.p2pk, mints: this.mints };
   }
 
-  /** Let the worker pay for `sid` — the session's core, blob range and manifest terms only. */
+  /**
+   * 2026-12 review: hold a session slot BEFORE a play's balance check. That check may start an
+   * auto top-up, which moves sats; it must not run for a session the cap would refuse. Throws
+   * `rate-limited` when every slot is open or held. `authorizeSession(…, slot)` takes the slot
+   * over; `release()` frees it when the open fails first.
+   */
+  reserveSession(): SessionSlot {
+    if (this.sessions.size + this.reserved >= MAX_OPEN_SESSIONS) throw tooManySessions();
+    this.reserved += 1;
+    let held = true;
+    return {
+      release: () => {
+        if (!held) return;
+        held = false;
+        this.reserved -= 1;
+      },
+    };
+  }
+
+  /**
+   * Let the worker pay for `sid` — the session's core, blob range and manifest terms only. `slot`
+   * (from `reserveSession`, of this plane or a closed one) is released first, in the same
+   * synchronous step, so the session takes its place.
+   */
   authorizeSession(
     sid: SessionId,
     s: { readonly core: CoreKeyHex; readonly blob: HyperblobId; readonly policy: PricePolicy },
     creator?: NostrPubkey,
+    slot?: SessionSlot,
   ): void {
-    if (this.sessions.size >= MAX_OPEN_SESSIONS)
-      throw hostError('rate-limited', 'too many open paid sessions — close one and try again');
+    slot?.release();
+    // A session is authorised once: a second call would reset what it has paid.
+    if (this.sessions.has(sid)) throw hostError('internal', 'this session is already authorised');
+    if (this.sessions.size + this.reserved >= MAX_OPEN_SESSIONS) throw tooManySessions();
     const session: SessionBudget = {
       core: s.core,
       first: s.blob.blockOffset,

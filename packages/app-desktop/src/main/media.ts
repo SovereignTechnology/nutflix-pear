@@ -11,8 +11,8 @@
  *
  * Electron-free: `main.ts` injects `net.fetch`; tests inject fakes.
  */
-import type { HostIn, ImageMime } from '../ipc/protocol.js';
-import { IMAGE_MIMES } from '../ipc/protocol.js';
+import type { HostIn, ServedImageMime } from '../ipc/protocol.js';
+import { SERVED_IMAGE_MIMES } from '../ipc/protocol.js';
 import { MEDIA_RESPONSE_HEADERS } from './csp.js';
 import { MEDIA_SCHEME } from './schemes.js';
 import type { Logger } from './log.js';
@@ -65,7 +65,7 @@ export class MediaLinks {
 
 export interface ImageResult {
   readonly bytes: Uint8Array;
-  readonly type: ImageMime;
+  readonly type: ServedImageMime;
 }
 
 /**
@@ -102,8 +102,9 @@ export class ImageRequests {
   }
 
   /** A `HostOut image` arrived. Unknown `req` is ignored. */
-  resolve(req: number, bytes: Uint8Array | null, type: ImageMime | null): void {
-    const ok = bytes !== null && type !== null && (IMAGE_MIMES as readonly string[]).includes(type);
+  resolve(req: number, bytes: Uint8Array | null, type: ServedImageMime | null): void {
+    const ok =
+      bytes !== null && type !== null && (SERVED_IMAGE_MIMES as readonly string[]).includes(type);
     this.settle(req, ok ? { bytes, type } : null);
   }
 

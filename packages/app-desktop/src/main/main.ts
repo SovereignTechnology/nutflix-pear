@@ -141,7 +141,12 @@ if (app.isPackaged && remoteDebuggingSwitch(app.commandLine) !== undefined) {
 }
 // 2026-12 audit: nor a private profile — a packaged build keys the single-instance lock on the
 // real userData; --user-data-dir would fork a second profile with its own sealed keychain.
-if (app.isPackaged && opts.userDataDir !== undefined) {
+// 2026-12 review: Chromium's own parse is asked too — it also takes the `-user-data-dir=` form
+// and a relative path, both of which `parseMainArgs` drops.
+if (
+  app.isPackaged &&
+  (opts.userDataDir !== undefined || app.commandLine.hasSwitch('user-data-dir'))
+) {
   log('error', 'app.user-data-dir-refused');
   app.exit(78);
   throw new Error('--user-data-dir is refused in a packaged build');

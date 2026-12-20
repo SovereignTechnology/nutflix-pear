@@ -1581,7 +1581,9 @@ export class Spender {
    * keyset when the mint advertises NUT-12 (silently skipped otherwise, as everywhere else), and
    * with the inputs to hand the outputs may never add up to MORE than they (a mint that inflates
    * its own outputs is broken, not generous — the proofs would not even be its to sign). A bad
-   * answer is refused before a single proof is stored.
+   * answer is refused before a single proof is stored. 2026-12 review: every check fails closed —
+   * a DLEQ check that throws (an amount the keyset has no key for) is a refusal, so is an amount
+   * that is not a positive whole number, and the total comparison cannot pass on NaN.
    */
   private async commitIn(
     w: CashuTsWallet,
@@ -1602,23 +1604,35 @@ export class Spender {
             'an output names a keyset the mint does not have',
           );
         }
-        // Sync `hasValidDleq`, deprecated in cashu-ts 4.11 for the async `verifyMintSignatures`
-        // and removed in v5; same call as the send path, same reason (payment/engine.ts).
-        // eslint-disable-next-line @typescript-eslint/no-deprecated -- see above
-        if (p.dleq?.r === undefined || !hasValidDleq(p, keys))
-          throw new WalletError('bad-mint-response', 'an output has no valid DLEQ');
+        let valid: boolean;
+        try {
+          // Sync `hasValidDleq`, deprecated in cashu-ts 4.11 for the async `verifyMintSignatures`
+          // and removed in v5; same call as the send path, same reason (payment/engine.ts).
+          // eslint-disable-next-line @typescript-eslint/no-deprecated -- see above
+          valid = p.dleq?.r !== undefined && hasValidDleq(p, keys);
+        } catch {
+          valid = false;
+        }
+        if (!valid) throw new WalletError('bad-mint-response', 'an output has no valid DLEQ');
       }
     }
+    let added: CashuProof[];
+    try {
+      added = fresh.map(fromCashu);
+    } catch {
+      throw new WalletError('bad-mint-response', 'an output amount is not a whole number of sats');
+    }
+    if (!added.every((p) => Number.isSafeInteger(p.amount) && p.amount > 0))
+      throw new WalletError('bad-mint-response', 'an output amount is not a whole number of sats');
     if (inputs !== undefined) {
-      const got = proofTotal(fresh.map(fromCashu));
+      const got = proofTotal(added);
       const paid = proofTotal(inputs.map(fromCashu));
-      if (got > paid)
+      if (!(got <= paid))
         throw new WalletError(
           'bad-mint-response',
           'the mint returned more than the inputs were worth',
         );
     }
-    const added = fresh.map(fromCashu);
     const got = proofTotal(added) as Sats;
     await this.ctx.store.commit({
       mint,

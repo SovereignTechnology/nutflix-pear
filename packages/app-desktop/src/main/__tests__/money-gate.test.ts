@@ -15,6 +15,7 @@ import {
   describe as describe_,
   describeMoneyCall,
   describeProbe,
+  describeSeedingSwitch,
   describeSettingsPatch,
   describeUpload,
 } from '../money-gate.js';
@@ -216,6 +217,78 @@ describe('2026-12 audit additions', () => {
     ).toMatchObject({
       kind: 'ask',
     });
+  });
+});
+
+describe('2026-12 review: settings judged against what is known, never against nothing', () => {
+  const relay = (url: string) => ({ url: url as RelayUrl, read: true, write: true });
+
+  it('settings that could not be read: a relay list — even an empty one, even the same one — is asked, listing it', () => {
+    const empty = describeSettingsPatch({ relays: [] }, undefined);
+    expect(empty).toMatchObject({ kind: 'ask' });
+    if (empty.kind === 'ask') {
+      expect(empty.prompt.detail).toContain('could not be read');
+      expect(empty.prompt.detail).toContain('(none');
+    }
+    const one = describeSettingsPatch({ relays: [relay('wss://a.example.com')] }, undefined);
+    expect(one).toMatchObject({ kind: 'ask' });
+    if (one.kind === 'ask') expect(one.prompt.detail).toContain('a.example.com');
+    // With the baseline known, the same list is no change.
+    expect(
+      describeSettingsPatch(
+        { relays: [relay('wss://a.example.com')] },
+        { ...SETTINGS, relays: [relay('wss://a.example.com')] },
+      ),
+    ).toEqual({ kind: 'allow' });
+  });
+
+  it('settings that could not be read: seeding on is asked; a theme change still is not', () => {
+    expect(
+      describeSettingsPatch({ seeding: { enabled: true, diskCapBytes: 0 } }, undefined),
+    ).toMatchObject({ kind: 'ask' });
+    expect(describeSettingsPatch({ theme: 'dark' }, undefined)).toEqual({ kind: 'allow' });
+  });
+
+  it('a question with no money in it is not titled as a wallet one', () => {
+    const seed = describeSettingsPatch({ seeding: { enabled: true, diskCapBytes: 0 } }, SETTINGS);
+    expect(seed).toMatchObject({ kind: 'ask', prompt: { title: 'Settings' } });
+    const mint = describeSettingsPatch({ defaultMints: [MINT] }, SETTINGS);
+    expect(mint).toMatchObject({ kind: 'ask', prompt: { title: 'Wallet settings' } });
+  });
+
+  it('seeder.setEnabled(true) asks the seeding question unless seeding is known to be on; false never asks', () => {
+    const on = { ...SETTINGS, seeding: { enabled: true, diskCapBytes: 0 } };
+    const asked = describeSeedingSwitch(true, SETTINGS);
+    expect(asked).toMatchObject({ kind: 'ask' });
+    if (asked.kind === 'ask') expect(asked.prompt.detail).toContain('Seed videos');
+    expect(asked).toEqual(
+      describeSettingsPatch({ seeding: { enabled: true, diskCapBytes: 0 } }, SETTINGS),
+    );
+    expect(describeSeedingSwitch(true, undefined)).toMatchObject({ kind: 'ask' });
+    expect(describeSeedingSwitch(true, on)).toEqual({ kind: 'allow' });
+    expect(describeSeedingSwitch(false, SETTINGS)).toEqual({ kind: 'allow' });
+    expect(describeSeedingSwitch(false, undefined)).toEqual({ kind: 'allow' });
+    expect(describe_({ wc: 1, method: 'seeder.setEnabled', args: [true] })).toMatchObject({
+      kind: 'ask',
+    });
+  });
+
+  it('--dev-mocks never skips the probe question (a real file, like an upload)', async () => {
+    const asked: string[] = [];
+    const gate = createMoneyGate({
+      devMocks: true,
+      ask: (_wc, p) => {
+        asked.push(p.title);
+        return Promise.resolve(false);
+      },
+    });
+    expect(
+      await gate.confirm({ wc: 1, method: 'studio.probe', file: { name: 'take.mkv', size: 1 } }),
+    ).toBe(false);
+    expect(asked).toHaveLength(1);
+    // Settings stay mock-mode questions: skipped like money.
+    expect(await gate.confirm({ wc: 1, method: 'seeder.setEnabled', args: [true] })).toBe(true);
+    expect(asked).toHaveLength(1);
   });
 });
 

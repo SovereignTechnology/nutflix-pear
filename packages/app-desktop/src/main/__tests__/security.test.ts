@@ -45,17 +45,28 @@ class FakeWebContents implements HardenableWebContents {
     this.listeners.set(event, [...(this.listeners.get(event) ?? []), listener]);
     return this;
   }
-  /** Emits like Electron: returns whether any listener called preventDefault. */
-  emit(event: string): boolean {
+  /**
+   * Emits like Electron: the event object carries the navigation's fields (`url`, `isMainFrame`;
+   * Electron 45's `will-*-navigate` details), the deprecated positional URL follows. Returns
+   * whether any listener called preventDefault.
+   */
+  emit(
+    event: string,
+    details: { readonly url?: string; readonly isMainFrame?: boolean } = {
+      url: 'https://evil.example/',
+      isMainFrame: true,
+    },
+  ): boolean {
     let prevented = false;
     for (const l of this.listeners.get(event) ?? []) {
       l(
         {
+          ...details,
           preventDefault: () => {
             prevented = true;
           },
         },
-        'https://evil.example/',
+        details.url,
       );
     }
     return prevented;
@@ -118,6 +129,26 @@ describe('hardenWebContents', () => {
       expect(wc.emit(event)).toBe(true);
     },
   );
+
+  it('2026-12 review: a main-frame navigation is reported once, from will-frame-navigate; a subframe one is not; all are prevented', () => {
+    const wc = new FakeWebContents();
+    const seen: unknown[] = [];
+    hardenWebContents(wc, undefined, (url, id) => {
+      seen.push([url, id]);
+      throw new Error('boom'); // blocked either way
+    });
+    const link = { url: 'lightning:lnbc10n1pexample', isMainFrame: true };
+    // Electron emits will-frame-navigate first; a prevented one never reaches will-navigate,
+    // but even if both fired the URL is reported once.
+    expect(wc.emit('will-frame-navigate', link)).toBe(true);
+    expect(wc.emit('will-navigate', link)).toBe(true);
+    expect(wc.emit('will-redirect', link)).toBe(true);
+    expect(wc.emit('will-frame-navigate', { url: 'https://ad.example/', isMainFrame: false })).toBe(
+      true,
+    );
+    expect(wc.emit('will-frame-navigate', { url: 'https://x.example/' })).toBe(true); // no flag: not reported
+    expect(seen).toEqual([['lightning:lnbc10n1pexample', 7]]);
+  });
 });
 
 describe('permissions', () => {

@@ -34,7 +34,7 @@ import {
 } from '../../ipc/deadlines.js';
 import type { SessionId } from '../../ipc/protocol.js';
 import { memoryLogger } from '../log.js';
-import { MoneyPlane, sessionBudgetBlocks } from '../money.js';
+import { MAX_OPEN_SESSIONS, MoneyPlane, sessionBudgetBlocks } from '../money.js';
 import { MELT_AT_MINT, PAY_TOO_LATE } from '../pay-melt-gate.js';
 import { TopUpLedger } from '../topup/ledger.js';
 import { serializeOpenTopUp } from '../topup/open-topup.js';
@@ -199,6 +199,37 @@ describe('MoneyPlane: aggregate session budget (2026-12 audit)', () => {
         policy: POLICY,
       });
     }).not.toThrow();
+  });
+
+  it('2026-12 review: a held slot counts against the cap, is taken over once, and frees once', async () => {
+    const { plane } = await rig({ fund: 200 });
+    const sid = (i: number): SessionId =>
+      `${i.toString(16).padStart(2, '0')}${'0'.repeat(30)}` as SessionId;
+    const slots = Array.from({ length: MAX_OPEN_SESSIONS }, () => plane.reserveSession());
+    // Every slot held by a play still opening: neither a ninth hold nor a direct open fits.
+    expect(() => plane.reserveSession()).toThrow(/rate-limited/);
+    expect(() => {
+      plane.authorizeSession(sid(99), { core: CORE, blob: BLOB, policy: POLICY });
+    }).toThrow(/rate-limited/);
+    // A held slot becomes its session; releasing it again frees nothing more.
+    plane.authorizeSession(sid(0), { core: CORE, blob: BLOB, policy: POLICY }, undefined, slots[0]);
+    slots[0]!.release();
+    expect(() => plane.reserveSession()).toThrow(/rate-limited/);
+    // A play that failed before its session frees its slot, once.
+    slots[1]!.release();
+    slots[1]!.release();
+    const again = plane.reserveSession();
+    expect(() => plane.reserveSession()).toThrow(/rate-limited/);
+    again.release();
+  });
+
+  it('2026-12 review: a session id is authorised once (a second call would reset its budget)', async () => {
+    const { plane } = await rig({ fund: 200 });
+    const sid = `a${'0'.repeat(31)}` as SessionId;
+    plane.authorizeSession(sid, { core: CORE, blob: BLOB, policy: POLICY });
+    expect(() => {
+      plane.authorizeSession(sid, { core: CORE, blob: BLOB, policy: POLICY });
+    }).toThrow(/internal/);
   });
 });
 

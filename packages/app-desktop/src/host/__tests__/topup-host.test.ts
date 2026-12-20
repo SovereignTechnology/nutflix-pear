@@ -39,7 +39,7 @@ import type { HostOut, PromptForm, ReplyMsg, SessionId } from '../../ipc/protoco
 import { IPC_V } from '../../ipc/protocol.js';
 import { SignerIdentity } from '../identity.js';
 import { memoryLogger } from '../log.js';
-import { MoneyPlane } from '../money.js';
+import { MAX_OPEN_SESSIONS, MoneyPlane } from '../money.js';
 import { TOP_UP_LEDGER_FILE } from '../topup/ledger.js';
 import { seedVideos } from './support/catalog.js';
 import { coreTestKit } from './support/core-helpers.js';
@@ -329,6 +329,30 @@ async function settled(rr: Rig): Promise<void> {
   await new Promise((res) => setTimeout(res, 50));
   await rr.host.adapter.topUpInFlight();
 }
+
+describe('the paid-session cap through the host (2026-12 audit, #191)', () => {
+  it('at the cap a play is refused before its balance check and before any pause: no question, no top-up, the playing session keeps playing', async () => {
+    const w = await world();
+    r = w.r;
+    // Eight sessions at the funded source mint (never a top-up target); the last one plays.
+    for (let i = 0; i < MAX_OPEN_SESSIONS; i++) {
+      const res = await invoke(w.r, 'play', [w.atSource.id]);
+      expect(res.ok).toBe(true);
+    }
+    const opens = w.r.worker().calls('play.open').length;
+    const pauses = w.r.worker().calls('play.pause').length;
+    // TARGET is empty: below the cap this play would ask and top it up (the suite above).
+    const res = await invoke(w.r, 'play', [w.trusted.id]);
+    expect(!res.ok && res.error.code).toBe('rate-limited');
+    expect(w.asked).toEqual([]);
+    expect(w.lightning.paid).toEqual([]);
+    expect(await balance(w.r, SOURCE)).toBe(20_000);
+    expect(await balance(w.r, TARGET)).toBe(0);
+    expect(w.r.worker().calls('play.open')).toHaveLength(opens);
+    // A refused open (a quality switch at the cap goes the same way) pauses nothing.
+    expect(w.r.worker().calls('play.pause')).toHaveLength(pauses);
+  }, 30_000);
+});
 
 describe('auto top-up follows payments, not balance events (issue #2, review finding 1)', () => {
   it('the user withdrawing an allowed trusted mint to zero: nothing moves', async () => {

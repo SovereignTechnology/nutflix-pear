@@ -14,7 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Sha256Hex } from '@sovit/core';
 
 import type { IpcError } from '../../ipc/errors.js';
-import { ImageService, MAX_IMAGE_BYTES, sniffImage } from '../images/images.js';
+import { ImageService, MAX_IMAGE_BYTES, sniffImage, sniffServed } from '../images/images.js';
 import type { ImageResponse, ImageTransport } from '../images/net.js';
 import { checkImageUrl, httpsTransport, isNonPublicAddress, safeLookup } from '../images/net.js';
 import { silentLogger } from '../log.js';
@@ -496,5 +496,16 @@ describe('sniffImage', () => {
     expect(sniffImage(SVG)).toBeNull();
     expect(sniffImage(new Uint8Array())).toBeNull();
     expect(sniffImage(Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]))).toBeNull(); // GIF
+  });
+
+  it('2026-12 review: a caption file is served (sniffServed) but is never an image (sniffImage)', () => {
+    const vtt = new TextEncoder().encode('WEBVTT\n\n00:00.000 --> 00:01.000\nhi\n');
+    const bom = Uint8Array.from([0xef, 0xbb, 0xbf, ...vtt]);
+    expect(sniffImage(vtt)).toBeNull();
+    expect(sniffImage(bom)).toBeNull();
+    expect(sniffServed(vtt)).toBe('text/vtt');
+    expect(sniffServed(bom)).toBe('text/vtt');
+    expect(sniffServed(PNG)).toBe('image/png');
+    expect(sniffServed(SVG)).toBeNull();
   });
 });

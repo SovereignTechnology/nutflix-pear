@@ -5,7 +5,10 @@
  *   - moves sats out: `wallet.melt`, `seeder.melt`, `nutzap` (`MONEY_METHODS`; a nutzap is also
  *     capped at `MAX_NUTZAP_SATS` — a compromised renderer does not get to ask for absurd amounts);
  *   - widens where money may go: an `updateSettings` patch that adds trusted mints, turns an
- *     auto top-up on (F4/F8), enables seeding, or changes the relays the app talks to;
+ *     auto top-up on (F4/F8), enables seeding, or changes the relays the app talks to; and
+ *     `seeder.setEnabled(true)`, the other way to switch seeding on. Each is judged against the
+ *     host's CURRENT settings, which the IPC gate reads under its settings turn (`ipc-gate.ts`);
+ *     settings it could not read are never taken for empty ones;
  *   - reads a file: `studio.probe`, naming it the way `studio.upload` does (F7 — a compromised
  *     renderer PROCESS can mint a token for any path it knows, so ffprobe is not run unasked);
  *   - publishes a file: `studio.upload`, naming the file main resolved from the SE-1 token (F7 —
@@ -16,7 +19,8 @@
  * from renderer-provided prose. `describe*` are pure and unit-tested; `createMoneyGate` wires them
  * to an injected `ask` (Electron's `dialog.showMessageBox` in main, a fake in tests).
  *
- * `--dev-mocks` (mock sats only) skips the money and settings questions, never the file one.
+ * `--dev-mocks` (mock sats only) skips the money and settings questions, never the file ones
+ * (`studio.upload`, `studio.probe`) or sign-out.
  */
 import type { Method, MethodTable } from '../ipc/protocol.js';
 import { LIMITS } from '../ipc/protocol.js';
@@ -48,7 +52,14 @@ export type ConfirmRequest =
       readonly wc: number;
       readonly method: 'updateSettings';
       readonly args: MethodTable['updateSettings'][0];
-      /** The settings main last saw for this page (from a `settings` / `updateSettings` reply). */
+      /** The host's settings, read just before (`undefined`: they could not be read). */
+      readonly known?: SettingsValue | undefined;
+    }
+  /** 2026-12 review: seeding switched on directly is asked like the same settings patch. */
+  | {
+      readonly wc: number;
+      readonly method: 'seeder.setEnabled';
+      readonly args: MethodTable['seeder.setEnabled'][0];
       readonly known?: SettingsValue | undefined;
     }
   | {
@@ -180,22 +191,24 @@ export function describeMoneyCall(req: MoneyRequest): GateDecision {
   }
 }
 
+const SEEDING_LINE =
+  'Seed videos to other viewers from this device: it spends your disk (up to the configured cap) and your upload bandwidth, and your IP address is visible to peers you send blocks to.';
+
 /**
  * What to ask before a settings patch. Only the parts that widen exposure are asked about:
  * mints ADDED to the trusted list, an auto top-up switched on or changed, seeding switched ON,
  * and any change to the relay set (they all see the IP and the read/write filters). Removing
  * mints, turning top-ups or seeding off and every other setting pass without a question.
+ * `known` is the host's current settings; `undefined` (they could not be read) is never taken
+ * for an empty baseline: any seeding switch-on, relay set, mint list or top-up is asked about.
  */
 export function describeSettingsPatch(
   patch: SettingsPatch,
   known: SettingsValue | undefined,
 ): GateDecision {
   const lines: string[] = [];
-  if (patch.seeding?.enabled === true && known?.seeding.enabled !== true) {
-    lines.push(
-      `Seed videos to other viewers from this device: it spends your disk (up to the configured cap) and your upload bandwidth, and your IP address is visible to peers you send blocks to.`,
-    );
-  }
+  let money = false;
+  if (patch.seeding?.enabled === true && known?.seeding.enabled !== true) lines.push(SEEDING_LINE);
   if (patch.relays !== undefined) {
     const key = (r: {
       readonly url: string;
@@ -203,25 +216,36 @@ export function describeSettingsPatch(
       readonly write: boolean;
     }): string =>
       `${r.url} (${r.read ? 'read' : ''}${r.read && r.write ? '+' : ''}${r.write ? 'write' : ''})`;
-    const before = new Map((known?.relays ?? []).map((r) => [key(r), r.url]));
-    const after = new Set(patch.relays.map(key));
-    const added = patch.relays.filter((r) => !before.has(key(r))).map((r) => clip(r.url));
-    const removed = (known?.relays ?? []).filter((r) => !after.has(key(r))).map((r) => clip(r.url));
-    if (added.length > 0 || removed.length > 0)
+    if (known === undefined) {
+      const listed = patch.relays.map((r) => `  = ${clip(r.url)}`);
       lines.push(
-        `Change the relays this app talks to — every relay you list sees your IP and your read/write filters:\n${[
-          ...added.map((u) => `  + ${u}`),
-          ...removed.map((u) => `  − ${u}`),
-        ].join('\n')}`,
+        `Set the relays this app talks to (the current list could not be read) — every relay you list sees your IP and your read/write filters:\n${
+          listed.length > 0 ? listed.join('\n') : '  (none: the app would talk to no relay)'
+        }`,
       );
+    } else {
+      const before = new Map(known.relays.map((r) => [key(r), r.url]));
+      const after = new Set(patch.relays.map(key));
+      const added = patch.relays.filter((r) => !before.has(key(r))).map((r) => clip(r.url));
+      const removed = known.relays.filter((r) => !after.has(key(r))).map((r) => clip(r.url));
+      if (added.length > 0 || removed.length > 0)
+        lines.push(
+          `Change the relays this app talks to — every relay you list sees your IP and your read/write filters:\n${[
+            ...added.map((u) => `  + ${u}`),
+            ...removed.map((u) => `  − ${u}`),
+          ].join('\n')}`,
+        );
+    }
   }
   if (patch.defaultMints !== undefined) {
     const before = new Set(known?.defaultMints ?? []);
     const added = patch.defaultMints.filter((m) => !before.has(m));
-    if (added.length > 0)
+    if (added.length > 0) {
+      money = true;
       lines.push(
         `Trust ${added.length === 1 ? 'this mint' : `these ${String(added.length)} mints`} with your sats:\n${added.map((m) => `  • ${clip(m)}`).join('\n')}`,
       );
+    }
   }
   const top = patch.autoTopUp;
   if (top !== undefined && Number.isFinite(top.belowSats) && top.belowSats > 0) {
@@ -235,21 +259,37 @@ export function describeSettingsPatch(
       was?.belowSats !== top.belowSats ||
       was.fromMint !== top.fromMint ||
       was.amountSats !== top.amountSats
-    )
+    ) {
+      money = true;
       lines.push(
         `Top up automatically: whenever a trusted mint you pay from falls below ${sats(top.belowSats)}, move ${sats(amount)} there from ${host(top.fromMint)} — at most ${sats(LIMITS.maxAutoTopUpSatsPerDay)} in any 24 hours, Lightning fees included. The first top-up into each mint asks you first; later ones run without asking.`,
       );
+    }
   }
   if (lines.length === 0) return ALLOW;
   return {
     kind: 'ask',
     prompt: {
-      title: 'Wallet settings',
-      message: 'Change where your wallet may send sats?',
+      title: money ? 'Wallet settings' : 'Settings',
+      message: money
+        ? 'Change where your wallet may send sats?'
+        : 'Change what this app shares with the network?',
       detail: lines.join('\n\n'),
       confirmLabel: 'Change settings',
     },
   };
+}
+
+/**
+ * 2026-12 review: `seeder.setEnabled` is the other way to switch seeding on — the same question
+ * as an `updateSettings` patch that does it; switching it off is never asked.
+ */
+export function describeSeedingSwitch(on: boolean, known: SettingsValue | undefined): GateDecision {
+  if (!on || known?.seeding.enabled === true) return ALLOW;
+  return describeSettingsPatch(
+    { seeding: { ...(known?.seeding ?? { diskCapBytes: 0 }), enabled: true } },
+    known,
+  );
 }
 
 /** What to ask before `studio.upload` publishes the file main resolved from the token (F7). */
@@ -303,6 +343,7 @@ export function describe(req: ConfirmRequest): GateDecision {
   if (req.method === 'studio.probe') return describeProbe(req.file);
   if (req.method === 'desktop.signer.signOut') return describeSignOut();
   if (req.method === 'updateSettings') return describeSettingsPatch(req.args[0], req.known);
+  if (req.method === 'seeder.setEnabled') return describeSeedingSwitch(req.args[0], req.known);
   return describeMoneyCall(req);
 }
 
@@ -322,10 +363,12 @@ export function createMoneyGate(opts: MoneyGateOptions): MoneyGate {
         const d = describe(req);
         if (d.kind === 'allow') return true;
         if (d.kind === 'refuse') return false;
-        // Mock sats only: no question for money or settings in dev mode — but a file is real.
+        // Mock sats only: no question for money or settings in dev mode — but a file is real
+        // (published or probed), and so is signing out.
         if (
           opts.devMocks &&
           req.method !== 'studio.upload' &&
+          req.method !== 'studio.probe' &&
           req.method !== 'desktop.signer.signOut'
         )
           return true;

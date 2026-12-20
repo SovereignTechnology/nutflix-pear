@@ -160,9 +160,11 @@ your `PATH` to transcode uploads (`sudo apt install ffmpeg`); the package only r
 
 The files are not signed by an operating-system vendor, and there is no signed apt/rpm channel yet —
 if some repository offers "nutflix" packages other than these release files, it is not this project.
-The `.deb` also installs a setuid-root Chromium sandbox helper (`/usr/lib/nutflix/chrome-sandbox`); the
-app refuses to start without it. Your system may warn about the file; verifier beware. Integrity rests
-on two things published with every release:
+The `.deb` also installs a setuid-root Chromium sandbox helper (`/usr/lib/nutflix/chrome-sandbox`).
+Chromium uses it only where unprivileged user namespaces are restricted (Ubuntu 24.04 and later);
+elsewhere it sandboxes with user namespaces. Either way Nutflix never runs without a sandbox. A
+security scanner may flag the setuid file; that is why it is there. Integrity rests on two things
+published with every release:
 
 - `SHA256SUMS`. Check a download with `sha256sum -c SHA256SUMS --ignore-missing`. This shows the
   file is intact; it does not show who made it, because it comes from the same page.

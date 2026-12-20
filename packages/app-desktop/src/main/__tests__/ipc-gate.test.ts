@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest';
 import { mocks } from '@sovit/core';
 import type { ReplyMsg } from '../../ipc/protocol.js';
 import { CHANNEL, LIMITS } from '../../ipc/protocol.js';
+import type { MoneyGate } from '../money-gate.js';
+import { createMoneyGate } from '../money-gate.js';
 import { callMsg, createHarness, eventFrom, fileStat, topFrame } from './harness.js';
 
 const { VIDEOS, MINTS } = mocks;
@@ -400,9 +402,10 @@ describe('IPC gate — money gate (Stage 2 hook)', () => {
     expect(h.host.received.filter((m) => m.kind === 'call')).toHaveLength(0);
   });
 
-  // Security review F4/F8: settings that decide where sats may go are asked about, with the
-  // settings main last saw for the page so only real additions are named.
-  it('updateSettings goes through the gate with the settings main learned from the last settings reply', async () => {
+  // Security review F4/F8: settings that decide where sats may go are asked about. 2026-12
+  // review: against the host's settings read in the change's own turn, never a copy an earlier
+  // reply left.
+  it('updateSettings goes through the gate with the settings the host has when its turn comes', async () => {
     const h = createHarness();
     const seen: { method: string; known?: unknown }[] = [];
     const gate = h.gate as unknown as {
@@ -420,6 +423,149 @@ describe('IPC gate — money gate (Stage 2 hook)', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]?.method).toBe('updateSettings');
     expect(seen[0]?.known).toEqual(current.ok ? current.result : undefined);
+    // Main read them itself, right before (no earlier `settings` call is needed).
+    await h.host.settled();
+    const calls = h.host.received.flatMap((m) => (m.kind === 'call' ? [m.msg.method] : []));
+    expect(calls).toEqual(['settings', 'settings', 'updateSettings']);
+    await h.gate.call(h.ev(h.other), callMsg('updateSettings', [{ theme: 'dark' }]));
+    expect((seen[1]?.known as { theme?: unknown } | undefined)?.theme).toBe('light');
+  });
+
+  it('a disable and an enable sent together: the enable is judged against the settings the disable left, and asked', async () => {
+    const h = createHarness();
+    const asked: string[] = [];
+    const gate = h.gate as unknown as { deps: { moneyGate: MoneyGate } };
+    gate.deps.moneyGate = createMoneyGate({
+      devMocks: false,
+      ask: (_wc, p) => {
+        asked.push(p.detail);
+        return Promise.resolve(false);
+      },
+    });
+    const now = await h.host.adapter.settings();
+    expect(now.seeding.enabled).toBe(true); // the mock's default
+    const off = { seeding: { ...now.seeding, enabled: false } };
+    const on = { seeding: { ...now.seeding, enabled: true } };
+    // Two pages, no await between: the enable used to be judged against "on" and pass unasked.
+    const [a, b] = await Promise.all([
+      h.gate.call(h.ev(), callMsg('updateSettings', [off])),
+      h.gate.call(h.ev(h.other), callMsg('updateSettings', [on])),
+    ]);
+    expect(a.ok).toBe(true);
+    expectError(b, 'forbidden');
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('Seed videos');
+    expect((await h.host.adapter.settings()).seeding.enabled).toBe(false);
+    // The same race through seeder.setEnabled, the other switch.
+    const [c, d] = await Promise.all([
+      h.gate.call(h.ev(), callMsg('seeder.setEnabled', [false])),
+      h.gate.call(h.ev(h.other), callMsg('seeder.setEnabled', [true])),
+    ]);
+    expect(c.ok).toBe(true);
+    expectError(d, 'forbidden');
+    expect(asked).toHaveLength(2);
+    expect((await h.host.adapter.settings()).seeding.enabled).toBe(false);
+  });
+
+  it('seeder.setEnabled(true) is asked when seeding is off; a refusal never reaches the host; false is never asked', async () => {
+    const h = createHarness();
+    let answer = false;
+    const asked: string[] = [];
+    const gate = h.gate as unknown as { deps: { moneyGate: MoneyGate } };
+    gate.deps.moneyGate = createMoneyGate({
+      devMocks: false,
+      ask: (_wc, p) => {
+        asked.push(p.title);
+        return Promise.resolve(answer);
+      },
+    });
+    const sent = (): number =>
+      h.host.received.filter((m) => m.kind === 'call' && m.msg.method === 'seeder.setEnabled')
+        .length;
+    expect((await h.gate.call(h.ev(), callMsg('seeder.setEnabled', [false]))).ok).toBe(true);
+    expect(asked).toEqual([]);
+    expectError(await h.gate.call(h.ev(), callMsg('seeder.setEnabled', [true])), 'forbidden');
+    expect(asked).toHaveLength(1);
+    await h.host.settled();
+    expect(sent()).toBe(1); // only the switch-off
+    answer = true;
+    expect((await h.gate.call(h.ev(), callMsg('seeder.setEnabled', [true]))).ok).toBe(true);
+    expect(asked).toHaveLength(2);
+    expect((await h.host.adapter.settings()).seeding.enabled).toBe(true);
+    // Already on: nothing to ask.
+    expect((await h.gate.call(h.ev(), callMsg('seeder.setEnabled', [true]))).ok).toBe(true);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('settings the host could not read are never taken for empty ones: an empty relay list is asked', async () => {
+    const h = createHarness();
+    const asked: string[] = [];
+    const gate = h.gate as unknown as { deps: { moneyGate: MoneyGate } };
+    gate.deps.moneyGate = createMoneyGate({
+      devMocks: false,
+      ask: (_wc, p) => {
+        asked.push(p.detail);
+        return Promise.resolve(false);
+      },
+    });
+    h.host.adapter.settings = () => Promise.reject(new Error('settings unreadable'));
+    expectError(
+      await h.gate.call(h.ev(), callMsg('updateSettings', [{ relays: [] }])),
+      'forbidden',
+    );
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('could not be read');
+    expect(asked[0]).toContain('(none');
+  });
+
+  it('a settings change whose page goes away still holds the turn until the host answers it', async () => {
+    const h = createHarness();
+    const order: string[] = [];
+    const known: unknown[] = [];
+    const gate = h.gate as unknown as {
+      deps: {
+        moneyGate: {
+          confirm: (r: { method: string; wc: number; known?: unknown }) => Promise<boolean>;
+        };
+      };
+    };
+    gate.deps.moneyGate.confirm = (r) => {
+      order.push(`ask ${String(r.wc)}`);
+      known.push(r.known);
+      return Promise.resolve(true);
+    };
+    // The host holds the first change until released.
+    const a = h.host.adapter;
+    const orig = a.updateSettings.bind(a);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let reached: () => void = () => undefined;
+    const atHost = new Promise<void>((r) => {
+      reached = r;
+    });
+    let first = true;
+    a.updateSettings = async (patch) => {
+      if (first) {
+        first = false;
+        reached();
+        await held;
+      }
+      return orig(patch);
+    };
+    const one = h.gate.call(h.ev(), callMsg('updateSettings', [{ theme: 'light' }]));
+    const two = h.gate.call(h.ev(h.other), callMsg('updateSettings', [{ theme: 'dark' }]));
+    await atHost;
+    h.gate.webContentsGone(1);
+    expectError(await one, 'session-closed');
+    await new Promise((r) => setTimeout(r, 5));
+    expect(order).toEqual(['ask 1']); // the second waits for the host's answer to the first
+    release();
+    expect((await two).ok).toBe(true);
+    expect(order).toEqual(['ask 1', 'ask 2']);
+    expect((known[1] as { theme?: unknown } | undefined)?.theme).toBe('light');
+    expect((await a.settings()).theme).toBe('dark');
   });
 
   it('ADR 0013: sign-out is asked first; a refusal never reaches the host, a yes does', async () => {

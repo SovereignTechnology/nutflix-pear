@@ -1114,19 +1114,30 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       label === undefined ? video.renditions[0] : video.renditions.find((x) => x.label === label);
     if (r === undefined)
       fail('not-found', label === undefined ? 'video has no renditions' : 'no such rendition');
-    await this.checkBalance(video);
+    // 2026-12 review: a session slot is held BEFORE the balance check — the auto top-up it may
+    // start moves sats, never for a session the cap would refuse — and the session is authorised
+    // before any other is paused: a refused open (a quality switch at the cap) leaves the current
+    // session playing.
+    const slot = this.o.money?.()?.reserveSession();
     const sid = this.hex(16) as HostPlaySession['sid'];
     const token = this.hex(32);
-    await this.sessions.pauseOthers({ owner, sid });
+    let plane: MoneyPlane | undefined;
+    try {
+      await this.checkBalance(video);
+      plane = this.o.money?.();
+      plane?.authorizeSession(
+        sid,
+        { core: r.hyper.core, blob: r.hyper.blob, policy: video.price },
+        video.author,
+        slot,
+      );
+    } finally {
+      slot?.release(); // a no-op once the session took it over
+    }
     const prefetchSeconds = carry?.prefetchSeconds ?? this.o.settings.get().prefetchSeconds;
-    const plane = this.o.money?.();
-    plane?.authorizeSession(
-      sid,
-      { core: r.hyper.core, blob: r.hyper.blob, policy: video.price },
-      video.author,
-    );
     let res: WorkerMethodTable['play.open'][1];
     try {
+      await this.sessions.pauseOthers({ owner, sid });
       res = await this.o.worker('play.open', {
         sid,
         videoId: video.id,
