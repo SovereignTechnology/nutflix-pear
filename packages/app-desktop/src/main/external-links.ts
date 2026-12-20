@@ -5,8 +5,9 @@
  * IDNA-encoded form: no look-alike Unicode). The user's browser opens main's own copy of the URL,
  * and only on their click.
  *
- *   - `https:` only, the same rule as a NIP-46 approval link (`isExternalLink`), re-checked
- *     after `URL` normalises it. Anything else is refused and logged, never shown.
+ *   - `https:` (the same rule as a NIP-46 approval link, `isExternalLink`), re-checked after
+ *     `URL` normalises it, or a `lightning:ln…` BOLT11 invoice — anything else is refused and
+ *     logged, never shown. The OS decides which wallet handler takes the invoice.
  *   - Only from the app's own webContents: the prompt window, devtools or anything else asks
  *     nothing.
  *   - One question at a time, and at most `LINK_LIMIT` per `LINK_WINDOW_MS`: a page cannot
@@ -33,9 +34,11 @@ export interface ExternalLinksDeps {
 /** The link as main will open it, or `undefined` when main may not. Never throws. */
 export function externalLink(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || !isExternalLink(raw)) return undefined;
+  const trimmed = raw.trim();
+  if (/^lightning:/i.test(trimmed)) return trimmed; // OS wallet hand-off; no URL parsing
   let href: string;
   try {
-    const u = new URL(raw);
+    const u = new URL(trimmed);
     if (u.protocol !== 'https:' || u.username !== '' || u.password !== '' || u.host === '')
       return undefined;
     href = u.href;

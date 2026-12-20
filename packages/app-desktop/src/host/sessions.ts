@@ -279,9 +279,41 @@ function sessionClosed(): Error {
   return hostError('session-closed', 'this playback session is closed');
 }
 
+/** A paid open in progress (`SessionRegistry.beginOpen`). */
+export interface OpeningSession {
+  /** The owner went away (`closeOwner`) since the open began: register nothing for it. */
+  gone(): boolean;
+  /**
+   * Aborted when the owner goes away (round 3): what the open holds meanwhile — its paid-session
+   * slot, its price question — is given back then, not when the step it waits on ends.
+   */
+  readonly signal: AbortSignal;
+  /** The open finished, either way. Idempotent. */
+  done(): void;
+}
+
 /** Every open session, by sid and by owner. */
 export class SessionRegistry {
   private readonly bySid = new Map<string, HostPlaySession>();
+  /**
+   * Opens still in progress, with their owner (2026-12 review, round 2): `closeOwner` marks them,
+   * so an open that outlives its page never registers a session — nor keeps its paid slot — for
+   * a page that is no longer there.
+   */
+  private readonly opening = new Set<{ readonly owner: number; readonly gone: AbortController }>();
+
+  /** An open for `owner` begins; see `OpeningSession`. */
+  beginOpen(owner: number): OpeningSession {
+    const entry = { owner, gone: new AbortController() };
+    this.opening.add(entry);
+    return {
+      gone: () => entry.gone.signal.aborted,
+      signal: entry.gone.signal,
+      done: () => {
+        this.opening.delete(entry);
+      },
+    };
+  }
 
   add(s: HostPlaySession): void {
     this.bySid.set(s.sid, s);
@@ -317,8 +349,9 @@ export class SessionRegistry {
     await Promise.all(others.map((s) => s.pauseAsync().catch(() => undefined)));
   }
 
-  /** `wc-gone`: close every session of `owner`. */
+  /** `wc-gone`: close every session of `owner`, and mark its opens still in progress. */
   async closeOwner(owner: number): Promise<void> {
+    for (const o of this.opening) if (o.owner === owner) o.gone.abort();
     await Promise.all(this.ofOwner(owner).map((s) => s.closeAsync()));
   }
 

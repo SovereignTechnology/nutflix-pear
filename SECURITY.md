@@ -117,7 +117,27 @@ These are known limits of the released app, not bugs awaiting a report:
   create, import or unlock a local key (#150).
 - **No NIP-05 check.** The desktop app never looks up a creator's NIP-05 name, so it establishes
   only the signed event's public key (T9).
-- **Mint risk.** Funds held at a mint are the mint's to lose or withhold (T8).
+- **Mint risk.** Funds held at a mint are the mint's to lose or withhold (T8). Keep balances
+  small, and prefer mints you know. Nothing in the app can compensate you if a mint fails.
+- **Back up the Nostr key and the recovery phrase.** The wallet itself (NIP-60) lives on your
+  relays, encrypted to your Nostr key. The 12-word recovery phrase (NUT-13), set up in Settings →
+  Recovery, is the second line: it rebuilds the ecash issued under it — what came in after the
+  backup was set up, and the earlier balance once its one-time reissue has run — from each mint
+  that supports NUT-09 restore, even when the relays or the key are gone. Ecash from before the
+  backup was finished, and ecash at a mint without NUT-09, are not covered. The phrase does not
+  name the mints: a restore scans the mints the new wallet lists and those you type into the
+  restore window, so write down the addresses of the mints you hold sats at alongside the phrase,
+  for a device that starts with neither your key nor your relays. The phrase also has
+  an encrypted copy on your relays (kind 30078, NIP-44 to yourself): the Nostr key and those
+  relays bring it back on a new device. Losing the device, the phrase and the key together loses
+  the funds — there is no server-side recovery and no support path that can restore them.
+- **Unsolicited nutzaps and replies.** Anyone can send you nutzaps or reply to your videos; there
+  is no rate limit and no blocklist in the app, and replies show up as notifications. The desktop
+  app never redeems an incoming nutzap — redeeming one (a swap at the mint) happens in another
+  NIP-61 wallet, where you can ignore what you do not want.
+- **Relay censorship.** A relay may drop, delay or reorder your reads and writes silently; the
+  app has no relay reputation or automatic failover scoring. If your posts 404, switch relays in
+  Settings → Relays.
 
 ---
 

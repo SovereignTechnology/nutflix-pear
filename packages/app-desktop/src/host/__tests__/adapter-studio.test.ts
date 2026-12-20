@@ -295,6 +295,22 @@ describe('seeder over the worker; settings side effects', () => {
     });
   });
 
+  it('round 5 (pear #196): an NFX enable queued before a stop reaches the worker first, so the worker ends stopped', async () => {
+    const nfx = { enabled: true, network: 'nfx:testnet:1', scopedRelays: [] } as const;
+    r = await rig();
+    await r.ready();
+    const a = r.host.adapter;
+    await a.updateSettings({ nfx: { ...nfx, enabled: false } });
+    const before = r.worker().calls('nfx.configure').length;
+    // Both are queued before either is saved: the enable, then the stop.
+    const on = a.updateSettings({ nfx });
+    const off = a.updateSettings({ nfx: { ...nfx, enabled: false } });
+    await Promise.all([on, off]);
+    const pushed = r.worker().calls('nfx.configure').slice(before);
+    expect(pushed.map((c) => (c as { enabled: boolean }).enabled)).toEqual([true, false]);
+    expect((await a.settings()).nfx?.enabled).toBe(false);
+  });
+
   it('seeder.status events reach onStatus as SeederStatus (Map)', async () => {
     r = await rig();
     await r.ready();

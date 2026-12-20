@@ -6,9 +6,10 @@
  *
  * Rules: `https:` only; no user-info; loopback/private/link-local literals refused, and the
  * DNS answer is checked too (`./net.ts`); at most 3 redirects, each re-validated; body capped
- * at 5 MiB (declared length checked first, then counted); `Content-Type` must be `image/*` AND
- * the bytes must sniff as JPEG, PNG or WebP (SVG and friends are refused — the sniffed type is
- * what main serves); `sha256` enforced when given. No cookies, no credentials, no referrer.
+ * at 5 MiB (declared length checked first, then counted); `Content-Type` must be `image/*`,
+ * `text/vtt` or `application/octet-stream` AND the bytes must sniff as JPEG, PNG or WebP, or as a
+ * WebVTT caption file (`sniffServed`; SVG and friends are refused — the sniffed type is what main
+ * serves); `sha256` enforced when given. No cookies, no credentials, no referrer.
  *
  * Security review F18: an image WITHOUT a sha256 (a profile picture, an unsigned thumbnail) is
  * fetched only while `remoteImages()` says so (`Settings.loadRemoteImages`, default off) —
@@ -28,7 +29,7 @@ import { isAbsolute, relative, resolve as resolvePath } from 'node:path';
 
 import type { Sha256Hex } from '@sovit/core';
 
-import type { ImageMime, NfMediaImgUrl } from '../../ipc/protocol.js';
+import type { ImageMime, NfMediaImgUrl, ServedImageMime } from '../../ipc/protocol.js';
 import { LIMITS } from '../../ipc/protocol.js';
 import { fail } from '../errors.js';
 import type { Logger } from '../log.js';
@@ -41,10 +42,22 @@ const NF_IMG_PREFIX = 'nf-media://img/';
 
 export interface ImageBytes {
   readonly bytes: Uint8Array;
-  readonly type: ImageMime;
+  readonly type: ServedImageMime;
 }
 
-/** The image type the bytes actually are (magic numbers), or `null`. */
+/**
+ * What `nf-media://img/` serves the bytes as: the image type they actually are, or a WebVTT
+ * caption file — recognised by its `WEBVTT` signature, BOM-tolerant: captions are fetched through
+ * this same path so they get the same hash verification and size cap (2026-12 audit L4).
+ */
+export function sniffServed(b: Uint8Array): ServedImageMime | null {
+  return webvtt(b) ? 'text/vtt' : sniffImage(b);
+}
+
+/**
+ * The IMAGE type the bytes actually are (magic numbers), or `null` — never a caption: what a
+ * profile picture may be (`setProfilePicture`).
+ */
 export function sniffImage(b: Uint8Array): ImageMime | null {
   if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
   if (
@@ -72,6 +85,19 @@ export function sniffImage(b: Uint8Array): ImageMime | null {
   )
     return 'image/webp';
   return null;
+}
+
+/** `WEBVTT` at offset 0 (after an optional UTF-8 BOM), per the WebVTT spec. */
+function webvtt(b: Uint8Array): boolean {
+  let off = 0;
+  if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) off = 3;
+  const magic = [0x57, 0x45, 0x42, 0x56, 0x54, 0x54]; // "WEBVTT"
+  if (b.length < off + 6) return false;
+  for (let i = 0; i < 6; i++) if (b[off + i] !== magic[i]) return false;
+  const after = b[off + 6];
+  return (
+    after === undefined || after === 0x20 || after === 0x09 || after === 0x0d || after === 0x0a
+  );
 }
 
 function sha256Hex(b: Uint8Array): string {
@@ -178,8 +204,8 @@ export class ImageService {
       // Checked by the worker already; checked again here, where the bytes are served from.
       if (bytes.byteLength !== size || sha256Hex(bytes) !== sha256)
         fail('hash-mismatch', 'image hash mismatch');
-      const type = sniffImage(bytes);
-      if (type === null) fail('forbidden', 'not a JPEG, PNG or WebP image');
+      const type = sniffServed(bytes);
+      if (type === null) fail('forbidden', 'not a JPEG, PNG, WebP image or WebVTT caption file');
       const id = this.newId();
       this.entries.set(id, { kind: 'bytes', img: { bytes, type } });
       this.byKey.set(key, id);
@@ -264,12 +290,13 @@ export class ImageService {
         }
         if (res.status !== 200) fail('not-found', `image request failed (${res.status})`);
         const ct = (res.contentType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-        if (!ct.startsWith('image/')) fail('forbidden', 'not an image');
+        if (!ct.startsWith('image/') && ct !== 'text/vtt' && ct !== 'application/octet-stream')
+          fail('forbidden', 'not an image or caption file');
         if (res.contentLength !== undefined && res.contentLength > MAX_IMAGE_BYTES)
           fail('forbidden', 'image larger than 5 MiB');
         const bytes = await readCapped(res.body, MAX_IMAGE_BYTES);
-        const type = sniffImage(bytes);
-        if (type === null) fail('forbidden', 'image is not JPEG, PNG or WebP');
+        const type = sniffServed(bytes);
+        if (type === null) fail('forbidden', 'not a JPEG, PNG, WebP image or WebVTT caption file');
         return { bytes, type };
       } finally {
         res.cancel();
@@ -334,7 +361,7 @@ async function readImageFile(path: string): Promise<ImageBytes | null> {
     const buf = new Uint8Array(st.size);
     const { bytesRead } = await fh.read(buf, 0, st.size, 0);
     const bytes = buf.subarray(0, bytesRead);
-    const type = sniffImage(bytes);
+    const type = sniffServed(bytes);
     return type === null ? null : { bytes, type };
   } finally {
     await fh.close();

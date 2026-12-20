@@ -679,12 +679,31 @@ export interface Settings {
     readonly fromMint: MintUrl;
     readonly amountSats?: Sats;
   };
+  /**
+   * v22 (pear #196, the maintainer's decision of 2026-12-20: confirm above an amount, no
+   * aggregate cap): a paid play whose WORST CASE is more than this many sats asks the user first,
+   * in the shell's own dialog, before anything is opened, paused or topped up. The worst case is
+   * the session's whole budget — the blocks it may pay for, its rendition's blocks twice plus one
+   * window (`2 × blockLength + DEFAULT_WINDOW_BLOCKS`) — at the manifest's `satsPerBlock`. Whole
+   * sats, 0 … `PLAY_CONFIRM_MAX_SATS`; 0 asks before every paid play. Absent =
+   * `PLAY_CONFIRM_DEFAULT_SATS`. Raising it is a money setting (asked); lowering it is not. A
+   * shell that pays for no play ignores it.
+   */
+  readonly confirmPlayAboveSats?: Sats;
 }
 
 /** Issue #2: the most one auto top-up moves (and the default top-up size). */
 export const AUTO_TOP_UP_MAX_SATS = 10_000;
 /** Issue #2: the most auto top-ups move in any rolling 24 hours. */
 export const AUTO_TOP_UP_MAX_SATS_PER_DAY = 50_000;
+/**
+ * v22: `Settings.confirmPlayAboveSats` when absent — the most one auto top-up moves
+ * (`AUTO_TOP_UP_MAX_SATS`): a single play never commits more than one unattended top-up's worth
+ * without asking.
+ */
+export const PLAY_CONFIRM_DEFAULT_SATS = 10_000;
+/** v22: the highest `Settings.confirmPlayAboveSats` (0.1 BTC, the auto top-up threshold's ceiling). */
+export const PLAY_CONFIRM_MAX_SATS = 10_000_000;
 
 export interface NetworkAdapter {
   /** Which shell we are in. The UI uses this only for capability copy, never for logic. */

@@ -654,6 +654,30 @@ function view(q: WindowForm): View {
       };
     }
     case 'open-link': {
+      const isInvoice = /^lightning:/i.test(q.url);
+      if (isInvoice) {
+        const shown = q.url.length > 96 ? `${q.url.slice(0, 40)}…${q.url.slice(-16)}` : q.url;
+        return {
+          title: 'Open this invoice in your Lightning wallet?',
+          body: [
+            el(
+              'p',
+              {},
+              'The link opens a Lightning invoice with the wallet app your OS hands it to:',
+            ),
+            el('p', { class: 'host' }, el('code', {}, shown)),
+            el(
+              'p',
+              { class: 'hint' },
+              'Anyone can put an invoice in a video or profile. Paying sends sats to whoever made it — check the amount and the recipient in your wallet before you confirm.',
+            ),
+          ],
+          submitLabel: 'Open in wallet',
+          cancelLabel: 'Cancel',
+          safeNo: { kind: 'open-link', open: false },
+          collect: () => ({ kind: 'open-link', open: true }),
+        };
+      }
       // The host as `URL` gives it: ASCII (IDNA-encoded), so no look-alike Unicode.
       let host: string;
       try {

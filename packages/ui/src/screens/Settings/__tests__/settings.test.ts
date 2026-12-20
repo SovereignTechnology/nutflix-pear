@@ -97,6 +97,11 @@ function enter(el: HTMLElement): void {
   fire(el, new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
 }
 
+/** Leaves the field (React's `onBlur` listens for `focusout`). */
+function blur(el: HTMLElement): void {
+  fire(el, new FocusEvent('focusout', { bubbles: true }));
+}
+
 function section(r: Rendered, title: string): HTMLElement {
   const h = r.all('h2').find((e) => e.textContent === title);
   if (!h) throw new Error(`no section "${title}"`);
@@ -486,6 +491,231 @@ describe('Settings — auto top-up amount (issue #2)', () => {
     const { r } = await ready(adapterWith());
     expect(input(r, '-mints-topup').checked).toBe(false);
     expect(r.all('[id$="-mints-amount"]')).toHaveLength(0);
+  });
+});
+
+describe('Settings — the amount above which a paid video asks first (contracts v22)', () => {
+  it('shows the default 10,000, saves 0 and the max, refuses past the max and non-numbers', async () => {
+    const adapter = adapterWith();
+    const update = vi.spyOn(adapter, 'updateSettings');
+    const { r } = await ready(adapter);
+    const s = section(r, 'Mints and top-up');
+    const above = input(r, '-mints-play-above');
+    expect(above.value).toBe('10000');
+    expect(s.textContent).toContain('0 asks before every paid video');
+    type(above, '10,000,001');
+    enter(above);
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('between 0 and 10,000,000');
+    type(above, 'lots');
+    enter(above);
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('whole numbers');
+    expect(update).not.toHaveBeenCalled();
+    type(above, '0');
+    enter(above);
+    await flush();
+    expect(update.mock.calls[0]![0]).toEqual({ confirmPlayAboveSats: 0 });
+    type(above, '10,000,000');
+    enter(above);
+    await flush();
+    expect(update.mock.calls[1]![0]).toEqual({ confirmPlayAboveSats: 10_000_000 });
+  });
+
+  it('shows the stored amount', async () => {
+    const { r } = await ready(adapterWith({}, { confirmPlayAboveSats: 2_500 as never }));
+    expect(input(r, '-mints-play-above').value).toBe('2500');
+  });
+
+  it('review round 4: leaving the field while its save is on its way keeps the amount; a failed save keeps it for a retry', async () => {
+    const adapter = adapterWith();
+    const real = adapter.updateSettings.bind(adapter);
+    let fail: (e: Error) => void = () => undefined;
+    const update = vi
+      .spyOn(adapter, 'updateSettings')
+      .mockImplementationOnce(
+        () =>
+          new Promise((_res, rej) => {
+            fail = rej;
+          }),
+      )
+      .mockImplementation(real);
+    const { r } = await ready(adapter);
+    const above = input(r, '-mints-play-above');
+    type(above, '20000');
+    enter(above);
+    await flush();
+    blur(above); // the same amount, still on its way: no second save, the draft stays
+    await flush();
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(above.value).toBe('20000');
+    await act(async () => {
+      fail(new Error('timeout'));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(above.value).toBe('20000');
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('Your amount is kept');
+    enter(above); // the retry
+    await flush();
+    expect(update.mock.calls.map((c) => c[0])).toEqual([
+      { confirmPlayAboveSats: 20_000 },
+      { confirmPlayAboveSats: 20_000 },
+    ]);
+    expect(r.all(`[id="${above.id}-error"]`)).toHaveLength(0);
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(20_000);
+  });
+
+  it('review round 4: an error belongs to its submission: a later save that succeeds clears it, a newer error stays', async () => {
+    const adapter = adapterWith();
+    const real = adapter.updateSettings.bind(adapter);
+    let fail: (e: Error) => void = () => undefined;
+    const update = vi
+      .spyOn(adapter, 'updateSettings')
+      .mockImplementationOnce(
+        () =>
+          new Promise((_res, rej) => {
+            fail = rej;
+          }),
+      )
+      .mockImplementation(real);
+    const { r } = await ready(adapter);
+    const above = input(r, '-mints-play-above');
+    type(above, '20000');
+    enter(above);
+    type(above, '30000');
+    enter(above); // queued behind the first
+    await flush();
+    await act(async () => {
+      fail(new Error('timeout')); // the first fails; then the second is sent, and saved
+      await Promise.resolve();
+    });
+    await flush();
+    expect(update.mock.calls.map((c) => c[0])).toEqual([
+      { confirmPlayAboveSats: 20_000 },
+      { confirmPlayAboveSats: 30_000 },
+    ]);
+    expect(r.all(`[id="${above.id}-error"]`)).toHaveLength(0);
+    expect(above.value).toBe('30000');
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(30_000);
+    // A newer amount that does not parse keeps its error when the save before it succeeds.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((res) => {
+      release = res;
+    });
+    update.mockImplementationOnce(async (p) => {
+      await held;
+      return real(p);
+    });
+    type(above, '40000');
+    enter(above);
+    await flush();
+    type(above, 'lots');
+    enter(above);
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await flush();
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(40_000);
+    expect(above.value).toBe('lots');
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('whole numbers');
+  });
+
+  it('review round 5: an amount that did not parse, corrected to the one on its way, drops its error and joins that save', async () => {
+    const adapter = adapterWith();
+    const real = adapter.updateSettings.bind(adapter);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((res) => {
+      release = res;
+    });
+    const update = vi
+      .spyOn(adapter, 'updateSettings')
+      .mockImplementationOnce(async (p) => {
+        await held;
+        return real(p);
+      })
+      .mockImplementation(real);
+    const { r } = await ready(adapter);
+    const above = input(r, '-mints-play-above');
+    type(above, '20000');
+    enter(above);
+    await flush();
+    type(above, 'lots');
+    enter(above);
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('whole numbers');
+    type(above, '20000');
+    blur(above);
+    expect(r.all(`[id="${above.id}-error"]`)).toHaveLength(0);
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(update).toHaveBeenCalledTimes(1); // no second save of the same amount
+    expect(r.all(`[id="${above.id}-error"]`)).toHaveLength(0);
+    expect(above.value).toBe('20000');
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(20_000);
+  });
+
+  it('review round 5: a save clears only the draft it was sent as, never a newer one with the same text', async () => {
+    const adapter = adapterWith();
+    const real = adapter.updateSettings.bind(adapter);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((res) => {
+      release = res;
+    });
+    vi.spyOn(adapter, 'updateSettings')
+      .mockImplementationOnce(async (p) => {
+        await held;
+        return real(p);
+      })
+      .mockImplementationOnce(real)
+      .mockImplementationOnce(() => Promise.reject(new Error('timeout')))
+      .mockImplementation(real);
+    const { r } = await ready(adapter);
+    const above = input(r, '-mints-play-above');
+    type(above, '20000');
+    enter(above); // held
+    type(above, '30000');
+    enter(above); // saved
+    type(above, '20000');
+    enter(above); // fails
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await flush();
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(30_000);
+    expect(above.value).toBe('20000'); // the failed amount, kept for a retry
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('Your amount is kept');
+  });
+
+  it('review round 5: Retry on the failure toast clears the field error once it saves; a newer error stays', async () => {
+    const adapter = adapterWith();
+    const update = vi.spyOn(adapter, 'updateSettings').mockRejectedValueOnce(new Error('timeout'));
+    const { r } = await ready(adapter);
+    const above = input(r, '-mints-play-above');
+    type(above, '20000');
+    enter(above);
+    await flush();
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('Your amount is kept');
+    click(r.get('.nf-toast__action'));
+    await flush();
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(r.all(`[id="${above.id}-error"]`)).toHaveLength(0);
+    expect(above.value).toBe('20000');
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(20_000);
+    // Failed again; an amount that does not parse typed after it; then the Retry saves.
+    update.mockRejectedValueOnce(new Error('timeout'));
+    type(above, '30000');
+    enter(above);
+    await flush();
+    type(above, 'lots');
+    enter(above);
+    click(r.get('.nf-toast__action'));
+    await flush();
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(30_000);
+    expect(above.value).toBe('lots');
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('whole numbers');
   });
 });
 

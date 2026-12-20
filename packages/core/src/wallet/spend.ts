@@ -687,7 +687,7 @@ export class Spender {
           await this.collided(w, e, mint);
           throw receiveError(e);
         }
-        return this.commitIn(mint, fresh, memo);
+        return this.commitIn(w, mint, fresh, memo, undefined, inputs);
       });
     }
     return this.twice(() => this.receiveOnce(w, mint, inputs, memo));
@@ -735,7 +735,7 @@ export class Spender {
       if (r !== null) return proofTotal(r.keep.map(fromCashu)) as Sats;
       throw receiveError(e);
     }
-    return this.commitIn(mint, fresh, memo, op.id);
+    return this.commitIn(w, mint, fresh, memo, op.id, inputs);
   }
 
   /**
@@ -983,7 +983,7 @@ export class Spender {
       if (r !== null) return proofTotal(r.keep.map(fromCashu)) as Sats;
       throw new WalletError('mint-error', `minting failed (${errorName(e)})`);
     }
-    return this.commitIn(quote.mint, proofs, memo, op?.id);
+    return this.commitIn(w, quote.mint, proofs, memo, op?.id);
   }
 
   /**
@@ -1575,9 +1575,70 @@ export class Spender {
     await this.ctx.store.commit({ mint: op.mint, spent: [], added: [], settle: [op.id] });
   }
 
-  /** Commit proofs that came in (receive, mint), settling `op` with them. */
-  private async commitIn(mint: MintUrl, fresh: Proof[], memo: string, op?: string): Promise<Sats> {
-    const added = fresh.map(fromCashu);
+  /**
+   * Commit proofs that came in (receive, mint), settling `op` with them. The mint signed these
+   * proofs, but nothing else vouches for them: every proof must name a keyset of the mint's, in
+   * this wallet's unit, and is DLEQ-checked against it when the mint advertises NUT-12 (silently
+   * skipped otherwise, as everywhere else), and with the inputs to hand the outputs may never add
+   * up to MORE than they (a mint that inflates its own outputs is broken, not generous — the
+   * proofs would not even be its to sign). A bad answer is refused before a single proof is
+   * stored. 2026-12 review: every check fails closed — a DLEQ check that throws (an amount the
+   * keyset has no key for) is a refusal, so is an amount that is not a positive whole number, and
+   * the total comparison cannot pass on NaN.
+   */
+  private async commitIn(
+    w: CashuTsWallet,
+    mint: MintUrl,
+    fresh: Proof[],
+    memo: string,
+    op?: string,
+    inputs?: readonly Proof[],
+  ): Promise<Sats> {
+    const nut12 = supports(w, 12);
+    for (const p of fresh) {
+      // Membership is checked with or without NUT-12 (2026-12 review, round 2): every output must
+      // name a keyset the mint has, of this wallet's unit (cashu-ts's lookup is cross-unit).
+      let keys;
+      try {
+        keys = w.getKeyset(p.id);
+      } catch {
+        throw new WalletError(
+          'bad-mint-response',
+          'an output names a keyset the mint does not have',
+        );
+      }
+      if (keys.unit !== w.unit)
+        throw new WalletError('bad-mint-response', 'an output names a keyset of another unit');
+      if (nut12) {
+        let valid: boolean;
+        try {
+          // Sync `hasValidDleq`, deprecated in cashu-ts 4.11 for the async `verifyMintSignatures`
+          // and removed in v5; same call as the send path, same reason (payment/engine.ts).
+          // eslint-disable-next-line @typescript-eslint/no-deprecated -- see above
+          valid = p.dleq?.r !== undefined && hasValidDleq(p, keys);
+        } catch {
+          valid = false;
+        }
+        if (!valid) throw new WalletError('bad-mint-response', 'an output has no valid DLEQ');
+      }
+    }
+    let added: CashuProof[];
+    try {
+      added = fresh.map(fromCashu);
+    } catch {
+      throw new WalletError('bad-mint-response', 'an output amount is not a whole number of sats');
+    }
+    if (!added.every((p) => Number.isSafeInteger(p.amount) && p.amount > 0))
+      throw new WalletError('bad-mint-response', 'an output amount is not a whole number of sats');
+    if (inputs !== undefined) {
+      const got = proofTotal(added);
+      const paid = proofTotal(inputs.map(fromCashu));
+      if (!(got <= paid))
+        throw new WalletError(
+          'bad-mint-response',
+          'the mint returned more than the inputs were worth',
+        );
+    }
     const got = proofTotal(added) as Sats;
     await this.ctx.store.commit({
       mint,

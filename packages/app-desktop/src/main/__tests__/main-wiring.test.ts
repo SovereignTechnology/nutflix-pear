@@ -312,9 +312,38 @@ describe('main.ts wiring (fake electron)', () => {
 
   it('a packaged build without dev flags starts; an unpackaged one takes them (F21)', async () => {
     fx.packaged = true;
-    await boot(['--user-data-dir=/tmp/nf-packaged']);
+    await boot();
     expect(fx.exitCode).toBeUndefined();
     expect(fx.forks[0]?.args).not.toContain('--dev-mocks');
+  });
+
+  it('a packaged build refuses --user-data-dir (exit 78, nothing registered) — 2026-12 audit', async () => {
+    fx.packaged = true;
+    process.argv = [argv[0] ?? 'node', 'dist/main/main.js', '--user-data-dir=/tmp/nf-packaged'];
+    await expect(import('../main.js')).rejects.toThrow(/--user-data-dir/);
+    expect(fx.exitCode).toBe(78);
+    expect(fx.order).toEqual([]);
+    expect(fx.protocols.size).toBe(0);
+  });
+
+  it.each(['-user-data-dir=/tmp/nf-packaged', '--user-data-dir=relative/profile'])(
+    'a packaged build refuses %s too — Chromium takes it though parseMainArgs drops it (2026-12 review)',
+    async (arg) => {
+      fx.packaged = true;
+      fx.switches.add('user-data-dir'); // what Chromium's own parse reports for it
+      process.argv = [argv[0] ?? 'node', 'dist/main/main.js', arg];
+      await expect(import('../main.js')).rejects.toThrow(/--user-data-dir/);
+      expect(fx.exitCode).toBe(78);
+      expect(fx.order).toEqual([]);
+      expect(fx.protocols.size).toBe(0);
+    },
+  );
+
+  it('an unpackaged build accepts --user-data-dir (the e2e runs against a temp dir)', async () => {
+    fx.packaged = false;
+    await boot(['--user-data-dir=/tmp/nf-e2e-unpacked']);
+    expect(fx.exitCode).toBeUndefined();
+    expect(fx.paths.get('userData')).toBe('/tmp/nf-e2e-unpacked');
   });
 
   it.each(['remote-debugging-port', 'remote-debugging-pipe'])(

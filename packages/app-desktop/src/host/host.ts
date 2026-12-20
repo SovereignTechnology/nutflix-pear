@@ -16,7 +16,14 @@ import { mocks, nostr, signer as signerMod } from '@sovit/core';
 import { fromHex } from '../ipc/codec.js';
 import { toWireError, wireError } from '../ipc/errors.js';
 import { isConfirmForm, isHostIn, isMsgId, isWcId } from '../ipc/guards.js';
-import type { AnyCallMsg, HostIn, HostOut, PromptAnswer, ReplyMsg } from '../ipc/protocol.js';
+import type {
+  AnyCallMsg,
+  HostIn,
+  HostOut,
+  PlayPriceForm,
+  PromptAnswer,
+  ReplyMsg,
+} from '../ipc/protocol.js';
 import { IPC_V, LIMITS } from '../ipc/protocol.js';
 import { dehydrate } from '../ipc/wiremap.js';
 import type { WorkerInit } from '../ipc/worker-protocol.js';
@@ -678,6 +685,14 @@ export async function createHost(o: HostOptions): Promise<Host> {
     wallet: walletProvider,
     money,
     ...(autoTopUp === undefined ? {} : { autoTopUp }),
+    // Contracts v22 (pear #196): a paid play above the amount set asks in main's native dialog; a
+    // form main would refuse is never asked. No bridge (`--dev-mocks`): fake sats, never asked.
+    ...(bridge === undefined
+      ? {}
+      : {
+          confirmPlay: (form: PlayPriceForm, signal: AbortSignal) =>
+            isConfirmForm(form) ? bridge.confirm(form, signal) : Promise.resolve(false),
+        }),
     images,
     worker: (m, a) => worker.request(m, a),
     mediaLink: (token, url) => {

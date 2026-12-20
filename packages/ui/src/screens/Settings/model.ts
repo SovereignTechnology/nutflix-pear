@@ -7,6 +7,8 @@ import type { IrohRelayUrl, MintUrl, RelayUrl, SignerStatus, TrackerUrl } from '
 import {
   UI_AUTO_TOP_UP_MAX_SATS,
   UI_AUTO_TOP_UP_PER_DAY_SATS,
+  UI_PLAY_CONFIRM_DEFAULT_SATS,
+  UI_PLAY_CONFIRM_MAX_SATS,
 } from '../../components/shared/format.js';
 
 export type Validation<T> =
@@ -369,6 +371,29 @@ export function parseTopUpAmountSats(text: string): Validation<number> {
     return fail(
       `Choose between 1 and ${AUTO_TOP_UP_AMOUNT_MAX_SATS.toLocaleString('en-US')} sats per top-up.`,
     );
+  return ok(n);
+}
+
+// ---- paid plays (contracts v22) ---------------------------------------------------------
+
+/** A paid play whose worst case is above this asks first — core's `PLAY_CONFIRM_DEFAULT_SATS`. */
+export const PLAY_CONFIRM_DEFAULT_SATS = UI_PLAY_CONFIRM_DEFAULT_SATS;
+/** The highest amount accepted — core's `PLAY_CONFIRM_MAX_SATS`. */
+export const PLAY_CONFIRM_MAX_SATS = UI_PLAY_CONFIRM_MAX_SATS;
+
+/** `Settings.confirmPlayAboveSats`: absent = the default. */
+export function playConfirmAbove(s: { readonly confirmPlayAboveSats?: number }): number {
+  return s.confirmPlayAboveSats ?? PLAY_CONFIRM_DEFAULT_SATS;
+}
+
+/** Whole sats, 0 … `PLAY_CONFIRM_MAX_SATS` (0: every paid play asks). */
+export function parsePlayConfirmSats(text: string): Validation<number> {
+  const t = text.trim().replace(/[,_\s]/g, '');
+  if (t === '') return fail('Enter an amount in sats.');
+  if (!/^\d+$/.test(t)) return fail('Sats are whole numbers, like 10000.');
+  const n = Number(t);
+  if (n > PLAY_CONFIRM_MAX_SATS)
+    return fail(`Choose between 0 and ${PLAY_CONFIRM_MAX_SATS.toLocaleString('en-US')} sats.`);
   return ok(n);
 }
 

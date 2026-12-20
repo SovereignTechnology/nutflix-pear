@@ -6,14 +6,20 @@ import { describe, expect, it } from 'vitest';
 
 import { mocks } from '@sovit/core';
 
+import type { RelayUrl } from '@sovit/core';
+
 import {
+  MAX_NUTZAP_SATS,
   bolt11AmountSats,
   createMoneyGate,
   describe as describe_,
   describeMoneyCall,
+  describeProbe,
+  describeSeedingSwitch,
   describeSettingsPatch,
   describeUpload,
 } from '../money-gate.js';
+import { DEFAULT_NFX_MESH_RELAYS, DEFAULT_NFX_STUN_SERVERS } from '../../ipc/nfx-endpoints.js';
 
 /** A complete `Settings` value (the shape the host returns). */
 const SETTINGS = {
@@ -154,6 +160,324 @@ describe('describeSettingsPatch (F4/F8)', () => {
   });
 });
 
+describe('2026-12 audit additions', () => {
+  it('nutzap above the hard cap is refused without asking', () => {
+    const over = { wc: 1, method: 'nutzap', args: [VIDEO, MAX_NUTZAP_SATS + 1, MINT] } as const;
+    expect(describeMoneyCall(over as never)).toMatchObject({ kind: 'refuse' });
+    const at = { wc: 1, method: 'nutzap', args: [VIDEO, MAX_NUTZAP_SATS, MINT] } as const;
+    expect(describeMoneyCall(at as never)).toMatchObject({ kind: 'ask' });
+    const fractional = { wc: 1, method: 'nutzap', args: [VIDEO, 1.5, MINT] } as const;
+    expect(describeMoneyCall(fractional as never)).toMatchObject({ kind: 'refuse' });
+  });
+
+  it('seeding turned on is asked; off or unchanged is not', () => {
+    const off = { ...SETTINGS, seeding: { enabled: false, diskCapBytes: 0 } };
+    const on = describeSettingsPatch({ seeding: { enabled: true, diskCapBytes: 0 } }, off);
+    expect(on).toMatchObject({ kind: 'ask' });
+    if (on.kind === 'ask') expect(on.prompt.detail).toContain('Seed videos');
+    expect(
+      describeSettingsPatch(
+        { seeding: { enabled: false, diskCapBytes: 0 } },
+        { ...off, seeding: { enabled: true, diskCapBytes: 0 } },
+      ),
+    ).toEqual({ kind: 'allow' });
+    expect(
+      describeSettingsPatch(
+        { seeding: { enabled: true, diskCapBytes: 0 } },
+        { ...off, seeding: { enabled: true, diskCapBytes: 0 } },
+      ),
+    ).toEqual({ kind: 'allow' }); // already on → no change, no ask
+  });
+
+  it('a relay-set change asks and names the hosts; an unchanged set does not', () => {
+    const relay = (url: string) => ({ url: url as RelayUrl, read: true, write: true });
+    const before = { ...SETTINGS, relays: [relay('wss://a.example.com')] };
+    const after = describeSettingsPatch({ relays: [relay('wss://b.example.com')] }, before);
+    expect(after).toMatchObject({ kind: 'ask' });
+    if (after.kind === 'ask') {
+      expect(after.prompt.detail).toContain('b.example.com');
+      expect(after.prompt.detail).toContain('a.example.com');
+    }
+    expect(describeSettingsPatch({ relays: before.relays }, before)).toEqual({ kind: 'allow' });
+    const flipped = describeSettingsPatch(
+      { relays: [{ url: 'wss://a.example.com' as RelayUrl, read: false, write: true }] },
+      before,
+    );
+    expect(flipped).toMatchObject({ kind: 'ask' });
+  });
+
+  it('studio.probe asks like studio.upload, naming the file', () => {
+    const d = describeProbe({ name: 'take.mkv', size: 1024 });
+    expect(d).toMatchObject({ kind: 'ask' });
+    if (d.kind === 'ask') {
+      expect(d.prompt.message).toContain('take.mkv');
+      expect(d.prompt.confirmLabel).toBe('Inspect');
+    }
+    expect(
+      describe_({ wc: 1, method: 'studio.probe', file: { name: 'take.mkv', size: 1 } }),
+    ).toMatchObject({
+      kind: 'ask',
+    });
+  });
+});
+
+describe('2026-12 review: settings judged against what is known, never against nothing', () => {
+  const relay = (url: string) => ({ url: url as RelayUrl, read: true, write: true });
+
+  it('settings that could not be read: a relay list — even an empty one, even the same one — is asked, listing it', () => {
+    const empty = describeSettingsPatch({ relays: [] }, undefined);
+    expect(empty).toMatchObject({ kind: 'ask' });
+    if (empty.kind === 'ask') {
+      expect(empty.prompt.detail).toContain('could not be read');
+      expect(empty.prompt.detail).toContain('(none');
+    }
+    const one = describeSettingsPatch({ relays: [relay('wss://a.example.com')] }, undefined);
+    expect(one).toMatchObject({ kind: 'ask' });
+    if (one.kind === 'ask') expect(one.prompt.detail).toContain('a.example.com');
+    // With the baseline known, the same list is no change.
+    expect(
+      describeSettingsPatch(
+        { relays: [relay('wss://a.example.com')] },
+        { ...SETTINGS, relays: [relay('wss://a.example.com')] },
+      ),
+    ).toEqual({ kind: 'allow' });
+  });
+
+  it('settings that could not be read: seeding on is asked; a theme change still is not', () => {
+    expect(
+      describeSettingsPatch({ seeding: { enabled: true, diskCapBytes: 0 } }, undefined),
+    ).toMatchObject({ kind: 'ask' });
+    expect(describeSettingsPatch({ theme: 'dark' }, undefined)).toEqual({ kind: 'allow' });
+  });
+
+  it('a question with no money in it is not titled as a wallet one', () => {
+    const seed = describeSettingsPatch({ seeding: { enabled: true, diskCapBytes: 0 } }, SETTINGS);
+    expect(seed).toMatchObject({ kind: 'ask', prompt: { title: 'Settings' } });
+    const mint = describeSettingsPatch({ defaultMints: [MINT] }, SETTINGS);
+    expect(mint).toMatchObject({ kind: 'ask', prompt: { title: 'Wallet settings' } });
+  });
+
+  it('seeder.setEnabled(true) asks the seeding question unless seeding is known to be on; false never asks', () => {
+    const on = { ...SETTINGS, seeding: { enabled: true, diskCapBytes: 0 } };
+    const asked = describeSeedingSwitch(true, SETTINGS);
+    expect(asked).toMatchObject({ kind: 'ask' });
+    if (asked.kind === 'ask') expect(asked.prompt.detail).toContain('Seed videos');
+    expect(asked).toEqual(
+      describeSettingsPatch({ seeding: { enabled: true, diskCapBytes: 0 } }, SETTINGS),
+    );
+    expect(describeSeedingSwitch(true, undefined)).toMatchObject({ kind: 'ask' });
+    expect(describeSeedingSwitch(true, on)).toEqual({ kind: 'allow' });
+    expect(describeSeedingSwitch(false, SETTINGS)).toEqual({ kind: 'allow' });
+    expect(describeSeedingSwitch(false, undefined)).toEqual({ kind: 'allow' });
+    expect(describe_({ wc: 1, method: 'seeder.setEnabled', args: [true] })).toMatchObject({
+      kind: 'ask',
+    });
+  });
+
+  it('--dev-mocks never skips the probe question (a real file, like an upload)', async () => {
+    const asked: string[] = [];
+    const gate = createMoneyGate({
+      devMocks: true,
+      ask: (_wc, p) => {
+        asked.push(p.title);
+        return Promise.resolve(false);
+      },
+    });
+    expect(
+      await gate.confirm({ wc: 1, method: 'studio.probe', file: { name: 'take.mkv', size: 1 } }),
+    ).toBe(false);
+    expect(asked).toHaveLength(1);
+    // Settings stay mock-mode questions: skipped like money.
+    expect(await gate.confirm({ wc: 1, method: 'seeder.setEnabled', args: [true] })).toBe(true);
+    expect(asked).toHaveLength(1);
+  });
+});
+
+describe('2026-12 review, round 2: NFX seeding and the servers NFX reaches', () => {
+  const nfxOff = { enabled: false, network: 'nfx:testnet:1', scopedRelays: [] };
+  /** The host's settings with `nfx` (absent: never set), and a patch that replaces `nfx`. */
+  const known = (nfx?: object): never =>
+    ({ ...SETTINGS, ...(nfx === undefined ? {} : { nfx }) }) as never;
+  const patch = (nfx: object): never => ({ nfx }) as never;
+  const detail = (d: ReturnType<typeof describeSettingsPatch>): string =>
+    d.kind === 'ask' ? d.prompt.detail : '';
+  const ALLOW = { kind: 'allow' };
+
+  it('free-video seeding switched on is asked: NFX on with `seed` absent counts as on', () => {
+    for (const on of [
+      { ...nfxOff, enabled: true },
+      { ...nfxOff, enabled: true, seed: true },
+    ]) {
+      for (const was of [
+        known(),
+        known(nfxOff),
+        known({ ...nfxOff, enabled: true, seed: false }),
+        undefined, // settings that could not be read
+      ])
+        expect(detail(describeSettingsPatch(patch(on), was))).toContain('Seed free videos');
+      // Already seeding: nothing to ask.
+      expect(describeSettingsPatch(patch(on), known({ ...nfxOff, enabled: true }))).toEqual(ALLOW);
+    }
+    // Off, or on with seeding off: never asked; the paid seeder's switch is its own question.
+    expect(describeSettingsPatch(patch(nfxOff), known())).toEqual(ALLOW);
+    // (Round 4: NFX switched on with WebRTC on reaches the default WebRTC servers, asked below.)
+    const quiet = { ...nfxOff, enabled: true, seed: false, webrtc: false };
+    expect(describeSettingsPatch(patch(quiet), known())).toEqual(ALLOW);
+    expect(describeSettingsPatch(patch(nfxOff), known({ ...nfxOff, enabled: true }))).toEqual(
+      ALLOW,
+    );
+  });
+
+  it('a server added to any list NFX reaches is asked and named; removals and defaults are not', () => {
+    const base = { ...nfxOff, enabled: true, seed: false };
+    const lists = [
+      ['scopedRelays', 'wss://scoped.example.com', 'beacon relay'],
+      ['irohRelays', 'https://iroh.example.com/', 'iroh relay'],
+      ['meshRelays', 'wss://mesh.example.com', 'signalling relay'],
+      ['stunServers', 'stun.example.com:3478', 'STUN server'],
+    ] as const;
+    for (const [field, url, label] of lists) {
+      const one = { ...base, [field]: [url] };
+      const none = { ...base, [field]: [] };
+      const added = detail(describeSettingsPatch(patch(one), known(base)));
+      expect(added).toContain('Let NFX reach more servers');
+      expect(added).toContain(`+ ${label} ${url}`);
+      // The same list again, or a shorter one: no question.
+      expect(describeSettingsPatch(patch(one), known(one))).toEqual(ALLOW);
+      expect(describeSettingsPatch(patch(none), known(one))).toEqual(ALLOW);
+      // Settings that could not be read: every listed server is named.
+      const unread = detail(describeSettingsPatch(patch(one), undefined));
+      expect(unread).toContain('could not be read');
+      expect(unread).toContain(`= ${label} ${url}`);
+    }
+    // The same replacement again: nothing new is reached.
+    expect(describeSettingsPatch(patch(base), known(base))).toEqual(ALLOW);
+    // Both questions in one prompt, not titled as a wallet one.
+    const both = describeSettingsPatch(
+      patch({ ...nfxOff, enabled: true, scopedRelays: ['wss://s.example.com'] }),
+      known(),
+    );
+    expect(both).toMatchObject({ kind: 'ask', prompt: { title: 'Settings' } });
+    expect(detail(both)).toContain('Seed free videos');
+    expect(detail(both)).toContain('+ beacon relay wss://s.example.com');
+  });
+});
+
+describe('2026-12 review, round 4: NFX servers judged as the host reaches them', () => {
+  const NET = { network: 'nfx:testnet:1', scopedRelays: [] } as const;
+  const known = (nfx: object): never => ({ ...SETTINGS, nfx }) as never;
+  const patch = (nfx: object): never => ({ nfx }) as never;
+  const detail = (d: ReturnType<typeof describeSettingsPatch>): string =>
+    d.kind === 'ask' ? d.prompt.detail : '';
+  const ALLOW = { kind: 'allow' };
+  const MINE = {
+    ...NET,
+    enabled: true,
+    seed: false,
+    irohRelays: ['https://iroh.mine.example/'],
+    meshRelays: ['wss://mesh.mine.example'],
+    stunServers: ['stun.mine.example:3478'],
+  };
+
+  it('a list left out over customised ones is the host default: each default server is asked about, by name', () => {
+    const { irohRelays: _i, meshRelays: _m, stunServers: _s, ...omitted } = MINE;
+    const d = describeSettingsPatch(patch(omitted), known(MINE));
+    expect(d).toMatchObject({ kind: 'ask', prompt: { title: 'Settings' } });
+    const text = detail(d);
+    expect(text).toContain('Let NFX reach more servers');
+    for (const url of DEFAULT_NFX_MESH_RELAYS) expect(text).toContain(`+ signalling relay ${url}`);
+    for (const s of DEFAULT_NFX_STUN_SERVERS) expect(text).toContain(`+ STUN server ${s}`);
+    // An iroh list left out is none: the iroh relay is dropped, never asked about.
+    expect(text).not.toContain('iroh');
+    expect(text).not.toContain('mine.example');
+  });
+
+  it('WebRTC or NFX switched on with lists that did not change: the servers it starts to reach are asked about', () => {
+    const off = { ...MINE, webrtc: false };
+    for (const on of [MINE, { ...MINE, webrtc: true }]) {
+      const text = detail(describeSettingsPatch(patch(on), known(off)));
+      expect(text).toContain('+ signalling relay wss://mesh.mine.example');
+      expect(text).toContain('+ STUN server stun.mine.example:3478');
+      expect(text).not.toContain('iroh relay'); // reached before as well
+    }
+    const nfxOn = { ...MINE, scopedRelays: ['wss://scoped.mine.example'] };
+    const text = detail(describeSettingsPatch(patch(nfxOn), known({ ...nfxOn, enabled: false })));
+    expect(text).toContain('+ beacon relay wss://scoped.mine.example');
+    expect(text).toContain('+ iroh relay https://iroh.mine.example/');
+    expect(text).toContain('+ signalling relay wss://mesh.mine.example');
+    expect(text).toContain('+ STUN server stun.mine.example:3478');
+  });
+
+  it('a replacement that adds nothing is not asked', () => {
+    const { meshRelays: _m, stunServers: _s, ...defaults } = MINE;
+    const explicit = {
+      ...defaults,
+      meshRelays: [...DEFAULT_NFX_MESH_RELAYS],
+      stunServers: [...DEFAULT_NFX_STUN_SERVERS],
+    };
+    // The defaults written out, over the defaults left out, and the other way round.
+    expect(describeSettingsPatch(patch(explicit), known(defaults))).toEqual(ALLOW);
+    expect(describeSettingsPatch(patch(defaults), known(explicit))).toEqual(ALLOW);
+    // Fewer servers.
+    expect(describeSettingsPatch(patch({ ...MINE, meshRelays: [] }), known(MINE))).toEqual(ALLOW);
+    expect(describeSettingsPatch(patch({ ...MINE, irohRelays: [] }), known(MINE))).toEqual(ALLOW);
+    // WebRTC on with no signalling relay: it never starts, so its STUN server is not reached.
+    const silent = { ...MINE, meshRelays: [], stunServers: ['stun.new.example:3478'] };
+    expect(describeSettingsPatch(patch(silent), known({ ...silent, webrtc: false }))).toEqual(
+      ALLOW,
+    );
+    // NFX off reaches nothing, whatever its lists say.
+    const offNew = {
+      ...MINE,
+      enabled: false,
+      scopedRelays: ['wss://scoped.new.example'],
+      meshRelays: ['wss://mesh.new.example'],
+    };
+    expect(describeSettingsPatch(patch(offNew), known(MINE))).toEqual(ALLOW);
+  });
+});
+
+describe('2026-12 review, round 5: the key of a question is its full values, never its clipped text', () => {
+  const NET = { network: 'nfx:testnet:1', enabled: true, seed: false, webrtc: false } as const;
+  const stem = `wss://relay.example.com/${'x'.repeat(90)}`;
+  const A = `${stem}/a`;
+  const B = `${stem}/b`;
+  const known = (scopedRelays: string[]): never =>
+    ({ ...SETTINGS, nfx: { ...NET, scopedRelays } }) as never;
+  const patch = (scopedRelays: string[]): never => ({ nfx: { ...NET, scopedRelays } }) as never;
+  const ask = (d: ReturnType<typeof describeSettingsPatch>): { detail: string; key: string } => {
+    if (d.kind !== 'ask' || d.key === undefined) throw new Error('expected a settings question');
+    return { detail: d.prompt.detail, key: d.key };
+  };
+
+  it('two servers of one role that read the same past the clip get different keys', () => {
+    const forA = ask(describeSettingsPatch(patch([A, B]), known([B])));
+    const forB = ask(describeSettingsPatch(patch([A, B]), known([A])));
+    expect(forA.detail).toBe(forB.detail); // the dialog cannot tell them apart...
+    expect(forA.key).not.toBe(forB.key); // ...the key can
+    expect(forA.key).toContain(A);
+  });
+
+  it('the same additions give the same key, in any order', () => {
+    const C = 'wss://c.example.com';
+    expect(ask(describeSettingsPatch(patch([A, B]), known([B]))).key).toBe(
+      ask(describeSettingsPatch(patch([A, B]), known([B]))).key,
+    );
+    expect(ask(describeSettingsPatch(patch([A, C]), known([]))).key).toBe(
+      ask(describeSettingsPatch(patch([C, A]), known([]))).key,
+    );
+  });
+
+  it('two mints on one host read the same in the top-up line; the key tells them apart', () => {
+    const top = (fromMint: string): never =>
+      ({ autoTopUp: { belowSats: 500, fromMint, amountSats: 2_000 } }) as never;
+    const one = ask(describeSettingsPatch(top('https://mint.example.com/one'), SETTINGS));
+    const two = ask(describeSettingsPatch(top('https://mint.example.com/two'), SETTINGS));
+    expect(one.detail).toBe(two.detail);
+    expect(one.key).not.toBe(two.key);
+  });
+});
+
 describe('describeUpload (F7)', () => {
   it('names the file main resolved, strips control and bidi-override characters, bounds the length', () => {
     const d = describeUpload({ name: 'holiday‮gpj.exe\u0007', size: 3 * 1024 * 1024 });
@@ -228,5 +552,61 @@ describe('createMoneyGate — fails closed', () => {
     expect(await gate.confirm(out)).toBe(false);
     expect(asked).toEqual(['Sign out']);
     expect(await createMoneyGate({ devMocks: false }).confirm(out)).toBe(false);
+  });
+});
+
+describe('round 3 (contracts v22): the amount above which a paid play asks first', () => {
+  it('raising it is a money setting and is asked; lowering it, or the same amount, is not', () => {
+    // Absent = the default, 10 000.
+    expect(describeSettingsPatch({ confirmPlayAboveSats: 10_000 as never }, SETTINGS)).toEqual({
+      kind: 'allow',
+    });
+    expect(describeSettingsPatch({ confirmPlayAboveSats: 0 as never }, SETTINGS)).toEqual({
+      kind: 'allow',
+    });
+    const raise = describeSettingsPatch({ confirmPlayAboveSats: 10_001 as never }, SETTINGS);
+    expect(raise).toMatchObject({
+      kind: 'ask',
+      prompt: { title: 'Wallet settings', message: 'Change where your wallet may send sats?' },
+    });
+    if (raise.kind !== 'ask') throw new Error('asked');
+    expect(raise.prompt.detail).toContain('up to 10,001 sats (now 10,000 sats)');
+    const set = { ...SETTINGS, confirmPlayAboveSats: 50_000 as never };
+    expect(describeSettingsPatch({ confirmPlayAboveSats: 40_000 as never }, set)).toEqual({
+      kind: 'allow',
+    });
+    expect(describeSettingsPatch({ confirmPlayAboveSats: 50_001 as never }, set)).toMatchObject({
+      kind: 'ask',
+    });
+  });
+
+  it('settings that could not be read count as 0: any amount above it is asked', () => {
+    expect(describeSettingsPatch({ confirmPlayAboveSats: 0 as never }, undefined)).toEqual({
+      kind: 'allow',
+    });
+    const any = describeSettingsPatch({ confirmPlayAboveSats: 1 as never }, undefined);
+    if (any.kind !== 'ask') throw new Error('asked');
+    expect(any.prompt.detail).toContain('the current amount could not be read');
+  });
+
+  it('--dev-mocks skips it like every money setting', async () => {
+    const gate = createMoneyGate({ devMocks: true });
+    expect(
+      await gate.confirm({
+        wc: 1,
+        method: 'updateSettings',
+        args: [{ confirmPlayAboveSats: 10_000_000 as never }],
+        known: SETTINGS,
+      }),
+    ).toBe(true);
+    // Not in dev mode, and nothing to ask with: refused (fail closed).
+    expect(
+      await createMoneyGate({ devMocks: false }).confirm({
+        wc: 1,
+        method: 'updateSettings',
+        args: [{ confirmPlayAboveSats: 10_000_000 as never }],
+        known: SETTINGS,
+      }),
+    ).toBe(false);
   });
 });

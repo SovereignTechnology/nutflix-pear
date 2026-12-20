@@ -5,18 +5,11 @@
  */
 import { join } from 'node:path';
 
-import type {
-  IrohRelayUrl,
-  MintUrl,
-  NfxSettings,
-  RelayUrl,
-  Sats,
-  Settings,
-  StunServer,
-} from '@sovit/core';
+import type { IrohRelayUrl, MintUrl, NfxSettings, RelayUrl, Sats, Settings } from '@sovit/core';
 
 import { isAbsolutePath, obj } from '../../ipc/guards.js';
 import { validateArgs } from '../../ipc/guards.js';
+import { DEFAULT_NFX_MESH_RELAYS, DEFAULT_NFX_STUN_SERVERS } from '../../ipc/nfx-endpoints.js';
 import type { Logger } from '../log.js';
 import { JsonFile } from './json-file.js';
 
@@ -31,47 +24,19 @@ const FILE_V = 1 as const;
  * network's public relays (ADR 0020, 2026-11-08: `DEFAULT_NFX`); a 30 s prefetch ("buffer =
  * money"); theme follows the system.
  */
+// ADR 0023 and contracts v17/v18: the default STUN servers and signaling relays live with the
+// rules for which servers NFX reaches (`ipc/nfx-endpoints.ts`), which main's consent question
+// reads too (pear #196, the fourth round of the 2026-12 review).
+export { DEFAULT_NFX_MESH_RELAYS, DEFAULT_NFX_STUN_SERVERS };
+
 /**
  * ADR 0020's 2026-11-08 amendment (the maintainer): NFX is on from the first run, on the test
  * network's public relays, which SovTech runs: wss://relay.nutflix.xyz (the scoped relay: manifests
  * and beacons) and https://iroh.nutflix.xyz/ (the iroh relay, for peers behind NAT). Nothing is fixed:
  * Settings › NFX network switches it off, and either list can be emptied or replaced.
  *
- * ADR 0023 (the maintainer, 2026-11-09): WebRTC with web browsers is on too, with the disclosure
- * Settings gives, and learns its public address from the network's own STUN server, the one the
- * web client uses (relay.nutflix.xyz:3478, nfxd `--stun`, ADR 0022 item 4). Named
- * relay.nutflix.xyz since 2026-11-18 (the maintainer): the same address and STUN responder as
- * web.nutflix.xyz, under the network's own relay name.
- *
- * Two public servers follow it since 2026-11-30 (the maintainer's decision of 2026-11-26), so the
- * app still learns its public address when ours is unreachable. The helper asks all of them in each
- * round and uses the first answer, so all of them see the user's IP address. A stored list is kept
- * as it is, the old one-server default included; a stored `nfx` without a list takes this one.
+ * ADR 0023's WebRTC defaults (STUN servers, signaling relays): `ipc/nfx-endpoints.ts`.
  */
-export const DEFAULT_NFX_STUN_SERVERS: readonly StunServer[] = Object.freeze([
-  'relay.nutflix.xyz:3478' as StunServer,
-  'stun.cloudflare.com:3478' as StunServer,
-  'stun.l.google.com:19302' as StunServer,
-]);
-/**
- * Contracts v18 (the maintainer, 2026-11-15): WebRTC connections are signaled over Nostr relays
- * (NFX-10 §6). The maintainer's 2026-11-18 decision puts the network's own relay first:
- * `wss://relay.nutflix.xyz`, the scoped relay itself, which SovTech runs. NFX-04 §1, amended that
- * day as an exception to its freeze, lets a scoped relay accept kind 25050 `nfx-mesh/1` as an
- * ephemeral (never stored); one that does lists 25050 in its NIP-11 `nfx.kinds` (§3). The two
- * public relays after it are the app's default relays, picked by
- * `scripts/mesh-relay-soak.mjs`: on 2026-11-16 nos.lol, relay.primal.net and relay.ditto.pub each
- * accepted and delivered every kind-25050 event for ten minutes, and relay.damus.io refused the
- * connection (HTTP 403). These two are the pair with different operators and no history of
- * rate-limiting this project's own traffic. The web client signals on the same list, so a browser
- * and this app meet there. They learn the user's IP address and which videos' rooms it is in;
- * Settings › NFX network lists them, and any of them can be replaced or removed.
- */
-export const DEFAULT_NFX_MESH_RELAYS: readonly RelayUrl[] = Object.freeze([
-  'wss://relay.nutflix.xyz' as RelayUrl,
-  'wss://relay.primal.net' as RelayUrl,
-  'wss://relay.ditto.pub' as RelayUrl,
-]);
 export const DEFAULT_NFX: NfxSettings = Object.freeze({
   enabled: true,
   network: 'nfx:testnet:1',
@@ -111,6 +76,8 @@ const SETTINGS_KEYS: readonly (keyof Settings)[] = [
   'loadRemoteImages',
   'theme',
   'autoTopUp',
+  // Contracts v22 (pear #196): a paid play above this many sats asks first.
+  'confirmPlayAboveSats',
   'nfx',
   'publishSizes',
   // Contracts v21 (ADR 0027): absent = a history is kept; the notices the user has dismissed.
@@ -228,6 +195,8 @@ export class SettingsStore {
   private readonly log: Logger;
   private current: Settings = DEFAULT_SETTINGS;
   private readonly listeners = new Set<(next: Settings, prev: Settings) => void>();
+  /** The updates run one at a time, each from the settings the previous one left (`update`). */
+  private turn: Promise<unknown> = Promise.resolve();
 
   constructor(userData: string, log: Logger) {
     this.log = log.child('settings');
@@ -248,9 +217,40 @@ export class SettingsStore {
   /**
    * Validates `patch`, merges it, persists atomically, then notifies listeners. A persist
    * failure rejects and leaves the in-memory settings unchanged.
+   *
+   * 2026-12 review, round 3: the whole read-merge-save runs one update at a time. Each merges its
+   * patch into the settings the update before it LEFT, never into a snapshot taken while that one
+   * was still being written — which would put back, with an unrelated patch, a change the user had
+   * just approved (seeding switched on, then a theme change saving it off again).
+   *
+   * Round 5: `then` runs in the same turn, once the save is done, with the settings before and
+   * after it — so what follows a save (the adapter's worker updates) happens in save order too,
+   * compared with the settings this save replaced, never with a snapshot from the call. A `then`
+   * that throws is logged; the save stands.
    */
-  async update(patch: Partial<Settings>): Promise<Settings> {
+  async update(
+    patch: Partial<Settings>,
+    then?: (next: Settings, prev: Settings) => Promise<void>,
+  ): Promise<Settings> {
     if (!isSettingsPatch(patch)) throw new TypeError('invalid settings patch');
+    // Queued at the call, in call order (this runs before the first await).
+    const run = this.turn.then(async () => {
+      const prev = this.current;
+      const next = await this.apply(patch);
+      if (then !== undefined) {
+        try {
+          await then(next, prev);
+        } catch {
+          this.log.warn('what follows a settings save failed');
+        }
+      }
+      return next;
+    });
+    this.turn = run.catch(() => undefined);
+    return await run;
+  }
+
+  private async apply(patch: Partial<Settings>): Promise<Settings> {
     const prev = this.current;
     const next: Settings = { ...prev, ...patch };
     await this.file.save({ v: FILE_V, settings: next });

@@ -6,6 +6,7 @@
 import type { IrohRelayUrl, NfxSettings, RelayUrl, Settings, StunServer } from '@sovit/core';
 import { describe, expect, it } from 'vitest';
 
+import { nfxEndpoints } from '../../ipc/nfx-endpoints.js';
 import { nfxMeshRelays, nfxSeeds, nfxWorkerArgs } from '../adapter.js';
 import { DEFAULT_NFX_MESH_RELAYS, DEFAULT_SETTINGS } from '../settings/settings.js';
 
@@ -74,5 +75,31 @@ describe('nfxWorkerArgs (#89)', () => {
     expect(nfxWorkerArgs(with_({ ...NFX, seed: false }), true).seed).toBe(false);
     expect(nfxSeeds(with_({ ...NFX, enabled: false }))).toBe(false);
     expect(nfxSeeds(with_({ ...NFX, seed: true }))).toBe(true);
+  });
+
+  it('round 4 (pear #196): main’s consent question reads the servers from the same rules', () => {
+    const configs: NfxSettings[] = [
+      NFX,
+      { ...NFX, enabled: false },
+      { ...NFX, webrtc: false },
+      { ...NFX, meshRelays: [] },
+      { ...NFX, stunServers: [] },
+      { ...NFX, meshRelays: ['wss://signal.test' as RelayUrl] },
+      {
+        ...NFX,
+        irohRelays: ['https://iroh.test/' as IrohRelayUrl],
+        stunServers: ['stun.test:3478' as StunServer],
+      },
+      DEFAULT_SETTINGS.nfx!,
+    ];
+    for (const nfx of configs)
+      for (const helper of [true, false]) {
+        const args = nfxWorkerArgs(with_(nfx), helper);
+        const reach = nfxEndpoints(nfx, helper);
+        expect(reach.stunServers).toEqual(args.rtc?.stun ?? []);
+        expect(reach.meshRelays).toEqual(args.rtc === null ? [] : nfxMeshRelays(with_(nfx)));
+        expect(reach.irohRelays).toEqual(args.enabled ? args.irohRelays : []);
+        expect(reach.scopedRelays).toEqual(args.enabled ? nfx.scopedRelays : []);
+      }
   });
 });

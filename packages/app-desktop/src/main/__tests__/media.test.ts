@@ -122,7 +122,8 @@ describe('nf-media://play/<token> proxy', () => {
     expect(res.headers.get('content-length')).toBe('100');
     expect(res.headers.get('accept-ranges')).toBe('bytes');
     expect(res.headers.get('set-cookie')).toBeNull();
-    expect(res.headers.get('access-control-allow-origin')).toBeNull();
+    // Never the upstream's `*`: the app origin and only it (round 2, the crossorigin <video>).
+    expect(res.headers.get('access-control-allow-origin')).toBe('app://nutflix');
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes(100));
     // Read to the end: nothing was dropped, so nothing was aborted.
@@ -305,6 +306,22 @@ describe('nf-media://img/<id>', () => {
     expect(res.headers.get('content-type')).toBe('image/png');
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes(4));
     expect(s.calls).toHaveLength(0);
+  });
+
+  it('round 2: captions are served as text/vtt, readable by the app origin only (CORS)', async () => {
+    const s = setup(() => new Response(null));
+    const p = s.handle(new Request('nf-media://img/cap1'));
+    await Promise.resolve();
+    s.images.resolve(1, bytes(4), 'text/vtt');
+    const res = await p;
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('text/vtt');
+    expect(res.headers.get('access-control-allow-origin')).toBe('app://nutflix');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    // An error answer carries it too: the <video crossorigin> then sees a 404, not a CORS error.
+    expect(
+      (await s.handle(new Request('nf-media://nope/x'))).headers.get('access-control-allow-origin'),
+    ).toBe('app://nutflix');
   });
 
   it('null bytes, a non-image type, host down or a timeout → 404', async () => {

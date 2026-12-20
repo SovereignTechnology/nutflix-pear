@@ -7,7 +7,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { NostrEventId, Sats } from '@sovit/core';
+import type { NostrEventId, Sats, VideoManifest } from '@sovit/core';
 import { mocks } from '@sovit/core';
 
 import type { IpcError } from '../../ipc/errors.js';
@@ -432,6 +432,41 @@ describe('worker events', () => {
 // Issue #2 changed Stage 1's rule for the REAL wallet only (auto top-ups execute there, behind
 // their caps and first-funding confirm). With --dev-mocks (fake sats, no prompt window) a due
 // top-up is still evaluated and logged, never executed — only the log line's wording changed.
+describe('round 3: the price of a paid play (pear #196, contracts v22)', () => {
+  const confirms = (rr: Rig): HostOut[] => rr.out.filter((o) => o.kind === 'confirm');
+
+  it('with --dev-mocks (fake sats) a play above the amount set is never asked about: it opens', async () => {
+    const { r, videos } = await devRig();
+    await r.host.adapter.updateSettings({ confirmPlayAboveSats: 0 as Sats });
+    const s = await r.host.adapter.openSession(7, videos[0]!.video.id);
+    expect(s.sid).toMatch(/^[0-9a-f]{32}$/);
+    expect(r.worker().calls('play.open')).toHaveLength(1);
+    expect(confirms(r)).toEqual([]);
+  });
+
+  it('a price that is not a whole, non-negative number of sats, or a worst case past the safe integers, is refused before anything', async () => {
+    const { r, videos } = await devRig();
+    const v = videos[0]!.video;
+    const inner = r.host.adapter as unknown as {
+      requireVideo(id: NostrEventId): Promise<VideoManifest>;
+    };
+    const w = r.host.adapter.wallet as mocks.MockWallet;
+    const before = Number(await w.balance(mocks.MINTS.a));
+    // 2^40 sats a block is a safe integer; its worst case (some 14 000 blocks) is not.
+    for (const satsPerBlock of [-1, 1.5, Number.NaN, 2 ** 53, 2 ** 40]) {
+      vi.spyOn(inner, 'requireVideo').mockResolvedValueOnce({
+        ...v,
+        price: { ...v.price, satsPerBlock: satsPerBlock as Sats },
+      });
+      expect(await codeOf(r.host.adapter.openSession(7, v.id))).toBe('forbidden');
+    }
+    expect(r.worker().calls('play.open')).toEqual([]);
+    expect(r.worker().calls('play.pause')).toEqual([]);
+    expect(confirms(r)).toEqual([]);
+    expect(Number(await w.balance(mocks.MINTS.a))).toBe(before);
+  });
+});
+
 describe('SE-4: with --dev-mocks nothing executes an auto top-up', () => {
   it.each([0, 100])(
     'belowSats %i: balances drain to 0, mintQuote is never called',

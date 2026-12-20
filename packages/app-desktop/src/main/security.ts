@@ -34,10 +34,22 @@ export interface HardenableWebContents {
   ): unknown;
 }
 
-/** Called from `app.on('web-contents-created')` for every webContents, devtools included. */
+/**
+ * `onNavigate`, when given, sees the URL of every navigation the page starts in its MAIN frame
+ * before it is blocked: main routes `https:` and `lightning:` links to the confirm-link flow
+ * instead of a silent dead click. The navigation is ALWAYS prevented either way — the callback
+ * only decides what main does with the URL.
+ *
+ * 2026-12 review: the URL is reported from `will-frame-navigate` (its `isMainFrame` and `url`
+ * fields), the first of the navigation events. Electron emits `will-navigate` only for a
+ * navigation `will-frame-navigate` let through, and none is, so reporting there (as before) never
+ * reached main. `will-navigate`, `will-redirect` and `will-attach-webview` still block, without
+ * reporting: a URL is reported once. A subframe's navigation is blocked unreported.
+ */
 export function hardenWebContents(
   wc: HardenableWebContents,
   onWindowOpen?: (url: unknown, webContentsId: number) => void,
+  onNavigate?: (url: unknown, webContentsId: number) => void,
 ): void {
   wc.setWindowOpenHandler((details) => {
     try {
@@ -50,8 +62,17 @@ export function hardenWebContents(
   const block = (e: PreventableEvent): void => {
     e.preventDefault();
   };
+  const blockAndReport = (e: PreventableEvent): void => {
+    try {
+      const d = e as PreventableEvent & { readonly isMainFrame?: unknown; readonly url?: unknown };
+      if (d.isMainFrame === true) onNavigate?.(d.url, wc.id);
+    } catch {
+      // the navigation is blocked either way
+    }
+    e.preventDefault();
+  };
+  wc.on('will-frame-navigate', blockAndReport);
   wc.on('will-navigate', block);
-  wc.on('will-frame-navigate', block);
   wc.on('will-redirect', block);
   wc.on('will-attach-webview', block);
 }

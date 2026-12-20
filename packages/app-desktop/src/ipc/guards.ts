@@ -60,6 +60,7 @@ import type {
   NfMediaImgUrl,
   ReplyMsg,
   SeederStatusWire,
+  ServedImageMime,
   SessionId,
   SubMsg,
   Topic,
@@ -82,6 +83,7 @@ import {
   NFX_NETWORK_IDS,
   RECOVERY_CONFIRM_WORDS,
   RECOVERY_WORDS,
+  SERVED_IMAGE_MIMES,
 } from './protocol.js';
 
 export type { Guard };
@@ -440,6 +442,8 @@ export const isReaction = text(0, 64);
 /** A Lightning invoice as the screens pass it (shape only; the mint decodes it). */
 export const isInvoice = matches(/^[\x21-\x7e]+$/, LIMITS.maxString);
 export const isImageMime = oneOf<ImageMime>(IMAGE_MIMES);
+/** What `nf-media://img/` serves: an image or a caption file (never a thumbnail's type). */
+export const isServedImageMime = oneOf<ServedImageMime>(SERVED_IMAGE_MIMES);
 export const isPageLimit = int(1, LIMITS.maxPage);
 
 // ---- contract shapes (arguments) ------------------------------------------------------------
@@ -598,6 +602,8 @@ const isSettingsPatch = obj(
     notices: obj({}, { keep: isUnixSeconds }),
     // Contracts v16: Studio's next default sizes; at least one (absent = 720p).
     publishSizes: (x: unknown): x is readonly number[] => isUploadSizes(x) && x.length > 0,
+    // Contracts v22 (pear #196): a paid play above this many sats asks first (absent = 10 000).
+    confirmPlayAboveSats: int(0, LIMITS.maxPlayConfirmAboveSats) as Guard<Sats>,
     // SE-4: `belowSats: 0` is the v4 "off" sentinel; the host treats `<= 0` as disabled.
     // Issue #2: `amountSats` is a whole number of sats in 1 … `AUTO_TOP_UP_MAX_SATS` (absent =
     // the max) — anything else refuses the whole patch (and a stored file, which then reads as
@@ -889,11 +895,28 @@ const isSecretBytes: Guard<Uint8Array> = (x): x is Uint8Array =>
 export const isAuthUrl: Guard<string> = safe(matches(AUTH_URL_RE, MAX_AUTH_URL));
 
 /**
+ * A BOLT11 invoice as an OS-handled link: `lightning:` + the invoice's human-readable part (`ln`,
+ * a network — bc, tb, tbs, bcrt, sb — and an optional amount with its multiplier), the bech32
+ * separator `1`, then the data part in the bech32 charset (no host, bounded). Opened only through
+ * the same ask flow as https links; the OS decides which wallet handler runs.
+ *
+ * 2026-12 review: the HRP is spelled out — the old `ln[bech32]{20,}` excluded the `b` of `lnbc`
+ * and the separator `1`, so it refused every real invoice.
+ */
+const LIGHTNING_URL_RE =
+  /^lightning:ln(?:bc|tb|tbs|bcrt|sb)(?:\d{1,20}[munp]?)?1[02-9ac-hj-np-z]{20,8000}$/i;
+
+export const isLightningLink: Guard<string> = safe(matches(LIGHTNING_URL_RE, MAX_AUTH_URL));
+const isExternalLinkHttps: Guard<string> = safe(matches(AUTH_URL_RE, MAX_AUTH_URL));
+
+/**
  * Security review F25: an external link main may offer to open (a Markdown link the user clicked)
  * — the same rule as a NIP-46 approval link: `https:`, an ASCII host, no user-info, no
- * whitespace / control / bidi characters, bounded.
+ * whitespace / control / bidi characters, bounded — or a Lightning invoice link.
  */
-export const isExternalLink: Guard<string> = safe(matches(AUTH_URL_RE, MAX_AUTH_URL));
+export const isExternalLink: Guard<string> = safe(
+  (v: unknown): v is string => isExternalLinkHttps(v) || isLightningLink(v),
+);
 
 /**
  * Issue #2: the first auto top-up into a mint — two distinct mint URLs (a top-up never funds a
@@ -960,6 +983,22 @@ export const isConfirmForm: Guard<ConfirmForm> = safe(
       amount: isPositiveSats,
       reason: oneOf(['checking', 'unreadable', 'unreachable', 'owed', 'waiting'] as const),
     }),
+    // Contracts v22 (pear #196): a paid play above the amount set. The sums must add up, and the
+    // play must cost more than the amount: main never shows a question that was not due.
+    (x): x is Extract<ConfirmForm, { kind: 'play-price' }> =>
+      obj({
+        kind: literal('play-price'),
+        title: text(0, LIMITS.maxLabel),
+        rendition: isLabel,
+        satsPerBlock: isPositiveSats,
+        blocks: int(1, LIMITS.maxSats),
+        budgetBlocks: int(1, LIMITS.maxSats),
+        worstSats: isPositiveSats,
+        aboveSats: int(0, LIMITS.maxPlayConfirmAboveSats) as Guard<Sats>,
+      })(x) &&
+      x.blocks <= x.budgetBlocks &&
+      x.worstSats === x.budgetBlocks * x.satsPerBlock &&
+      x.worstSats > x.aboveSats,
   ),
 );
 
@@ -1088,7 +1127,7 @@ export const isHostOut: Guard<HostOut> = safe(
       kind: literal('image'),
       req: isMsgId,
       bytes: nullable(bytes(LIMITS.maxThumbnailBytes)),
-      type: nullable(isImageMime),
+      type: nullable(isServedImageMime),
     }),
     obj({ kind: literal('prompt'), req: isMsgId, form: isPromptForm }),
     obj({ kind: literal('prompt-cancel'), req: isMsgId }),

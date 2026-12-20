@@ -65,14 +65,23 @@ import type {
   WalletChangeEvent,
   WalletHistoryEntry,
 } from '@sovit/core';
-import { MAX_IMAGE_BYTES, NostrKind, manifest, nfx, nostr } from '@sovit/core';
+import {
+  MAX_IMAGE_BYTES,
+  NostrKind,
+  PLAY_CONFIRM_DEFAULT_SATS,
+  manifest,
+  nfx,
+  nostr,
+} from '@sovit/core';
 
 import { toHex } from '../ipc/codec.js';
+import { nfxRtcActive, nfxSignalingRelays, nfxStunServers } from '../ipc/nfx-endpoints.js';
 import { IpcError } from '../ipc/errors.js';
 import type {
   FfmpegStatus,
   ImageMime,
   NfMediaImgUrl,
+  PlayPriceForm,
   RecoveryProgressWire,
   RecoveryStatusWire,
   TopUpHoldWire,
@@ -117,15 +126,12 @@ import { sniffImage } from './images/images.js';
 import type { Logger } from './log.js';
 import { redact } from './log.js';
 import type { DesktopConfig, SettingsStore } from './settings/settings.js';
-import {
-  DEFAULT_NFX_MESH_RELAYS,
-  DEFAULT_NFX_STUN_SERVERS,
-  autoTopUpDue,
-} from './settings/settings.js';
-import type { WorkerCall } from './sessions.js';
+import { autoTopUpDue } from './settings/settings.js';
+import type { OpeningSession, WorkerCall } from './sessions.js';
 import { HostPlaySession, SessionRegistry } from './sessions.js';
 import { buildUnreactDeletion, fetchReactionSummary, ownReactionIds } from './social/reactions.js';
 import type { MoneyPlane } from './money.js';
+import { sessionBudgetBlocks } from './money.js';
 import type { AutoTopUp, TopUpOutcome } from './topup/auto-topup.js';
 import type { WalletProvider } from './wallet.js';
 import { DEV_BALANCE_SATS, SwitchingWallet } from './wallet.js';
@@ -160,6 +166,13 @@ export interface DesktopAdapterOptions {
    * where a due top-up is only logged).
    */
   readonly autoTopUp?: AutoTopUp;
+  /**
+   * Contracts v22 (pear #196): main's native dialog for a paid play above
+   * `Settings.confirmPlayAboveSats` — `true` only for its confirm button; `signal` (the page went
+   * away) closes it. Absent (`--dev-mocks`, whose sats are fake, or a host with no main): a play
+   * with the user's REAL wallet that is due a question is refused, never opened unasked.
+   */
+  readonly confirmPlay?: (form: PlayPriceForm, signal: AbortSignal) => Promise<boolean>;
   readonly images: ImageService;
   /** `WorkerSupervisor.request`, bound. */
   readonly worker: WorkerCall;
@@ -1109,24 +1122,64 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     label?: string,
     carry?: { readonly prefetchSeconds: number; readonly paused: boolean },
   ): Promise<HostPlaySession> {
+    // 2026-12 review, round 2: the open is tracked against its page's life (`closeOwner`).
+    const opening = this.sessions.beginOpen(owner);
+    try {
+      return await this.openPaid(opening, owner, videoId, label, carry);
+    } finally {
+      opening.done();
+    }
+  }
+
+  private async openPaid(
+    opening: OpeningSession,
+    owner: number,
+    videoId: NostrEventId,
+    label?: string,
+    carry?: { readonly prefetchSeconds: number; readonly paused: boolean },
+  ): Promise<HostPlaySession> {
     const video = await this.requireVideo(videoId);
     const r =
       label === undefined ? video.renditions[0] : video.renditions.find((x) => x.label === label);
     if (r === undefined)
       fail('not-found', label === undefined ? 'video has no renditions' : 'no such rendition');
-    await this.checkBalance(video);
+    // Round 3 (pear #196, the maintainer's decision): above the amount set, the user confirms the
+    // price first — before a slot is held, a top-up runs or anything is paused or opened.
+    await this.confirmPrice(opening, video, r);
+    if (opening.gone()) fail('session-closed', 'the page went away while the session opened');
+    // 2026-12 review: a session slot is held BEFORE the balance check — the auto top-up it may
+    // start moves sats, never for a session the cap would refuse — and the session is authorised
+    // before any other is paused: a refused open (a quality switch at the cap) leaves the current
+    // session playing.
+    const slot = this.o.money?.()?.reserveSession();
+    // Round 3: a page that goes away gives its slot back at once, not when its balance check or
+    // top-up ends (it is refused below, before the session is authorised).
+    const giveBack = (): void => {
+      slot?.release();
+    };
+    opening.signal.addEventListener('abort', giveBack, { once: true });
     const sid = this.hex(16) as HostPlaySession['sid'];
     const token = this.hex(32);
-    await this.sessions.pauseOthers({ owner, sid });
+    let plane: MoneyPlane | undefined;
+    try {
+      await this.checkBalance(video);
+      // Nothing awaits between this check and the authorisation.
+      if (opening.gone()) fail('session-closed', 'the page went away while the session opened');
+      plane = this.o.money?.();
+      plane?.authorizeSession(
+        sid,
+        { core: r.hyper.core, blob: r.hyper.blob, policy: video.price },
+        video.author,
+        slot,
+      );
+    } finally {
+      opening.signal.removeEventListener('abort', giveBack);
+      slot?.release(); // a no-op once the session took it over
+    }
     const prefetchSeconds = carry?.prefetchSeconds ?? this.o.settings.get().prefetchSeconds;
-    const plane = this.o.money?.();
-    plane?.authorizeSession(
-      sid,
-      { core: r.hyper.core, blob: r.hyper.blob, policy: video.price },
-      video.author,
-    );
     let res: WorkerMethodTable['play.open'][1];
     try {
+      await this.sessions.pauseOthers({ owner, sid });
       res = await this.o.worker('play.open', {
         sid,
         videoId: video.id,
@@ -1167,18 +1220,66 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
           }),
       },
     );
-    this.sessions.add(session);
     // Fix round 4: revoked once the worker has paid the session's tail (its answer to
     // `play.close`), not when the renderer closes it — a PAY for those blocks needs it. Lane
     // P2-owed-viewer: what it left unpaid (or, unknown, what it had left) stays payable as a tail.
     session.onSettled((unpaid) => {
       void plane?.revokeSession(sid, unpaid);
     });
+    if (opening.gone()) {
+      // The page went away while the worker opened it: nobody holds this session, so it is
+      // closed at once (its tail paid, its slot given back) and never registered.
+      await session.closeAsync();
+      fail('session-closed', 'the page went away while the session opened');
+    }
+    this.sessions.add(session);
     // Main learns the link BEFORE anyone learns the token (HostOut ordering, protocol.ts).
     this.o.mediaLink(token, res.link);
     await this.sessions.pauseOthers(session);
     if (carry?.paused === true) await session.pauseAsync();
     return session;
+  }
+
+  /**
+   * Round 3 (pear #196, the maintainer's decision of 2026-12-20: confirm above an amount, no
+   * aggregate cap). A play's worst case is the session's whole budget at the manifest's price
+   * (`sessionBudgetBlocks` × `satsPerBlock`, what the money plane authorises); above
+   * `Settings.confirmPlayAboveSats` the user confirms it in main's dialog. A price that is not a
+   * whole, non-negative number of sats, or a worst case past the safe integers, is refused before
+   * anything. Mock sats (`--dev-mocks`) are never asked about, as the money gate never asks about
+   * them; without a wallet the balance check refuses next.
+   */
+  private async confirmPrice(
+    opening: OpeningSession,
+    video: VideoManifest,
+    r: VideoManifest['renditions'][number],
+  ): Promise<void> {
+    const price = video.price.satsPerBlock;
+    if (!Number.isSafeInteger(price) || price < 0)
+      fail('forbidden', 'the video’s price is not a whole number of sats');
+    const budgetBlocks = sessionBudgetBlocks(r.hyper.blob);
+    const worst = budgetBlocks * price;
+    if (!Number.isSafeInteger(budgetBlocks) || !Number.isSafeInteger(worst))
+      fail('forbidden', 'the video’s price is out of range');
+    if (this.o.wallet.kind !== 'real') return;
+    const above = (this.o.settings.get().confirmPlayAboveSats ?? PLAY_CONFIRM_DEFAULT_SATS) as Sats;
+    if (worst <= above) return;
+    const form: PlayPriceForm = {
+      kind: 'play-price',
+      // The creator's words: control characters out, bounded (main clips it again).
+      // eslint-disable-next-line no-control-regex -- stripping control characters is the point
+      title: video.title.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').slice(0, 200),
+      rendition: r.label,
+      satsPerBlock: price,
+      blocks: r.hyper.blob.blockLength,
+      budgetBlocks,
+      worstSats: worst as Sats,
+      aboveSats: above,
+    };
+    const ask = this.o.confirmPlay;
+    const ok = ask === undefined ? false : await ask(form, opening.signal).catch(() => false);
+    if (opening.gone()) fail('session-closed', 'the page went away while the session opened');
+    if (!ok) fail('forbidden', 'the play was not confirmed');
   }
 
   private async checkBalance(video: VideoManifest): Promise<void> {
@@ -1464,15 +1565,22 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
    * saved; rejecting would make the screen show the old value).
    */
   async updateSettings(patch: Partial<Settings>): Promise<Settings> {
-    const prev = this.o.settings.get();
     let next: Settings;
     try {
-      next = await this.o.settings.update(patch);
+      // Round 5 (pear #196): the worker hears about a change inside the store's turn, compared
+      // with the settings that save replaced, so a late enable queued before a stop can never
+      // reach the worker after it.
+      next = await this.o.settings.update(patch, (now, was) => this.pushSettings(now, was));
     } catch (e) {
       if (e instanceof TypeError) fail('invalid-argument', 'invalid settings');
       this.log.error('settings could not be saved');
       fail('internal', 'settings could not be saved');
     }
+    return next;
+  }
+
+  /** What a settings save changes for the worker and the mesh (`SettingsStore.update`'s `then`). */
+  private async pushSettings(next: Settings, prev: Settings): Promise<void> {
     if (
       next.seeding.enabled !== prev.seeding.enabled ||
       next.seeding.diskCapBytes !== prev.seeding.diskCapBytes
@@ -1503,7 +1611,6 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     }
     // #89: signaling follows WebRTC on or off (a change of relays is read at the next tick).
     this.applyMesh();
-    return next;
   }
 
   // ---- live ------------------------------------------------------------------------------
@@ -1695,7 +1802,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
 
 /** #89 (contracts v18): the relays WebRTC is signaled on; absent = the default list. */
 export function nfxMeshRelays(s: Settings): readonly RelayUrl[] {
-  return s.nfx?.meshRelays ?? DEFAULT_NFX_MESH_RELAYS;
+  return nfxSignalingRelays(s.nfx);
 }
 
 /**
@@ -1706,21 +1813,14 @@ export function nfxMeshRelays(s: Settings): readonly RelayUrl[] {
  * without signaling nobody could reach it.
  */
 export function nfxWorkerArgs(s: Settings, helper: boolean): NfxConfigureArgs {
-  const enabled = s.nfx?.enabled === true;
-  const stun = s.nfx?.stunServers ?? DEFAULT_NFX_STUN_SERVERS;
-  const webrtc =
-    helper &&
-    enabled &&
-    // `enabled` narrows `s.nfx` to present.
-    s.nfx.webrtc !== false &&
-    stun.length > 0 &&
-    nfxMeshRelays(s).length > 0;
+  // Pear #196 (round 4): the rules live in `ipc/nfx-endpoints.ts`, which main's consent question
+  // reads too.
   return {
-    enabled,
+    enabled: s.nfx?.enabled === true,
     // Contracts v21 (ADR 0027): seeding free videos, absent = on.
     seed: nfxSeeds(s),
     irohRelays: s.nfx?.irohRelays ?? [],
-    rtc: webrtc ? { stun: [...stun] } : null,
+    rtc: nfxRtcActive(s.nfx, helper) ? { stun: [...nfxStunServers(s.nfx)] } : null,
   };
 }
 

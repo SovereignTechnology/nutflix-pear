@@ -173,6 +173,8 @@ const isSettings = obj(
   {
     // v6 / issue #2: `amountSats` (1 … AUTO_TOP_UP_MAX_SATS) may be present.
     autoTopUp: obj({ belowSats: isSats, fromMint: isMintUrl }, { amountSats: int(1, 10_000) }),
+    // v22 (pear #196): the amount above which a paid play asks first (the desktop rig sets it).
+    confirmPlayAboveSats: int(0, 10_000_000),
     // Contracts v10/v12: the NFX network, on by default since ADR 0020's 2026-11-08 amendment.
     // v14 (ADR 0022): `trackers` may be present; neither side writes it by default.
     // v17 (ADR 0023): `webrtc` and `stunServers` may be present; the desktop defaults write both.

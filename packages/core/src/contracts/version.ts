@@ -150,5 +150,10 @@
  *       `NfxSettings.seed?` (absent = on; free videos were served only with `seeding.enabled`
  *       before), `Settings.history?` (absent = on), `Settings.notices?`. A stored v10 to v20 `nfx`
  *       stays valid. Every v20 consumer compiles. Download (P5) and paid videos (P6) add theirs.
+ *  22 — 2026-12-20 (pear #196, the 2026-12 audit's #191: the maintainer's decision of 2026-12-20,
+ *       a paid play asks first above a set amount; no aggregate cap). Additive:
+ *       `Settings.confirmPlayAboveSats?` (absent = `PLAY_CONFIRM_DEFAULT_SATS`, 10 000; 0 asks
+ *       before every paid play), `PLAY_CONFIRM_MAX_SATS` (10 000 000). A stored v21 settings file
+ *       stays valid. Every v21 consumer compiles.
  */
-export const CONTRACTS_VERSION = 21 as const;
+export const CONTRACTS_VERSION = 22 as const;

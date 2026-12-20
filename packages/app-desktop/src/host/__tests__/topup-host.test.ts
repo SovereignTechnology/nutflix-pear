@@ -35,11 +35,17 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { isHostOut } from '../../ipc/guards.js';
-import type { HostOut, PromptForm, ReplyMsg, SessionId } from '../../ipc/protocol.js';
+import type {
+  HostOut,
+  PlayPriceForm,
+  PromptForm,
+  ReplyMsg,
+  SessionId,
+} from '../../ipc/protocol.js';
 import { IPC_V } from '../../ipc/protocol.js';
 import { SignerIdentity } from '../identity.js';
 import { memoryLogger } from '../log.js';
-import { MoneyPlane } from '../money.js';
+import { MAX_OPEN_SESSIONS, MoneyPlane, sessionBudgetBlocks } from '../money.js';
 import { TOP_UP_LEDGER_FILE } from '../topup/ledger.js';
 import { seedVideos } from './support/catalog.js';
 import { coreTestKit } from './support/core-helpers.js';
@@ -69,12 +75,12 @@ afterEach(async () => {
 });
 
 let nextId = 1;
-async function invoke(rr: Rig, method: string, args: unknown[]): Promise<ReplyMsg> {
+async function invoke(rr: Rig, method: string, args: unknown[], wc = 5): Promise<ReplyMsg> {
   const id = nextId++;
-  rr.host.handle({ kind: 'call', wc: 5, msg: { v: IPC_V, id, method, args } });
+  rr.host.handle({ kind: 'call', wc, msg: { v: IPC_V, id, method, args } });
   const out = await rr.until(
     (o): o is Extract<HostOut, { kind: 'reply' }> =>
-      o.kind === 'reply' && o.wc === 5 && o.msg.id === id,
+      o.kind === 'reply' && o.wc === wc && o.msg.id === id,
     `reply to ${method}`,
     20_000,
   );
@@ -95,7 +101,12 @@ interface World {
   readonly both: VideoManifest;
   /** A video paid at the top-up's source mint (never topped up: it is the source). */
   readonly atSource: VideoManifest;
-  answer: boolean;
+  /** The first-funding answer; `'hold'`: none yet (`held` keeps the request ids). */
+  answer: boolean | 'hold';
+  readonly held: number[];
+  /** Round 3: the price questions main was asked, and its answer (`'hold'`: none yet). */
+  readonly priced: PlayPriceForm[];
+  priceAnswer: boolean | 'hold';
 }
 
 async function world(
@@ -105,6 +116,8 @@ async function world(
     /** Wraps a mint's transport (lane I2-paygate: holding requests). */
     readonly wrap?: (mint: MintUrl, request: RequestFn) => RequestFn;
     readonly worker?: FakeWorkerOptions;
+    /** Contracts v22: `Settings.confirmPlayAboveSats` (default: the rig's, the highest). */
+    readonly above?: number;
   } = {},
 ): Promise<World> {
   const lightning = new mocks.TestLightning();
@@ -155,13 +168,24 @@ async function world(
   first.close();
 
   const asked: PromptForm[] = [];
-  const w = { asked, lightning, stranger, source, target, answer: true } as unknown as World;
+  const w = {
+    asked,
+    lightning,
+    stranger,
+    source,
+    target,
+    answer: true,
+    held: [],
+    priced: [],
+    priceAnswer: true,
+  } as unknown as World;
   let t = 1_800_000_000_000;
   const rr = await rig({
     pool,
     identity: new SignerIdentity(signer),
     mintRequest,
     ...(o.worker === undefined ? {} : { worker: o.worker }),
+    ...(o.above === undefined ? {} : { confirmPlayAboveSats: o.above as Sats }),
     topUp: {
       ...o.hooks,
       now: () => (t += o.tickMs ?? 1_000),
@@ -169,11 +193,26 @@ async function world(
       pollAttempts: 3,
     },
     onOut: (o, host) => {
+      if (o.kind === 'confirm' && o.form.kind === 'play-price') {
+        // Round 3: main's native dialog for the price (main's guard passed first).
+        expect(isHostOut(o)).toBe(true);
+        w.priced.push(o.form);
+        const ok = w.priceAnswer;
+        if (ok !== 'hold')
+          queueMicrotask(() => {
+            host().handle({ kind: 'confirm-result', req: o.req, ok });
+          });
+        return;
+      }
       if (o.kind !== 'prompt') return;
       asked.push(o.form);
       // What main would do: the HostOut passed main's guard, the page answered.
       expect(isHostOut(o)).toBe(true);
       const confirm = w.answer;
+      if (confirm === 'hold') {
+        w.held.push(o.req);
+        return;
+      }
       queueMicrotask(() => {
         host().handle({
           kind: 'prompt-answer',
@@ -329,6 +368,154 @@ async function settled(rr: Rig): Promise<void> {
   await new Promise((res) => setTimeout(res, 50));
   await rr.host.adapter.topUpInFlight();
 }
+
+describe('the paid-session cap through the host (2026-12 audit, #191)', () => {
+  it('at the cap a play is refused before its balance check and before any pause: no question, no top-up, the playing session keeps playing', async () => {
+    const w = await world();
+    r = w.r;
+    // Eight sessions at the funded source mint (never a top-up target); the last one plays.
+    for (let i = 0; i < MAX_OPEN_SESSIONS; i++) {
+      const res = await invoke(w.r, 'play', [w.atSource.id]);
+      expect(res.ok).toBe(true);
+    }
+    const opens = w.r.worker().calls('play.open').length;
+    const pauses = w.r.worker().calls('play.pause').length;
+    // TARGET is empty: below the cap this play would ask and top it up (the suite above).
+    const res = await invoke(w.r, 'play', [w.trusted.id]);
+    expect(!res.ok && res.error.code).toBe('rate-limited');
+    expect(w.asked).toEqual([]);
+    expect(w.lightning.paid).toEqual([]);
+    expect(await balance(w.r, SOURCE)).toBe(20_000);
+    expect(await balance(w.r, TARGET)).toBe(0);
+    expect(w.r.worker().calls('play.open')).toHaveLength(opens);
+    // A refused open (a quality switch at the cap goes the same way) pauses nothing.
+    expect(w.r.worker().calls('play.pause')).toHaveLength(pauses);
+  }, 30_000);
+
+  it('round 2: an open whose page goes away before the worker answers is closed at once, never registered, and gives its slot back', async () => {
+    let hold = true;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((res) => {
+      release = res;
+    });
+    let reached: () => void = () => undefined;
+    const atWorker = new Promise<void>((res) => {
+      reached = res;
+    });
+    const w = await world({
+      worker: {
+        handlers: {
+          'play.open': async (a) => {
+            if (hold) {
+              hold = false;
+              reached();
+              await held;
+            }
+            return {
+              key: a.rendition.hyper.core,
+              link: `http://127.0.0.1:45000/${'t'.repeat(64)}/${a.sid}`,
+            };
+          },
+        },
+      },
+    });
+    r = w.r;
+    const late = invoke(w.r, 'play', [w.atSource.id]);
+    await atWorker;
+    w.r.host.handle({ kind: 'wc-gone', wc: 5 }); // the page is gone while the worker opens
+    release();
+    const res = await late;
+    expect(!res.ok && res.error.code).toBe('session-closed');
+    const sid = (w.r.worker().calls('play.open')[0] as { readonly sid: string }).sid;
+    expect(
+      (w.r.worker().calls('play.close') as { readonly sid: string }[]).map((c) => c.sid),
+    ).toEqual([sid]);
+    expect(w.r.host.adapter.sessions.all().map((s) => s.sid)).not.toContain(sid);
+    // Its slot is free again: the cap still admits as many plays as ever, and no more.
+    for (let i = 0; i < MAX_OPEN_SESSIONS; i++)
+      expect((await invoke(w.r, 'play', [w.atSource.id])).ok).toBe(true);
+    const over = await invoke(w.r, 'play', [w.atSource.id]);
+    expect(!over.ok && over.error.code).toBe('rate-limited');
+  }, 30_000);
+
+  it('round 3: a page that goes away during its balance check gives its slot back at once, not when the top-up question ends', async () => {
+    const w = await world();
+    r = w.r;
+    w.answer = 'hold'; // the first-funding question for TARGET stays open
+    const late = invoke(w.r, 'play', [w.trusted.id]);
+    await eventually(() => w.held.length === 1, 'the top-up question');
+    w.r.host.handle({ kind: 'wc-gone', wc: 5 });
+    // Another page: the whole cap is free, the abandoned open holds none of it.
+    for (let i = 0; i < MAX_OPEN_SESSIONS; i++)
+      expect((await invoke(w.r, 'play', [w.atSource.id], 6)).ok).toBe(true);
+    const over = await invoke(w.r, 'play', [w.atSource.id], 6);
+    expect(!over.ok && over.error.code).toBe('rate-limited');
+    w.r.host.handle({
+      kind: 'prompt-answer',
+      req: w.held[0]!,
+      answer: { kind: 'top-up-first', confirm: false },
+    });
+    expect((await late).ok).toBe(false);
+    expect(w.r.worker().calls('play.open')).toHaveLength(MAX_OPEN_SESSIONS);
+  }, 30_000);
+});
+
+describe('round 3: a paid play above the amount set asks first (pear #196, contracts v22)', () => {
+  it('asks above the amount, naming the video, the worst case and the per-block price; at the amount exactly it does not', async () => {
+    const rend = mocks.VIDEOS[0]!.renditions[0]!; // the world's videos keep its renditions
+    const budgetBlocks = sessionBudgetBlocks(rend.hyper.blob);
+    const worst = budgetBlocks * 50;
+    const w = await world({ above: worst });
+    r = w.r;
+    expect((await invoke(w.r, 'play', [w.atSource.id])).ok).toBe(true);
+    expect(w.priced).toEqual([]);
+    await w.r.host.adapter.updateSettings({ confirmPlayAboveSats: (worst - 1) as Sats });
+    expect((await invoke(w.r, 'play', [w.atSource.id])).ok).toBe(true);
+    expect(w.priced).toEqual([
+      {
+        kind: 'play-price',
+        title: w.atSource.title,
+        rendition: rend.label,
+        satsPerBlock: 50,
+        blocks: rend.hyper.blob.blockLength,
+        budgetBlocks,
+        worstSats: worst,
+        aboveSats: worst - 1,
+      },
+    ]);
+    expect(w.r.worker().calls('play.open')).toHaveLength(2);
+  }, 30_000);
+
+  it('refused: nothing opens, nothing pauses, no top-up runs or is asked about; a page gone while asked closes the question', async () => {
+    const w = await world({ above: 0 });
+    r = w.r;
+    expect((await invoke(w.r, 'play', [w.atSource.id])).ok).toBe(true); // asked, yes: it plays
+    const opens = w.r.worker().calls('play.open').length;
+    const pauses = w.r.worker().calls('play.pause').length;
+    w.priceAnswer = false;
+    // TARGET is empty: past the question this play would ask to top it up.
+    const refused = await invoke(w.r, 'play', [w.trusted.id]);
+    expect(!refused.ok && refused.error.code).toBe('forbidden');
+    expect(w.priced).toHaveLength(2);
+    expect(w.asked).toEqual([]);
+    expect(w.lightning.paid).toEqual([]);
+    expect(await balance(w.r, SOURCE)).toBe(20_000);
+    expect(w.r.worker().calls('play.open')).toHaveLength(opens);
+    expect(w.r.worker().calls('play.pause')).toHaveLength(pauses);
+    // The page goes away while the question is open: main is told to close it.
+    w.priceAnswer = 'hold';
+    const late = invoke(w.r, 'play', [w.atSource.id]);
+    await eventually(() => w.priced.length === 3, 'the third price question');
+    const asked = w.r.out.filter(
+      (o): o is Extract<HostOut, { kind: 'confirm' }> => o.kind === 'confirm',
+    )[2]!;
+    w.r.host.handle({ kind: 'wc-gone', wc: 5 });
+    const res = await late;
+    expect(!res.ok && res.error.code).toBe('session-closed');
+    expect(w.r.out).toContainEqual({ kind: 'confirm-cancel', req: asked.req });
+    expect(w.r.worker().calls('play.open')).toHaveLength(opens);
+  }, 30_000);
+});
 
 describe('auto top-up follows payments, not balance events (issue #2, review finding 1)', () => {
   it('the user withdrawing an allowed trusted mint to zero: nothing moves', async () => {

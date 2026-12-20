@@ -3,9 +3,10 @@
  * validation, shown as `MintChip`s with the wallet's balance at each), one-tap adds from the
  * wallet's own mints, and the optional auto top-up (threshold, source mint and — issue #2 — the
  * amount per top-up; off by default, at most `AUTO_TOP_UP_PER_DAY_SATS` a day, the first top-up
- * into each mint confirmed in a trusted window outside this screen).
+ * into each mint confirmed in a trusted window outside this screen); and (contracts v22) the amount
+ * above which a paid play asks first, in a dialog outside this screen.
  */
-import { useEffect, useState, type SubmitEvent, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type SubmitEvent, type ReactElement } from 'react';
 import type { MintUrl, NetworkAdapter, Sats, Settings } from '@sovit/core';
 import { Button, IconButton, MintChip, SatsBadge, mintHost } from '../../components/index.js';
 import { TopUpHolds, type TopUpHoldControls } from './TopUpHolds.js';
@@ -25,7 +26,9 @@ import {
   autoTopUpAmount,
   autoTopUpEnabled,
   normaliseMintUrl,
+  parsePlayConfirmSats,
   parseThresholdSats,
+  playConfirmAbove,
   parseTopUpAmountSats,
   validateMintUrl,
 } from './model.js';
@@ -64,6 +67,19 @@ export function useWalletMints(adapter: NetworkAdapter, enabled = true): WalletM
 
 const MINTS_LABEL = 'your default mints';
 const TOP_UP_LABEL = 'auto top-up';
+const PLAY_CONFIRM_LABEL = 'the paid-video amount';
+
+/** A field's error and the submission it belongs to (review round 4). */
+interface SubmissionError {
+  readonly seq: number;
+  readonly text: string;
+}
+
+/** The paid-video amount as typed, and the submission it was sent as (0: edited since; round 5). */
+interface PlayAboveDraft {
+  readonly text: string;
+  readonly owner: number;
+}
 
 export function WalletSection({
   id,
@@ -244,7 +260,81 @@ export function WalletSection({
     }));
   };
 
+  // ---- paid plays (contracts v22) ---------------------------------------------------------
+  const above = playConfirmAbove(view);
+  /**
+   * Review rounds 4 and 5: the draft names the submission it was sent as (`owner`; 0 once edited
+   * since), and an error the submission it belongs to (`seq`; an amount that does not parse
+   * belongs to the next one). When a save ends, it clears the draft only if it still owns it, and
+   * the errors of its own and older submissions, never a newer one's. A Retry from the failure
+   * toast is the same submission again.
+   */
+  const [playAbove, setPlayAbove] = useState<PlayAboveDraft | null>(null);
+  const [playAboveError, setPlayAboveError] = useState<SubmissionError | null>(null);
+  const playAboveSeq = useRef(0);
+  /** The submission the last save of this field carries (for a Retry, the one it retries). */
+  const playAboveQueued = useRef(0);
+  const settlePlayAbove = (seq: number, ok: boolean): void => {
+    if (!alive.current) return;
+    if (ok) {
+      setPlayAbove((cur) => (cur !== null && cur.owner === seq ? null : cur));
+      setPlayAboveError((cur) => (cur !== null && cur.seq <= seq ? null : cur));
+    } else
+      setPlayAboveError((cur) =>
+        cur !== null && cur.seq > seq
+          ? cur
+          : {
+              seq,
+              text: 'Not saved — the amount was not changed. Your amount is kept; try again.',
+            },
+      );
+  };
+  const commitPlayAbove = (): void => {
+    if (playAbove === null) return;
+    const parsed = parsePlayConfirmSats(playAbove.text);
+    if (!parsed.ok) {
+      setPlayAboveError({ seq: playAboveSeq.current + 1, text: parsed.error });
+      return;
+    }
+    if (pending.has('confirmPlayAboveSats')) {
+      if (parsed.value === above) {
+        // This amount is already on its way (`view` shows the last save queued). The draft joins
+        // that save: it is cleared when the save succeeds and kept for a retry if it fails. An
+        // error about an amount typed since (one that did not parse) no longer applies.
+        const owner = playAboveQueued.current;
+        const latest = playAboveSeq.current;
+        setPlayAbove((cur) => (cur === null ? cur : { text: cur.text, owner }));
+        setPlayAboveError((cur) => (cur !== null && cur.seq > latest ? null : cur));
+        return;
+      }
+    } else if (parsed.value === playConfirmAbove(saved)) {
+      // The saved amount, and nothing on its way: nothing to save or retry.
+      setPlayAbove(null);
+      setPlayAboveError(null);
+      return;
+    }
+    const seq = ++playAboveSeq.current;
+    playAboveQueued.current = seq;
+    setPlayAbove({ text: playAbove.text, owner: seq });
+    setPlayAboveError(null);
+    // Raising it is asked in a dialog outside this screen; declined, nothing is saved.
+    void save({
+      field: 'confirmPlayAboveSats',
+      label: PLAY_CONFIRM_LABEL,
+      patch: () => ({ confirmPlayAboveSats: parsed.value as Sats }),
+      onRetry: (outcome) => {
+        playAboveQueued.current = seq;
+        void outcome.then((ok) => {
+          settlePlayAbove(seq, ok);
+        });
+      },
+    }).then((ok) => {
+      settlePlayAbove(seq, ok);
+    });
+  };
+
   const addId = `${id}-add`;
+  const playAboveId = `${id}-play-above`;
   const thresholdId = `${id}-threshold`;
   const amountId = `${id}-amount`;
   const mintSelectId = `${id}-topup-mint`;
@@ -254,7 +344,11 @@ export function WalletSection({
       id={id}
       title="Mints and top-up"
       description="Cashu mints hold the ecash you pay with. Your defaults are pre-selected when you publish a video and suggested when you tip."
-      busy={pending.has('defaultMints') || pending.has('autoTopUp')}
+      busy={
+        pending.has('defaultMints') ||
+        pending.has('autoTopUp') ||
+        pending.has('confirmPlayAboveSats')
+      }
       headingRef={headingRef}
     >
       <div className="nf-settings__group">
@@ -474,6 +568,53 @@ export function WalletSection({
           </>
         ) : null}
         <TopUpHolds id={`${id}-topup`} controls={topUpHolds} />
+      </div>
+
+      <div className="nf-settings__group">
+        <h3 className="nf-settings__group-title">Paid videos</h3>
+        <div className="nf-settings__fields">
+          <div className="nf-settings__field">
+            <label htmlFor={playAboveId} className="nf-settings__label">
+              Ask before playing when a video may cost more than
+            </label>
+            <div className="nf-settings__input-unit">
+              <input
+                id={playAboveId}
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                className="nf-settings__input nf-settings__input--number"
+                value={playAbove?.text ?? String(above)}
+                aria-invalid={playAboveError !== null || undefined}
+                aria-describedby={
+                  playAboveError !== null ? `${playAboveId}-error` : `${playAboveId}-hint`
+                }
+                onChange={(e) => {
+                  setPlayAbove({ text: e.currentTarget.value, owner: 0 });
+                }}
+                onBlur={commitPlayAbove}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitPlayAbove();
+                  }
+                }}
+              />
+              <span className="nf-settings__unit" aria-hidden="true">
+                sats
+              </span>
+            </div>
+            {playAboveError !== null ? (
+              <FieldError id={`${playAboveId}-error`}>{playAboveError.text}</FieldError>
+            ) : (
+              <p id={`${playAboveId}-hint`} className="nf-settings__desc">
+                A play may pay for a little more than twice a video’s listed price, room for blocks
+                that more than one peer delivers. When that is above this amount, Nutflix shows the
+                price and asks first, in a separate window. 0 asks before every paid video.
+              </p>
+            )}
+          </div>
+        </div>
       </div>
 
       <div className="nf-settings__links">

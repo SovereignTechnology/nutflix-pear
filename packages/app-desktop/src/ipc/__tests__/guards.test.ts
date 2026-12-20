@@ -16,11 +16,13 @@ import {
 import {
   METHODS,
   isCallMsg,
+  isExternalLink,
   isFileToken,
   isGrantFileMsg,
   isHostIn,
   isHostOut,
   isIrohRelayUrl,
+  isLightningLink,
   MAX_NFX_ADDRESS,
   isMintUrl,
   isNfxAddress,
@@ -512,6 +514,50 @@ describe('URL rules (consistent with @sovit/ui Settings/Studio validators)', () 
       ),
       { numRuns: 400 },
     );
+  });
+});
+
+describe('2026-12 review: Lightning invoice links (BOLT11)', () => {
+  // BOLT 11 test vectors (public, from the spec), and invoices of each network's prefix.
+  const COFFEE =
+    'lnbc2500u1pvjluezpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpuaztrnwngzn3kdzw5hydlzf03qdgm2hdq27cqv3agm2awhz5se903vruatfhq77w3ls4evs3ch9zw97j25emudupq63nyw24cg27h2rspfj9srp';
+  const DONATION =
+    'lnbc1pvjluezpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdpl2pkx2ctnv5sxxmmwwd5kgetjypeh2ursdae8g6twvus8g6rfwvs8qun0dfjkxaq8rkx3yf5tcsyz3d73gafnh3cax9rn449d9p5uxz9ezhhypd0elx87sjle52x86fux2ypatgddc6k63n7erqz25le42c4u4ecky03ylcqca784w';
+  const data = 'q'.repeat(120);
+
+  it('takes real invoices, any case, on every network prefix', () => {
+    for (const inv of [
+      COFFEE,
+      DONATION,
+      COFFEE.toUpperCase(),
+      `lntb20m1${data}`,
+      `lntbs1${data}`,
+      `lnbcrt500n1${data}`,
+      `lnsb10p1${data}`,
+    ]) {
+      expect(isLightningLink(`lightning:${inv}`), inv.slice(0, 12)).toBe(true);
+      expect(isExternalLink(`lightning:${inv}`)).toBe(true);
+    }
+  });
+
+  it('refuses what is not an invoice: no separator, a foreign HRP, characters outside bech32, a host, too long', () => {
+    for (const bad of [
+      `lightning:lnbc${data}`, // no separator
+      `lightning:lnxy1${data}`, // not a network
+      `lightning:lnurl1${data}`, // LNURL is not an invoice
+      `lightning:lnbc1${data}b`, // 'b' is outside the data charset
+      `lightning:lnbc1${data}i`,
+      `lightning:lnbc1${data}o`,
+      `lightning://lnbc1${data}`,
+      `lightning:lnbc1${data} `,
+      `lightning:lnbc1${'q'.repeat(19)}`,
+      `lightning:lnbc1${'q'.repeat(2100)}`,
+      `bitcoin:lnbc1${data}`,
+    ])
+      expect(isLightningLink(bad), bad.slice(0, 24)).toBe(false);
+    // https links follow their own rule, unchanged.
+    expect(isExternalLink('https://example.com/a')).toBe(true);
+    expect(isExternalLink('http://example.com/a')).toBe(false);
   });
 });
 

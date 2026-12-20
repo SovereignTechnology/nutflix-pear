@@ -2,7 +2,8 @@
  * ADR 0016: questions the HOST asks main to put in a native dialog (`HostOut` `confirm`,
  * answered by `HostIn` `confirm-result`) — the reissue of the balance under the recovery phrase
  * with its fee, and the re-authentication of a signer that has no local passphrase before the
- * phrase is shown again or replaced (each worded for what it does).
+ * phrase is shown again or replaced (each worded for what it does); since contracts v22 (pear
+ * #196), a paid play whose worst case is more than the amount set in Settings.
  *
  * Like the confirm gate (`money-gate.ts`): the form is data only (`isConfirmForm`, checked by
  * `isHostOut` before it gets here), every word of the dialog is built here, Cancel is the
@@ -22,6 +23,7 @@
 import type { ConfirmForm, TopUpHoldReason } from '../ipc/protocol.js';
 import type { LogEvent } from './log.js';
 import type { ConfirmPrompt } from './money-gate.js';
+import { clip } from './money-gate.js';
 
 function sats(n: number): string {
   return `${n.toLocaleString('en-US')} ${n === 1 ? 'sat' : 'sats'}`;
@@ -73,6 +75,21 @@ export function describeHostConfirm(form: ConfirmForm): ConfirmPrompt {
           'Nutflix makes a new 12-word phrase for this device and shows it next: write it down. Your balance is then moved under the new phrase (the mints’ fee is shown first), and the old phrase stops covering new ecash.',
         confirmLabel: 'Replace phrase',
       };
+    case 'play-price': {
+      // Round 3 (pear #196): every number from the guarded form, the title clipped (the creator's).
+      const full = form.blocks * form.satsPerBlock;
+      return {
+        title: 'Paid video',
+        message: `Play “${clip(form.title, 120)}”? It may cost up to ${sats(form.worstSats)}.`,
+        detail: [
+          `${sats(form.satsPerBlock)} per block of video. Watching all of ${clip(form.rendition, 24)} once is ${form.blocks.toLocaleString('en-US')} blocks, ${sats(full)}.`,
+          `The session may pay for up to ${form.budgetBlocks.toLocaleString('en-US')} blocks, which leaves room for blocks delivered by more than one peer and a few paid ahead: ${sats(form.worstSats)} at most. Only blocks you receive are paid for.`,
+          '',
+          `Nutflix asks because this is more than ${sats(form.aboveSats)}, the amount you set in Settings › Mints and top-up.`,
+        ].join('\n'),
+        confirmLabel: `Play (up to ${sats(form.worstSats)})`,
+      };
+    }
     case 'topup-resume': {
       const mint = host(form.target);
       return {
