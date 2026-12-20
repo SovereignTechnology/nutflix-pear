@@ -6,7 +6,7 @@
  * into each mint confirmed in a trusted window outside this screen); and (contracts v22) the amount
  * above which a paid play asks first, in a dialog outside this screen.
  */
-import { useEffect, useState, type SubmitEvent, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type SubmitEvent, type ReactElement } from 'react';
 import type { MintUrl, NetworkAdapter, Sats, Settings } from '@sovit/core';
 import { Button, IconButton, MintChip, SatsBadge, mintHost } from '../../components/index.js';
 import { TopUpHolds, type TopUpHoldControls } from './TopUpHolds.js';
@@ -68,6 +68,12 @@ export function useWalletMints(adapter: NetworkAdapter, enabled = true): WalletM
 const MINTS_LABEL = 'your default mints';
 const TOP_UP_LABEL = 'auto top-up';
 const PLAY_CONFIRM_LABEL = 'the paid-video amount';
+
+/** A field's error and the submission it belongs to (review round 4). */
+interface SubmissionError {
+  readonly seq: number;
+  readonly text: string;
+}
 
 export function WalletSection({
   id,
@@ -251,18 +257,31 @@ export function WalletSection({
   // ---- paid plays (contracts v22) ---------------------------------------------------------
   const above = playConfirmAbove(view);
   const [playAbove, setPlayAbove] = useState<string | null>(null);
-  const [playAboveError, setPlayAboveError] = useState<string | null>(null);
+  /**
+   * Review round 4: an error belongs to a submission (`seq`; an amount that does not parse, to the
+   * next one). A save that succeeds clears the errors of its own and older submissions, never a
+   * newer one's.
+   */
+  const [playAboveError, setPlayAboveError] = useState<SubmissionError | null>(null);
+  const playAboveSeq = useRef(0);
   const commitPlayAbove = (): void => {
     if (playAbove === null) return;
     const parsed = parsePlayConfirmSats(playAbove);
     if (!parsed.ok) {
-      setPlayAboveError(parsed.error);
+      setPlayAboveError({ seq: playAboveSeq.current + 1, text: parsed.error });
       return;
     }
-    if (parsed.value === above && playAboveError === null) {
+    if (pending.has('confirmPlayAboveSats')) {
+      // Review round 4: this amount is already on its way (`view` shows it before it is saved).
+      // The draft stays: that save clears it, or it is kept for a retry if the save fails.
+      if (parsed.value === above) return;
+    } else if (parsed.value === playConfirmAbove(saved)) {
+      // The saved amount, and nothing on its way: nothing to save or retry.
       setPlayAbove(null);
+      setPlayAboveError(null);
       return;
     }
+    const seq = ++playAboveSeq.current;
     const submitted = playAbove;
     setPlayAboveError(null);
     // Raising it is asked in a dialog outside this screen; declined, nothing is saved.
@@ -272,8 +291,18 @@ export function WalletSection({
       patch: () => ({ confirmPlayAboveSats: parsed.value as Sats }),
     }).then((ok) => {
       if (!alive.current) return;
-      if (ok) setPlayAbove((cur) => (cur === submitted ? null : cur));
-      else setPlayAboveError('Not saved — the amount was not changed. Try again.');
+      if (ok) {
+        setPlayAbove((cur) => (cur === submitted ? null : cur));
+        setPlayAboveError((cur) => (cur !== null && cur.seq <= seq ? null : cur));
+      } else
+        setPlayAboveError((cur) =>
+          cur !== null && cur.seq > seq
+            ? cur
+            : {
+                seq,
+                text: 'Not saved — the amount was not changed. Your amount is kept; try again.',
+              },
+        );
     });
   };
 
@@ -549,7 +578,7 @@ export function WalletSection({
               </span>
             </div>
             {playAboveError !== null ? (
-              <FieldError id={`${playAboveId}-error`}>{playAboveError}</FieldError>
+              <FieldError id={`${playAboveId}-error`}>{playAboveError.text}</FieldError>
             ) : (
               <p id={`${playAboveId}-hint`} className="nf-settings__desc">
                 A play may pay for a little more than twice a video’s listed price, room for blocks

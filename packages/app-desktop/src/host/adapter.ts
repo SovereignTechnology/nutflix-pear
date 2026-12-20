@@ -75,6 +75,7 @@ import {
 } from '@sovit/core';
 
 import { toHex } from '../ipc/codec.js';
+import { nfxRtcActive, nfxSignalingRelays, nfxStunServers } from '../ipc/nfx-endpoints.js';
 import { IpcError } from '../ipc/errors.js';
 import type {
   FfmpegStatus,
@@ -125,11 +126,7 @@ import { sniffImage } from './images/images.js';
 import type { Logger } from './log.js';
 import { redact } from './log.js';
 import type { DesktopConfig, SettingsStore } from './settings/settings.js';
-import {
-  DEFAULT_NFX_MESH_RELAYS,
-  DEFAULT_NFX_STUN_SERVERS,
-  autoTopUpDue,
-} from './settings/settings.js';
+import { autoTopUpDue } from './settings/settings.js';
 import type { OpeningSession, WorkerCall } from './sessions.js';
 import { HostPlaySession, SessionRegistry } from './sessions.js';
 import { buildUnreactDeletion, fetchReactionSummary, ownReactionIds } from './social/reactions.js';
@@ -1799,7 +1796,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
 
 /** #89 (contracts v18): the relays WebRTC is signaled on; absent = the default list. */
 export function nfxMeshRelays(s: Settings): readonly RelayUrl[] {
-  return s.nfx?.meshRelays ?? DEFAULT_NFX_MESH_RELAYS;
+  return nfxSignalingRelays(s.nfx);
 }
 
 /**
@@ -1810,21 +1807,14 @@ export function nfxMeshRelays(s: Settings): readonly RelayUrl[] {
  * without signaling nobody could reach it.
  */
 export function nfxWorkerArgs(s: Settings, helper: boolean): NfxConfigureArgs {
-  const enabled = s.nfx?.enabled === true;
-  const stun = s.nfx?.stunServers ?? DEFAULT_NFX_STUN_SERVERS;
-  const webrtc =
-    helper &&
-    enabled &&
-    // `enabled` narrows `s.nfx` to present.
-    s.nfx.webrtc !== false &&
-    stun.length > 0 &&
-    nfxMeshRelays(s).length > 0;
+  // Pear #196 (round 4): the rules live in `ipc/nfx-endpoints.ts`, which main's consent question
+  // reads too.
   return {
-    enabled,
+    enabled: s.nfx?.enabled === true,
     // Contracts v21 (ADR 0027): seeding free videos, absent = on.
     seed: nfxSeeds(s),
     irohRelays: s.nfx?.irohRelays ?? [],
-    rtc: webrtc ? { stun: [...stun] } : null,
+    rtc: nfxRtcActive(s.nfx, helper) ? { stun: [...nfxStunServers(s.nfx)] } : null,
   };
 }
 

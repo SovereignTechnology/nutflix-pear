@@ -19,6 +19,7 @@ import {
   describeSettingsPatch,
   describeUpload,
 } from '../money-gate.js';
+import { DEFAULT_NFX_MESH_RELAYS, DEFAULT_NFX_STUN_SERVERS } from '../../ipc/nfx-endpoints.js';
 
 /** A complete `Settings` value (the shape the host returns). */
 const SETTINGS = {
@@ -319,9 +320,9 @@ describe('2026-12 review, round 2: NFX seeding and the servers NFX reaches', () 
     }
     // Off, or on with seeding off: never asked; the paid seeder's switch is its own question.
     expect(describeSettingsPatch(patch(nfxOff), known())).toEqual(ALLOW);
-    expect(
-      describeSettingsPatch(patch({ ...nfxOff, enabled: true, seed: false }), known()),
-    ).toEqual(ALLOW);
+    // (Round 4: NFX switched on with WebRTC on reaches the default WebRTC servers, asked below.)
+    const quiet = { ...nfxOff, enabled: true, seed: false, webrtc: false };
+    expect(describeSettingsPatch(patch(quiet), known())).toEqual(ALLOW);
     expect(describeSettingsPatch(patch(nfxOff), known({ ...nfxOff, enabled: true }))).toEqual(
       ALLOW,
     );
@@ -349,7 +350,7 @@ describe('2026-12 review, round 2: NFX seeding and the servers NFX reaches', () 
       expect(unread).toContain('could not be read');
       expect(unread).toContain(`= ${label} ${url}`);
     }
-    // A list left out is the shell's own default: never a page's server.
+    // The same replacement again: nothing new is reached.
     expect(describeSettingsPatch(patch(base), known(base))).toEqual(ALLOW);
     // Both questions in one prompt, not titled as a wallet one.
     const both = describeSettingsPatch(
@@ -359,6 +360,80 @@ describe('2026-12 review, round 2: NFX seeding and the servers NFX reaches', () 
     expect(both).toMatchObject({ kind: 'ask', prompt: { title: 'Settings' } });
     expect(detail(both)).toContain('Seed free videos');
     expect(detail(both)).toContain('+ beacon relay wss://s.example.com');
+  });
+});
+
+describe('2026-12 review, round 4: NFX servers judged as the host reaches them', () => {
+  const NET = { network: 'nfx:testnet:1', scopedRelays: [] } as const;
+  const known = (nfx: object): never => ({ ...SETTINGS, nfx }) as never;
+  const patch = (nfx: object): never => ({ nfx }) as never;
+  const detail = (d: ReturnType<typeof describeSettingsPatch>): string =>
+    d.kind === 'ask' ? d.prompt.detail : '';
+  const ALLOW = { kind: 'allow' };
+  const MINE = {
+    ...NET,
+    enabled: true,
+    seed: false,
+    irohRelays: ['https://iroh.mine.example/'],
+    meshRelays: ['wss://mesh.mine.example'],
+    stunServers: ['stun.mine.example:3478'],
+  };
+
+  it('a list left out over customised ones is the host default: each default server is asked about, by name', () => {
+    const { irohRelays: _i, meshRelays: _m, stunServers: _s, ...omitted } = MINE;
+    const d = describeSettingsPatch(patch(omitted), known(MINE));
+    expect(d).toMatchObject({ kind: 'ask', prompt: { title: 'Settings' } });
+    const text = detail(d);
+    expect(text).toContain('Let NFX reach more servers');
+    for (const url of DEFAULT_NFX_MESH_RELAYS) expect(text).toContain(`+ signalling relay ${url}`);
+    for (const s of DEFAULT_NFX_STUN_SERVERS) expect(text).toContain(`+ STUN server ${s}`);
+    // An iroh list left out is none: the iroh relay is dropped, never asked about.
+    expect(text).not.toContain('iroh');
+    expect(text).not.toContain('mine.example');
+  });
+
+  it('WebRTC or NFX switched on with lists that did not change: the servers it starts to reach are asked about', () => {
+    const off = { ...MINE, webrtc: false };
+    for (const on of [MINE, { ...MINE, webrtc: true }]) {
+      const text = detail(describeSettingsPatch(patch(on), known(off)));
+      expect(text).toContain('+ signalling relay wss://mesh.mine.example');
+      expect(text).toContain('+ STUN server stun.mine.example:3478');
+      expect(text).not.toContain('iroh relay'); // reached before as well
+    }
+    const nfxOn = { ...MINE, scopedRelays: ['wss://scoped.mine.example'] };
+    const text = detail(describeSettingsPatch(patch(nfxOn), known({ ...nfxOn, enabled: false })));
+    expect(text).toContain('+ beacon relay wss://scoped.mine.example');
+    expect(text).toContain('+ iroh relay https://iroh.mine.example/');
+    expect(text).toContain('+ signalling relay wss://mesh.mine.example');
+    expect(text).toContain('+ STUN server stun.mine.example:3478');
+  });
+
+  it('a replacement that adds nothing is not asked', () => {
+    const { meshRelays: _m, stunServers: _s, ...defaults } = MINE;
+    const explicit = {
+      ...defaults,
+      meshRelays: [...DEFAULT_NFX_MESH_RELAYS],
+      stunServers: [...DEFAULT_NFX_STUN_SERVERS],
+    };
+    // The defaults written out, over the defaults left out, and the other way round.
+    expect(describeSettingsPatch(patch(explicit), known(defaults))).toEqual(ALLOW);
+    expect(describeSettingsPatch(patch(defaults), known(explicit))).toEqual(ALLOW);
+    // Fewer servers.
+    expect(describeSettingsPatch(patch({ ...MINE, meshRelays: [] }), known(MINE))).toEqual(ALLOW);
+    expect(describeSettingsPatch(patch({ ...MINE, irohRelays: [] }), known(MINE))).toEqual(ALLOW);
+    // WebRTC on with no signalling relay: it never starts, so its STUN server is not reached.
+    const silent = { ...MINE, meshRelays: [], stunServers: ['stun.new.example:3478'] };
+    expect(describeSettingsPatch(patch(silent), known({ ...silent, webrtc: false }))).toEqual(
+      ALLOW,
+    );
+    // NFX off reaches nothing, whatever its lists say.
+    const offNew = {
+      ...MINE,
+      enabled: false,
+      scopedRelays: ['wss://scoped.new.example'],
+      meshRelays: ['wss://mesh.new.example'],
+    };
+    expect(describeSettingsPatch(patch(offNew), known(MINE))).toEqual(ALLOW);
   });
 });
 

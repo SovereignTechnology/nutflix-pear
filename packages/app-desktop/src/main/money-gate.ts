@@ -7,7 +7,7 @@
  *   - widens where money may go: an `updateSettings` patch that adds trusted mints, turns an
  *     auto top-up on (F4/F8), raises the amount a paid play may cost without asking
  *     (`confirmPlayAboveSats`, contracts v22), enables seeding (the paid seeder, or free videos
- *     over NFX), changes the relays the app talks to, or adds a server NFX reaches; and
+ *     over NFX), changes the relays the app talks to, or has NFX reach a server it did not; and
  *     `seeder.setEnabled(true)`, the other way to switch seeding on. Each is judged against the
  *     host's CURRENT settings,
  *     which the IPC gate reads under its settings turn (`ipc-gate.ts`); settings it could not
@@ -27,6 +27,7 @@
  */
 import type { Method, MethodTable } from '../ipc/protocol.js';
 import { DEFAULT_PLAY_CONFIRM_ABOVE_SATS, LIMITS } from '../ipc/protocol.js';
+import { nfxEndpoints } from '../ipc/nfx-endpoints.js';
 
 export const MONEY_METHODS = ['wallet.melt', 'seeder.melt', 'nutzap'] as const;
 
@@ -211,7 +212,7 @@ function nfxSeeds(nfx: NfxValue | undefined): boolean {
  * The servers NFX reaches, each of which sees the IP address (round 2 of the 2026-12 review):
  * scoped relays (beacons go there, the catalogue reads there), iroh relays (named in beacons,
  * carry connections), WebRTC signalling relays (learn which videos are seeded or watched) and
- * STUN servers. A list left out of `nfx` is the shell's own default, never a page's choice.
+ * STUN servers.
  */
 const NFX_SERVERS = [
   ['scopedRelays', 'beacon relay'],
@@ -221,17 +222,29 @@ const NFX_SERVERS = [
 ] as const;
 
 /**
+ * Main cannot see whether the host has the WebRTC helper, so it judges as if it does: it may ask
+ * about a server a host without one would not reach, never the other way round.
+ */
+const HOST_HAS_WEBRTC_HELPER = true;
+
+/**
  * NFX lines for a patch whose `nfx` replaces the whole of `Settings.nfx` (the host merges
- * settings one top-level key at a time): free-video seeding switched on, and servers added to
- * any of the lists NFX reaches. `known` undefined: every server the patch lists is named.
+ * settings one top-level key at a time): free-video seeding switched on, and every server the
+ * host would START to reach. Round 4 of the 2026-12 review: before and after are judged by the
+ * host's own defaults and rules (`nfxEndpoints`, `ipc/nfx-endpoints.ts`), never by the lists as
+ * written: a list left out is the host's default (signalling relays, STUN servers) or none (iroh
+ * relays); switching NFX or WebRTC on makes lists that did not change reached; NFX off reaches
+ * nothing. `known` undefined: every server the patch would have NFX reach is named.
  */
 function describeNfxPatch(nfx: NfxValue, known: SettingsValue | undefined): string[] {
   const lines: string[] = [];
   if (nfxSeeds(nfx) && (known === undefined || !nfxSeeds(known.nfx))) lines.push(NFX_SEEDING_LINE);
+  const was = nfxEndpoints(known?.nfx, HOST_HAS_WEBRTC_HELPER);
+  const will = nfxEndpoints(nfx, HOST_HAS_WEBRTC_HELPER);
   const added: string[] = [];
   for (const [field, label] of NFX_SERVERS) {
-    const before = new Set<string>(known?.nfx?.[field] ?? []);
-    for (const url of nfx[field] ?? []) {
+    const before = new Set<string>(known === undefined ? [] : was[field]);
+    for (const url of will[field]) {
       if (before.has(url)) continue;
       added.push(`  ${known === undefined ? '=' : '+'} ${label} ${clip(url)}`);
     }
@@ -252,8 +265,9 @@ function describeNfxPatch(nfx: NfxValue, known: SettingsValue | undefined): stri
  * What to ask before a settings patch. Only the parts that widen exposure are asked about:
  * mints ADDED to the trusted list, an auto top-up switched on or changed, seeding switched ON
  * (the paid seeder, or free videos over NFX), any change to the relay set (they all see the IP
- * and the read/write filters) and servers ADDED to the lists NFX reaches. Removing mints or NFX
- * servers, turning top-ups or seeding off and every other setting pass without a question.
+ * and the read/write filters) and servers NFX would START to reach (`describeNfxPatch`). Removing
+ * mints or NFX servers, turning top-ups or seeding off and every other setting pass without a
+ * question.
  * `known` is the host's current settings; `undefined` (they could not be read) is never taken
  * for an empty baseline: any seeding switch-on, relay set, NFX server, mint list or top-up is
  * asked about.

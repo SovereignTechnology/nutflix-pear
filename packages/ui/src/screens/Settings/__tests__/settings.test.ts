@@ -97,6 +97,11 @@ function enter(el: HTMLElement): void {
   fire(el, new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
 }
 
+/** Leaves the field (React's `onBlur` listens for `focusout`). */
+function blur(el: HTMLElement): void {
+  fire(el, new FocusEvent('focusout', { bubbles: true }));
+}
+
 function section(r: Rendered, title: string): HTMLElement {
   const h = r.all('h2').find((e) => e.textContent === title);
   if (!h) throw new Error(`no section "${title}"`);
@@ -518,6 +523,101 @@ describe('Settings — the amount above which a paid video asks first (contracts
   it('shows the stored amount', async () => {
     const { r } = await ready(adapterWith({}, { confirmPlayAboveSats: 2_500 as never }));
     expect(input(r, '-mints-play-above').value).toBe('2500');
+  });
+
+  it('review round 4: leaving the field while its save is on its way keeps the amount; a failed save keeps it for a retry', async () => {
+    const adapter = adapterWith();
+    const real = adapter.updateSettings.bind(adapter);
+    let fail: (e: Error) => void = () => undefined;
+    const update = vi
+      .spyOn(adapter, 'updateSettings')
+      .mockImplementationOnce(
+        () =>
+          new Promise((_res, rej) => {
+            fail = rej;
+          }),
+      )
+      .mockImplementation(real);
+    const { r } = await ready(adapter);
+    const above = input(r, '-mints-play-above');
+    type(above, '20000');
+    enter(above);
+    await flush();
+    blur(above); // the same amount, still on its way: no second save, the draft stays
+    await flush();
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(above.value).toBe('20000');
+    await act(async () => {
+      fail(new Error('timeout'));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(above.value).toBe('20000');
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('Your amount is kept');
+    enter(above); // the retry
+    await flush();
+    expect(update.mock.calls.map((c) => c[0])).toEqual([
+      { confirmPlayAboveSats: 20_000 },
+      { confirmPlayAboveSats: 20_000 },
+    ]);
+    expect(r.all(`[id="${above.id}-error"]`)).toHaveLength(0);
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(20_000);
+  });
+
+  it('review round 4: an error belongs to its submission: a later save that succeeds clears it, a newer error stays', async () => {
+    const adapter = adapterWith();
+    const real = adapter.updateSettings.bind(adapter);
+    let fail: (e: Error) => void = () => undefined;
+    const update = vi
+      .spyOn(adapter, 'updateSettings')
+      .mockImplementationOnce(
+        () =>
+          new Promise((_res, rej) => {
+            fail = rej;
+          }),
+      )
+      .mockImplementation(real);
+    const { r } = await ready(adapter);
+    const above = input(r, '-mints-play-above');
+    type(above, '20000');
+    enter(above);
+    type(above, '30000');
+    enter(above); // queued behind the first
+    await flush();
+    await act(async () => {
+      fail(new Error('timeout')); // the first fails; then the second is sent, and saved
+      await Promise.resolve();
+    });
+    await flush();
+    expect(update.mock.calls.map((c) => c[0])).toEqual([
+      { confirmPlayAboveSats: 20_000 },
+      { confirmPlayAboveSats: 30_000 },
+    ]);
+    expect(r.all(`[id="${above.id}-error"]`)).toHaveLength(0);
+    expect(above.value).toBe('30000');
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(30_000);
+    // A newer amount that does not parse keeps its error when the save before it succeeds.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((res) => {
+      release = res;
+    });
+    update.mockImplementationOnce(async (p) => {
+      await held;
+      return real(p);
+    });
+    type(above, '40000');
+    enter(above);
+    await flush();
+    type(above, 'lots');
+    enter(above);
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await flush();
+    expect((await adapter.settings()).confirmPlayAboveSats).toBe(40_000);
+    expect(above.value).toBe('lots');
+    expect(r.get(`[id="${above.id}-error"]`).textContent).toContain('whole numbers');
   });
 });
 
