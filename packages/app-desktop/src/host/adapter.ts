@@ -122,7 +122,7 @@ import {
   DEFAULT_NFX_STUN_SERVERS,
   autoTopUpDue,
 } from './settings/settings.js';
-import type { WorkerCall } from './sessions.js';
+import type { OpeningSession, WorkerCall } from './sessions.js';
 import { HostPlaySession, SessionRegistry } from './sessions.js';
 import { buildUnreactDeletion, fetchReactionSummary, ownReactionIds } from './social/reactions.js';
 import type { MoneyPlane } from './money.js';
@@ -1109,6 +1109,22 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     label?: string,
     carry?: { readonly prefetchSeconds: number; readonly paused: boolean },
   ): Promise<HostPlaySession> {
+    // 2026-12 review, round 2: the open is tracked against its page's life (`closeOwner`).
+    const opening = this.sessions.beginOpen(owner);
+    try {
+      return await this.openPaid(opening, owner, videoId, label, carry);
+    } finally {
+      opening.done();
+    }
+  }
+
+  private async openPaid(
+    opening: OpeningSession,
+    owner: number,
+    videoId: NostrEventId,
+    label?: string,
+    carry?: { readonly prefetchSeconds: number; readonly paused: boolean },
+  ): Promise<HostPlaySession> {
     const video = await this.requireVideo(videoId);
     const r =
       label === undefined ? video.renditions[0] : video.renditions.find((x) => x.label === label);
@@ -1133,6 +1149,10 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       );
     } finally {
       slot?.release(); // a no-op once the session took it over
+    }
+    if (opening.gone()) {
+      void plane?.revokeSession(sid);
+      fail('session-closed', 'the page went away while the session opened');
     }
     const prefetchSeconds = carry?.prefetchSeconds ?? this.o.settings.get().prefetchSeconds;
     let res: WorkerMethodTable['play.open'][1];
@@ -1178,13 +1198,19 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
           }),
       },
     );
-    this.sessions.add(session);
     // Fix round 4: revoked once the worker has paid the session's tail (its answer to
     // `play.close`), not when the renderer closes it — a PAY for those blocks needs it. Lane
     // P2-owed-viewer: what it left unpaid (or, unknown, what it had left) stays payable as a tail.
     session.onSettled((unpaid) => {
       void plane?.revokeSession(sid, unpaid);
     });
+    if (opening.gone()) {
+      // The page went away while the worker opened it: nobody holds this session, so it is
+      // closed at once (its tail paid, its slot given back) and never registered.
+      await session.closeAsync();
+      fail('session-closed', 'the page went away while the session opened');
+    }
+    this.sessions.add(session);
     // Main learns the link BEFORE anyone learns the token (HostOut ordering, protocol.ts).
     this.o.mediaLink(token, res.link);
     await this.sessions.pauseOthers(session);

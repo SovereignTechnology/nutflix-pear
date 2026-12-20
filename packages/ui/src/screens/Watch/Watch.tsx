@@ -1613,11 +1613,15 @@ export function Watch({
   }
 
   // The media slot: a plain <video> while a session lives (URL / service-worker sources; an
-  // MSE source is attached by the web shell), the verified poster otherwise.
+  // MSE source is attached by the web shell), the verified poster otherwise. `crossOrigin`: the
+  // captions <track> loads only in CORS mode when its URL is another origin than the page's
+  // (the desktop's `nf-media://img/`, which allows the app origin); same-origin sources (the web
+  // shell's service-worker and `blob:` URLs) are unaffected.
   const mediaNode = live ? (
     <video
       ref={attachVideo}
       className="nf-watch__video"
+      crossOrigin="anonymous"
       src={playSourceUrl(binding.session.source)}
       poster={data.thumbSrc}
       playsInline

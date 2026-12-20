@@ -53,7 +53,9 @@ export interface Harness {
   ev(wc?: FakeWebContents): GateEvent;
 }
 
-export function createHarness(opts: FakeHostOptions & { appWcIds?: number[] } = {}): Harness {
+export function createHarness(
+  opts: FakeHostOptions & { appWcIds?: number[]; settingsAnswerMs?: number } = {},
+): Harness {
   const clock = { now: 1_000_000 };
   const files = new Map<string, FileStat>();
   let seq = 0;
@@ -89,6 +91,7 @@ export function createHarness(opts: FakeHostOptions & { appWcIds?: number[] } = 
     tokens,
     moneyGate,
     isAppWebContents: (id) => appIds.has(id),
+    ...(opts.settingsAnswerMs === undefined ? {} : { settingsAnswerMs: opts.settingsAnswerMs }),
   });
   sink.gate = gate;
   const wc = new FakeWebContents(1);

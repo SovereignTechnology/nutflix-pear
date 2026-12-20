@@ -1577,13 +1577,14 @@ export class Spender {
 
   /**
    * Commit proofs that came in (receive, mint), settling `op` with them. The mint signed these
-   * proofs, but nothing else vouches for them: every proof is DLEQ-checked against the mint's
-   * keyset when the mint advertises NUT-12 (silently skipped otherwise, as everywhere else), and
-   * with the inputs to hand the outputs may never add up to MORE than they (a mint that inflates
-   * its own outputs is broken, not generous — the proofs would not even be its to sign). A bad
-   * answer is refused before a single proof is stored. 2026-12 review: every check fails closed —
-   * a DLEQ check that throws (an amount the keyset has no key for) is a refusal, so is an amount
-   * that is not a positive whole number, and the total comparison cannot pass on NaN.
+   * proofs, but nothing else vouches for them: every proof must name a keyset of the mint's, in
+   * this wallet's unit, and is DLEQ-checked against it when the mint advertises NUT-12 (silently
+   * skipped otherwise, as everywhere else), and with the inputs to hand the outputs may never add
+   * up to MORE than they (a mint that inflates its own outputs is broken, not generous — the
+   * proofs would not even be its to sign). A bad answer is refused before a single proof is
+   * stored. 2026-12 review: every check fails closed — a DLEQ check that throws (an amount the
+   * keyset has no key for) is a refusal, so is an amount that is not a positive whole number, and
+   * the total comparison cannot pass on NaN.
    */
   private async commitIn(
     w: CashuTsWallet,
@@ -1593,17 +1594,22 @@ export class Spender {
     op?: string,
     inputs?: readonly Proof[],
   ): Promise<Sats> {
-    if (supports(w, 12)) {
-      for (const p of fresh) {
-        let keys;
-        try {
-          keys = w.getKeyset(p.id);
-        } catch {
-          throw new WalletError(
-            'bad-mint-response',
-            'an output names a keyset the mint does not have',
-          );
-        }
+    const nut12 = supports(w, 12);
+    for (const p of fresh) {
+      // Membership is checked with or without NUT-12 (2026-12 review, round 2): every output must
+      // name a keyset the mint has, of this wallet's unit (cashu-ts's lookup is cross-unit).
+      let keys;
+      try {
+        keys = w.getKeyset(p.id);
+      } catch {
+        throw new WalletError(
+          'bad-mint-response',
+          'an output names a keyset the mint does not have',
+        );
+      }
+      if (keys.unit !== w.unit)
+        throw new WalletError('bad-mint-response', 'an output names a keyset of another unit');
+      if (nut12) {
         let valid: boolean;
         try {
           // Sync `hasValidDleq`, deprecated in cashu-ts 4.11 for the async `verifyMintSignatures`

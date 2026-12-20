@@ -8,6 +8,8 @@
  * - media only through `nf-media:` (main proxies Range requests to the worker);
  * - no network at all from the page (`connect-src 'none'`), no frames, no plugins, no forms.
  */
+import { APP_ORIGIN } from './schemes.js';
+
 export const CSP_DIRECTIVES = [
   "default-src 'none'",
   "script-src 'self'",
@@ -34,10 +36,15 @@ export const APP_RESPONSE_HEADERS: Readonly<Record<string, string>> = Object.fre
   'cache-control': 'no-store',
 });
 
-/** Headers on every `nf-media:` response (bytes, never documents). */
+/**
+ * Headers on every `nf-media:` response (bytes, never documents). 2026-12 review, round 2: the
+ * app origin, and only it, may read them in CORS mode — the Watch `<video crossorigin>`, its
+ * poster and its captions `<track>` (`schemes.ts`).
+ */
 export const MEDIA_RESPONSE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'x-content-type-options': 'nosniff',
   'cache-control': 'no-store',
+  'access-control-allow-origin': APP_ORIGIN,
   'cross-origin-resource-policy': 'same-origin',
   // Should anything ever render one of these as a document, it gets no script and no origin.
   'content-security-policy': "sandbox; default-src 'none'",

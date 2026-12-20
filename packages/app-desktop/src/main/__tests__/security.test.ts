@@ -233,10 +233,13 @@ describe('permissions', () => {
 });
 
 describe('schemes', () => {
-  it('registers app and nf-media as standard + secure + stream, and nothing more', () => {
+  it('registers app and nf-media as standard + secure + stream (nf-media CORS too), and nothing more', () => {
     expect(privilegedSchemes()).toEqual([
       { scheme: 'app', privileges: { standard: true, secure: true, stream: true } },
-      { scheme: 'nf-media', privileges: { standard: true, secure: true, stream: true } },
+      {
+        scheme: 'nf-media',
+        privileges: { standard: true, secure: true, stream: true, corsEnabled: true },
+      },
     ]);
   });
 

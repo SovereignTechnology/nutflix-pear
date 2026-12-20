@@ -5,10 +5,11 @@
  *   - moves sats out: `wallet.melt`, `seeder.melt`, `nutzap` (`MONEY_METHODS`; a nutzap is also
  *     capped at `MAX_NUTZAP_SATS` — a compromised renderer does not get to ask for absurd amounts);
  *   - widens where money may go: an `updateSettings` patch that adds trusted mints, turns an
- *     auto top-up on (F4/F8), enables seeding, or changes the relays the app talks to; and
- *     `seeder.setEnabled(true)`, the other way to switch seeding on. Each is judged against the
- *     host's CURRENT settings, which the IPC gate reads under its settings turn (`ipc-gate.ts`);
- *     settings it could not read are never taken for empty ones;
+ *     auto top-up on (F4/F8), enables seeding (the paid seeder, or free videos over NFX), changes
+ *     the relays the app talks to, or adds a server NFX reaches; and `seeder.setEnabled(true)`,
+ *     the other way to switch seeding on. Each is judged against the host's CURRENT settings,
+ *     which the IPC gate reads under its settings turn (`ipc-gate.ts`); settings it could not
+ *     read are never taken for empty ones;
  *   - reads a file: `studio.probe`, naming it the way `studio.upload` does (F7 — a compromised
  *     renderer PROCESS can mint a token for any path it knows, so ffprobe is not run unasked);
  *   - publishes a file: `studio.upload`, naming the file main resolved from the SE-1 token (F7 —
@@ -194,13 +195,66 @@ export function describeMoneyCall(req: MoneyRequest): GateDecision {
 const SEEDING_LINE =
   'Seed videos to other viewers from this device: it spends your disk (up to the configured cap) and your upload bandwidth, and your IP address is visible to peers you send blocks to.';
 
+const NFX_SEEDING_LINE =
+  'Seed free videos over NFX: the free videos you published, watched or downloaded are served from this device to other viewers. It spends your upload bandwidth, and your IP address is visible to the peers and relays that reach you.';
+
+type NfxValue = NonNullable<SettingsValue['nfx']>;
+
+/** Free videos are seeded over NFX (contracts v21, as the host reads it: `seed` absent = on). */
+function nfxSeeds(nfx: NfxValue | undefined): boolean {
+  return nfx?.enabled === true && nfx.seed !== false;
+}
+
+/**
+ * The servers NFX reaches, each of which sees the IP address (round 2 of the 2026-12 review):
+ * scoped relays (beacons go there, the catalogue reads there), iroh relays (named in beacons,
+ * carry connections), WebRTC signalling relays (learn which videos are seeded or watched) and
+ * STUN servers. A list left out of `nfx` is the shell's own default, never a page's choice.
+ */
+const NFX_SERVERS = [
+  ['scopedRelays', 'beacon relay'],
+  ['irohRelays', 'iroh relay'],
+  ['meshRelays', 'signalling relay'],
+  ['stunServers', 'STUN server'],
+] as const;
+
+/**
+ * NFX lines for a patch whose `nfx` replaces the whole of `Settings.nfx` (the host merges
+ * settings one top-level key at a time): free-video seeding switched on, and servers added to
+ * any of the lists NFX reaches. `known` undefined: every server the patch lists is named.
+ */
+function describeNfxPatch(nfx: NfxValue, known: SettingsValue | undefined): string[] {
+  const lines: string[] = [];
+  if (nfxSeeds(nfx) && (known === undefined || !nfxSeeds(known.nfx))) lines.push(NFX_SEEDING_LINE);
+  const added: string[] = [];
+  for (const [field, label] of NFX_SERVERS) {
+    const before = new Set<string>(known?.nfx?.[field] ?? []);
+    for (const url of nfx[field] ?? []) {
+      if (before.has(url)) continue;
+      added.push(`  ${known === undefined ? '=' : '+'} ${label} ${clip(url)}`);
+    }
+  }
+  if (added.length > 0) {
+    const head =
+      known === undefined
+        ? 'Set the servers NFX reaches (the current lists could not be read)'
+        : 'Let NFX reach more servers';
+    lines.push(
+      `${head} — each one sees your IP address, and the relays learn which videos you seed or watch:\n${added.join('\n')}`,
+    );
+  }
+  return lines;
+}
+
 /**
  * What to ask before a settings patch. Only the parts that widen exposure are asked about:
- * mints ADDED to the trusted list, an auto top-up switched on or changed, seeding switched ON,
- * and any change to the relay set (they all see the IP and the read/write filters). Removing
- * mints, turning top-ups or seeding off and every other setting pass without a question.
+ * mints ADDED to the trusted list, an auto top-up switched on or changed, seeding switched ON
+ * (the paid seeder, or free videos over NFX), any change to the relay set (they all see the IP
+ * and the read/write filters) and servers ADDED to the lists NFX reaches. Removing mints or NFX
+ * servers, turning top-ups or seeding off and every other setting pass without a question.
  * `known` is the host's current settings; `undefined` (they could not be read) is never taken
- * for an empty baseline: any seeding switch-on, relay set, mint list or top-up is asked about.
+ * for an empty baseline: any seeding switch-on, relay set, NFX server, mint list or top-up is
+ * asked about.
  */
 export function describeSettingsPatch(
   patch: SettingsPatch,
@@ -209,6 +263,7 @@ export function describeSettingsPatch(
   const lines: string[] = [];
   let money = false;
   if (patch.seeding?.enabled === true && known?.seeding.enabled !== true) lines.push(SEEDING_LINE);
+  if (patch.nfx !== undefined) lines.push(...describeNfxPatch(patch.nfx, known));
   if (patch.relays !== undefined) {
     const key = (r: {
       readonly url: string;

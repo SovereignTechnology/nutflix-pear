@@ -124,7 +124,10 @@ These are known limits of the released app, not bugs awaiting a report:
   Recovery, is the second line: it rebuilds the ecash issued under it — what came in after the
   backup was set up, and the earlier balance once its one-time reissue has run — from each mint
   that supports NUT-09 restore, even when the relays or the key are gone. Ecash from before the
-  backup was finished, and ecash at a mint without NUT-09, are not covered. The phrase also has
+  backup was finished, and ecash at a mint without NUT-09, are not covered. The phrase does not
+  name the mints: a restore scans the mints the new wallet lists and those you type into the
+  restore window, so write down the addresses of the mints you hold sats at alongside the phrase,
+  for a device that starts with neither your key nor your relays. The phrase also has
   an encrypted copy on your relays (kind 30078, NIP-44 to yourself): the Nostr key and those
   relays bring it back on a new device. Losing the device, the phrase and the key together loses
   the funds — there is no server-side recovery and no support path that can restore them.

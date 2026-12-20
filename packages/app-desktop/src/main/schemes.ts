@@ -2,7 +2,11 @@
  * The two privileged schemes (design §1, §3) and the app origin. `registerSchemesAsPrivileged`
  * must run before `app.ready`; both schemes are standard (real origins, relative URLs, dot
  * segments canonicalised), secure (a secure context, like https) and stream (range requests
- * for `<video>`). Neither bypasses CSP, enables CORS, the fetch API or service workers.
+ * for `<video>`). `nf-media` is also CORS-enabled (2026-12 review, round 2): the Watch `<video>`
+ * is `crossorigin`, so its captions `<track>` — an `nf-media://img/` URL, another origin than
+ * the page — can load, and every `nf-media:` answer allows the app origin and no other
+ * (`MEDIA_RESPONSE_HEADERS`). Neither bypasses CSP or enables the fetch API or service workers;
+ * the page's `connect-src 'none'` still forbids it any fetch.
  */
 import type { CustomScheme } from 'electron';
 
@@ -22,7 +26,10 @@ export const MEDIA_SCHEME = 'nf-media';
 export function privilegedSchemes(): CustomScheme[] {
   return [
     { scheme: APP_SCHEME, privileges: { standard: true, secure: true, stream: true } },
-    { scheme: MEDIA_SCHEME, privileges: { standard: true, secure: true, stream: true } },
+    {
+      scheme: MEDIA_SCHEME,
+      privileges: { standard: true, secure: true, stream: true, corsEnabled: true },
+    },
   ];
 }
 

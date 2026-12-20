@@ -352,6 +352,52 @@ describe('the paid-session cap through the host (2026-12 audit, #191)', () => {
     // A refused open (a quality switch at the cap goes the same way) pauses nothing.
     expect(w.r.worker().calls('play.pause')).toHaveLength(pauses);
   }, 30_000);
+
+  it('round 2: an open whose page goes away before the worker answers is closed at once, never registered, and gives its slot back', async () => {
+    let hold = true;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((res) => {
+      release = res;
+    });
+    let reached: () => void = () => undefined;
+    const atWorker = new Promise<void>((res) => {
+      reached = res;
+    });
+    const w = await world({
+      worker: {
+        handlers: {
+          'play.open': async (a) => {
+            if (hold) {
+              hold = false;
+              reached();
+              await held;
+            }
+            return {
+              key: a.rendition.hyper.core,
+              link: `http://127.0.0.1:45000/${'t'.repeat(64)}/${a.sid}`,
+            };
+          },
+        },
+      },
+    });
+    r = w.r;
+    const late = invoke(w.r, 'play', [w.atSource.id]);
+    await atWorker;
+    w.r.host.handle({ kind: 'wc-gone', wc: 5 }); // the page is gone while the worker opens
+    release();
+    const res = await late;
+    expect(!res.ok && res.error.code).toBe('session-closed');
+    const sid = (w.r.worker().calls('play.open')[0] as { readonly sid: string }).sid;
+    expect(
+      (w.r.worker().calls('play.close') as { readonly sid: string }[]).map((c) => c.sid),
+    ).toEqual([sid]);
+    expect(w.r.host.adapter.sessions.all().map((s) => s.sid)).not.toContain(sid);
+    // Its slot is free again: the cap still admits as many plays as ever, and no more.
+    for (let i = 0; i < MAX_OPEN_SESSIONS; i++)
+      expect((await invoke(w.r, 'play', [w.atSource.id])).ok).toBe(true);
+    const over = await invoke(w.r, 'play', [w.atSource.id]);
+    expect(!over.ok && over.error.code).toBe('rate-limited');
+  }, 30_000);
 });
 
 describe('auto top-up follows payments, not balance events (issue #2, review finding 1)', () => {

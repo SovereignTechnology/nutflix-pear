@@ -37,6 +37,8 @@ export type LogEvent =
   | 'host.message-dropped'
   | 'host.post-failed'
   | 'gate.refused'
+  // 2026-12 review, round 2: a settings change the host has not answered in time.
+  | 'gate.settings-overdue'
   | 'media.link-dropped'
   | 'media.proxy-failed'
   | 'image.timeout'

@@ -292,6 +292,76 @@ describe('2026-12 review: settings judged against what is known, never against n
   });
 });
 
+describe('2026-12 review, round 2: NFX seeding and the servers NFX reaches', () => {
+  const nfxOff = { enabled: false, network: 'nfx:testnet:1', scopedRelays: [] };
+  /** The host's settings with `nfx` (absent: never set), and a patch that replaces `nfx`. */
+  const known = (nfx?: object): never =>
+    ({ ...SETTINGS, ...(nfx === undefined ? {} : { nfx }) }) as never;
+  const patch = (nfx: object): never => ({ nfx }) as never;
+  const detail = (d: ReturnType<typeof describeSettingsPatch>): string =>
+    d.kind === 'ask' ? d.prompt.detail : '';
+  const ALLOW = { kind: 'allow' };
+
+  it('free-video seeding switched on is asked: NFX on with `seed` absent counts as on', () => {
+    for (const on of [
+      { ...nfxOff, enabled: true },
+      { ...nfxOff, enabled: true, seed: true },
+    ]) {
+      for (const was of [
+        known(),
+        known(nfxOff),
+        known({ ...nfxOff, enabled: true, seed: false }),
+        undefined, // settings that could not be read
+      ])
+        expect(detail(describeSettingsPatch(patch(on), was))).toContain('Seed free videos');
+      // Already seeding: nothing to ask.
+      expect(describeSettingsPatch(patch(on), known({ ...nfxOff, enabled: true }))).toEqual(ALLOW);
+    }
+    // Off, or on with seeding off: never asked; the paid seeder's switch is its own question.
+    expect(describeSettingsPatch(patch(nfxOff), known())).toEqual(ALLOW);
+    expect(
+      describeSettingsPatch(patch({ ...nfxOff, enabled: true, seed: false }), known()),
+    ).toEqual(ALLOW);
+    expect(describeSettingsPatch(patch(nfxOff), known({ ...nfxOff, enabled: true }))).toEqual(
+      ALLOW,
+    );
+  });
+
+  it('a server added to any list NFX reaches is asked and named; removals and defaults are not', () => {
+    const base = { ...nfxOff, enabled: true, seed: false };
+    const lists = [
+      ['scopedRelays', 'wss://scoped.example.com', 'beacon relay'],
+      ['irohRelays', 'https://iroh.example.com/', 'iroh relay'],
+      ['meshRelays', 'wss://mesh.example.com', 'signalling relay'],
+      ['stunServers', 'stun.example.com:3478', 'STUN server'],
+    ] as const;
+    for (const [field, url, label] of lists) {
+      const one = { ...base, [field]: [url] };
+      const none = { ...base, [field]: [] };
+      const added = detail(describeSettingsPatch(patch(one), known(base)));
+      expect(added).toContain('Let NFX reach more servers');
+      expect(added).toContain(`+ ${label} ${url}`);
+      // The same list again, or a shorter one: no question.
+      expect(describeSettingsPatch(patch(one), known(one))).toEqual(ALLOW);
+      expect(describeSettingsPatch(patch(none), known(one))).toEqual(ALLOW);
+      // Settings that could not be read: every listed server is named.
+      const unread = detail(describeSettingsPatch(patch(one), undefined));
+      expect(unread).toContain('could not be read');
+      expect(unread).toContain(`= ${label} ${url}`);
+    }
+    // A list left out is the shell's own default: never a page's server.
+    expect(describeSettingsPatch(patch(base), known(base))).toEqual(ALLOW);
+    // Both questions in one prompt, not titled as a wallet one.
+    const both = describeSettingsPatch(
+      patch({ ...nfxOff, enabled: true, scopedRelays: ['wss://s.example.com'] }),
+      known(),
+    );
+    expect(both).toMatchObject({ kind: 'ask', prompt: { title: 'Settings' } });
+    expect(detail(both)).toContain('Seed free videos');
+    expect(detail(both)).toContain('+ beacon relay wss://s.example.com');
+  });
+});
+
 describe('describeUpload (F7)', () => {
   it('names the file main resolved, strips control and bidi-override characters, bounds the length', () => {
     const d = describeUpload({ name: 'holiday‮gpj.exe\u0007', size: 3 * 1024 * 1024 });

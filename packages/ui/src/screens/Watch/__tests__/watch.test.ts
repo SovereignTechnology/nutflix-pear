@@ -390,6 +390,18 @@ describe('Watch — mini-player handshake', () => {
   });
 });
 
+describe('Watch — the media element', () => {
+  // 2026-12 review, round 2: a captions <track> of another origin than the page (the desktop's
+  // `nf-media://img/`) loads only in CORS mode.
+  it('the playing <video> is crossorigin="anonymous"', async () => {
+    const { r } = mount(new MockNetworkAdapter());
+    keep(r);
+    await flush();
+    await pressPlay(r);
+    expect(r.get('video').getAttribute('crossorigin')).toBe('anonymous');
+  });
+});
+
 describe('Watch — autoplay next', () => {
   it('counts down with the next video’s price; Cancel stops it', async () => {
     vi.useFakeTimers();
