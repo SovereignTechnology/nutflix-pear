@@ -347,11 +347,16 @@ export class WebNetworkAdapter implements NetworkAdapter {
     if (video === null) fail('not-found', 'no such free NFX video');
     const now = (): number => this.#now();
     // Live beacons (NFX-04: never stored): wait until a seeder names an origin this page can
-    // use, at most one republish interval, then take what came.
+    // use, at most one republish interval, then take what came. With HTTPS off no origin is
+    // asked for anything (nutflix #142), so any seeder's beacon ends the wait: its peers are
+    // found in the mesh, by room, and a beacon carries nothing for that.
     const events: readonly NostrEvent[] = await this.#beacons.wait(
       video,
       this.#beaconRelays(),
-      (evs) => beaconEndpoints(video, evs, now()).reachable > 0,
+      (evs) => {
+        const seen = beaconEndpoints(video, evs, now());
+        return (this.#peersOnly() ? seen.seeders : seen.reachable) > 0;
+      },
       this.#o.beaconWaitMs ?? NFX_BEACON_WAIT_MS,
     );
     const found = beaconEndpoints(video, events, now());

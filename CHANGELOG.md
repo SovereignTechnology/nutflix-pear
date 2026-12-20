@@ -61,9 +61,11 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   and the init segments came from an HTTPS origin only. They are now asked of peers first, over a
   second data channel, and of an origin when no peer sends them within 4 s. With "No HTTPS" on no
   origin is asked for them either: such a play starts once a peer has sent them, says "Waiting
-  for peers…" until then, and starts from an origin as soon as the switch is turned off. Stats
-  for nerds lists those files as a source of their own. Only nutflixd serves them so far, from
-  nutflix #142 on (after its 0.1.5); the desktop app serves segments only.
+  for peers…" until then, and starts from an origin as soon as the switch is turned off. Such a
+  play also no longer waits, up to 62 s, for a seeder whose beacon names an HTTPS origin: any
+  seeder's beacon lets it go on. Stats for nerds lists those files as a source of their own. Only
+  nutflixd serves them so far, from nutflix #142 on (after its 0.1.5); the desktop app serves
+  segments only.
 - **The desktop app keeps a web viewer whose page opens that second channel.** Its WebRTC helper
   dropped any peer that opened a second data channel. It now closes one labelled `nfx-files/1`,
   since it serves no start-up files, and keeps the connection. Desktop 0.1.4 and earlier drop

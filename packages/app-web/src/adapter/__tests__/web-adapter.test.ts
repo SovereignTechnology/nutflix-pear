@@ -755,6 +755,45 @@ describe('playNfx: beacons → endpoints → nfx’s player', () => {
     ]);
   });
 
+  it('nutflix #142: with No HTTPS on, a seeder that names no origin ends the wait for beacons', async () => {
+    const r = make({ beaconWaitMs: 60_000 });
+    const { addr } = await playable(r);
+    const nfx = (await r.adapter.settings()).nfx;
+    if (nfx === undefined) throw new Error('no nfx settings');
+    await r.adapter.updateSettings({ nfx: { ...nfx, peersOnly: true } });
+    const pending = r.adapter.playNfx(addr);
+    await tick(20);
+    // No origin is asked for anything, so there is none to wait for: a seeder is online.
+    put(r.relays, [SCOPED], beacon(new Key(), addr, [webrtc('wss://bridge.example/a')]));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const session = await Promise.race([
+      pending,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(resolve, 2_000, null);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (session === null) throw new Error('the play still waits for a beacon naming an origin');
+    if (session.source.kind !== 'element') throw new Error('not an element source');
+    session.source.attach(document.createElement('video'));
+    await tick();
+    expect(r.player.last.options.segmentSource).toBe('peers-only');
+    // Only this site's own origin is known, for when the viewer switches HTTPS back on.
+    expect(r.player.last.options.origins).toEqual([WEB_FALLBACK_ORIGIN]);
+    await session.close();
+  });
+
+  it('nutflix #142: with No HTTPS on and no beacon at all, the play is still no-seeders', async () => {
+    const r = make({ beaconWaitMs: 50 });
+    const { addr } = await playable(r);
+    const nfx = (await r.adapter.settings()).nfx;
+    if (nfx === undefined) throw new Error('no nfx settings');
+    await r.adapter.updateSettings({ nfx: { ...nfx, peersOnly: true } });
+    const e = await rejection(r.adapter.playNfx(addr));
+    expect(e.code).toBe('no-seeders');
+    expect(r.adapter.openSessions).toBe(0);
+  });
+
   it('no free beacon for this address: no-seeders (a paid one, another creator’s, another video’s)', async () => {
     const r = make({ beaconWaitMs: 50 });
     const { addr } = await playable(r);
