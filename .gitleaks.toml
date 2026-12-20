@@ -1,0 +1,37 @@
+# gitleaks config: the default rules plus named exceptions (repo-scan 2026-12, R-15).
+# Each allowlist names its rule AND its exact files, anchored at the repo root, so a real secret
+# anywhere else, or another rule's hit in these files, still fails the scan.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "copies of public specs and their example values: NIP-44, NIP-60, NUT-00, NUT-03, the NUT-13 test vectors"
+targetRules = ["generic-api-key"]
+paths = ['''^docs/vendor/(NIP-44|NIP-60|NUT-00|NUT-03|NUT-13-tests)\.md$''']
+
+[[allowlists]]
+description = "the NFX mesh-signal test vectors (keys under secret_keys_DO_NOT_USE, NIP-44 reference conversation keys), copied from nutflix"
+targetRules = ["generic-api-key"]
+paths = ['''^docs/vendor/nfx-test-vectors/mesh-signal\.json$''']
+
+[[allowlists]]
+description = "test fixtures: fake media-link tokens, a sample Cashu token, a public keyset id"
+targetRules = ["generic-api-key"]
+paths = [
+  '''^packages/app-desktop/src/main/__tests__/(host-link|main-wiring|media)\.test\.ts$''',
+  '''^packages/app-desktop/src/worker/__tests__/hygiene\.test\.ts$''',
+  '''^packages/core/src/wallet/__tests__/seed\.test\.ts$''',
+]
+
+[[allowlists]]
+description = "dev-only DLEQ self-check: public NUT-12 vectors from core's TestMint under a .invalid mint URL"
+targetRules = ["generic-api-key"]
+paths = ['''^packages/app-desktop/src/worker/dev/dleq-selfcheck\.ts$''']
+
+[[allowlists]]
+description = "a doc comment that names the file nip60-wallet.ts, read as a value; only that value in that file"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^packages/core/src/wallet/nip60-journal\.ts$''']
+regexes = ['''^nip60-wallet\.ts$''']
