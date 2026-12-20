@@ -3,14 +3,20 @@
  * player started stopped on detach and close, the player's refusal kept, renditions from its
  * levels by their rendition ids, and what the play allows handed to the player (pear #97).
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { MediaElementLike, NfxAddress } from '@sovit/core';
 
 import { FakeNfxPlayer } from '../../__tests__/support/fake-nfx-lib.js';
 import { tick } from '../../__tests__/support/nfx.js';
 import { WebAdapterError } from '../../errors.js';
-import { WEB_MAX_PLAY_PROBLEMS, WebNfxSession, originSource, problemOf } from '../session.js';
+import {
+  START_WAIT_NOTICE_MS,
+  WEB_MAX_PLAY_PROBLEMS,
+  WebNfxSession,
+  originSource,
+  problemOf,
+} from '../session.js';
 
 const ADDR = `38504:${'a'.repeat(64)}:nfx:testnet:1:v` as NfxAddress;
 
@@ -495,6 +501,152 @@ describe('WebNfxSession', () => {
     }
   });
 
+  it('nutflix #142: a player that opens with HTTPS off waits for peers, and the play says so until it opens', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const player = new FakeNfxPlayer();
+      const s = switchable(player, []);
+      let told = 0;
+      s.onChange(() => {
+        told += 1;
+      });
+      let open = (): void => undefined;
+      player.hold = new Promise((resolve) => {
+        open = resolve;
+      });
+      // Peers first: an origin starts the play when no peer does, so nothing is said.
+      const detach = attach(s, document.createElement('video'));
+      await vi.advanceTimersByTimeAsync(START_WAIT_NOTICE_MS * 2);
+      expect(player.last.options.segmentSource).toBe('peers-then-https');
+      expect(s.waiting).toBeNull();
+      detach();
+
+      // HTTPS off: no origin is asked for the files the video starts with, so the player opens
+      // only once a peer has sent them.
+      await s.setPeersOnly?.(true);
+      told = 0;
+      attach(s, document.createElement('video'));
+      await vi.advanceTimersByTimeAsync(START_WAIT_NOTICE_MS - 1);
+      expect(player.last.options.segmentSource).toBe('peers-only');
+      expect(s.waiting).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(s.waiting).toBe('no-peer');
+      expect(told).toBe(1);
+      // It opens: what it waits for from then on is the player's to say.
+      open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(s.waiting).toBeNull();
+      expect(told).toBe(2);
+      expect(s.error).toBeNull();
+      player.last.session.emit({ type: 'waiting', reason: 'slow', peers: 1 });
+      expect(s.waiting).toBe('slow');
+      await s.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('nutflix #142: while the player opens, the stats already say where the segments come from', async () => {
+    const player = new FakeNfxPlayer();
+    const s = switchable(player, []);
+    expect(await s.stats()).toEqual({ sources: [], transport: { source: 'peers-then-https' } });
+    await s.setPeersOnly?.(true);
+    let open = (): void => undefined;
+    player.hold = new Promise((resolve) => {
+      open = resolve;
+    });
+    attach(s, document.createElement('video'));
+    await tick();
+    // Stats for nerds draws its switch from this: on, with HTTPS off, before any peer came.
+    expect(await s.stats()).toEqual({ sources: [], transport: { source: 'peers-only' } });
+    open();
+    await tick();
+    // Open: the player's own numbers from here on (this fake's have no mesh).
+    expect((await s.stats()).transport).toBeUndefined();
+    await s.close();
+    expect(await s.stats()).toEqual({ sources: [] });
+    // A play without the switch says nothing of it.
+    const plain = session(new FakeNfxPlayer()).s;
+    expect(await plain.stats()).toEqual({ sources: [] });
+  });
+
+  it('nutflix #142: a player that opens in time, or fails, leaves no notice of waiting', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const player = new FakeNfxPlayer();
+      const s = switchable(player, []);
+      await s.setPeersOnly?.(true);
+      // Opened before the notice was due: none comes later.
+      attach(s, document.createElement('video'));
+      await vi.advanceTimersByTimeAsync(START_WAIT_NOTICE_MS * 2);
+      expect(player.opens).toHaveLength(1);
+      expect(s.waiting).toBeNull();
+      // One that waited and then failed (its browser's WebRTC is blocked, say) is a stop.
+      let fail = (): void => undefined;
+      player.hold = new Promise((_, reject) => {
+        fail = (): void => {
+          reject(new Error('nfx: peers only, and this browser’s WebRTC is blocked'));
+        };
+      });
+      attach(s, document.createElement('video'));
+      await vi.advanceTimersByTimeAsync(START_WAIT_NOTICE_MS);
+      expect(s.waiting).toBe('no-peer');
+      fail();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(s.waiting).toBeNull();
+      expect(s.error).toBe('nfx: peers only, and this browser’s WebRTC is blocked');
+      await s.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('nutflix #142: HTTPS switched back on while such a player opens: it is given up, and one opens with peers first', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const player = new FakeNfxPlayer();
+      const kept: boolean[] = [];
+      const s = switchable(player, kept);
+      await s.setPeersOnly?.(true);
+      let open = (): void => undefined;
+      player.hold = new Promise((resolve) => {
+        open = resolve;
+      });
+      const el = document.createElement('video');
+      attach(s, el);
+      await vi.advanceTimersByTimeAsync(START_WAIT_NOTICE_MS);
+      const waited = player.last;
+      expect(waited.options.segmentSource).toBe('peers-only');
+      expect(s.waiting).toBe('no-peer');
+
+      player.hold = null;
+      await s.setPeersOnly?.(false);
+      expect(kept).toEqual([true, false]);
+      // The notice went with the player that waited, which was told to stop.
+      expect(s.waiting).toBeNull();
+      expect(waited.options.signal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(player.opens).toHaveLength(2);
+      expect(player.last.el).toBe(el);
+      expect(player.last.options.segmentSource).toBe('peers-then-https');
+      expect(player.last.options.signal?.aborted).toBe(false);
+      // Should the first one open after all, it is destroyed, and what it says is not heard.
+      open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waited.session.destroyed).toBe(1);
+      waited.session.emit({ type: 'waiting', reason: 'no-peer', peers: 0 });
+      expect(s.waiting).toBeNull();
+      expect(player.last.session.destroyed).toBe(0);
+      // Open: a switch from here on goes to the player, as before.
+      await s.setPeersOnly?.(true);
+      expect(player.opens).toHaveLength(2);
+      expect(player.last.session.segmentSources).toEqual(['peers-only']);
+      await s.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('v20: no switch without a mesh, or without a segment source to switch', () => {
     const player = new FakeNfxPlayer();
     const base = {
@@ -573,5 +725,22 @@ describe('WebNfxSession', () => {
       message: 'Refused o.example/…/abc.m4s from an origin: not on the hash list',
     });
     expect(problemOf({ type: 'log', message: 'levels: 360p 720p' })).toBeNull();
+  });
+
+  it('nutflix #142: the library’s keep event is no problem and changes nothing', async () => {
+    const player = new FakeNfxPlayer();
+    const { s } = session(player);
+    let told = 0;
+    s.onChange(() => {
+      told += 1;
+    });
+    attach(s, document.createElement('video'));
+    await tick();
+    // This client passes no keep store, so the library never sends it; were it to, nothing shows.
+    expect(Object.hasOwn(player.last.options, 'keep')).toBe(false);
+    player.last.session.emit({ type: 'keep', state: 'failed', why: 'the store could not be read' });
+    expect(problemOf({ type: 'keep', state: 'keeping' })).toBeNull();
+    expect(s.problems).toEqual([]);
+    expect(told).toBe(0);
   });
 });

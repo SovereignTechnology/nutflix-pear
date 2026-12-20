@@ -1,13 +1,16 @@
 # The iroh helper's WebRTC side (ADR 0023, #89) against a real browser: headless Chromium (its
 # sandbox on) running nfx's web player library, the tar packages/app-web/nfx-web.lock pins, with
-# nfxd built from the same nfx commit. crates/iroh-helper/e2e/browser.e2e.ts has the two cases:
-#   seed   the helper serves a rendition from nfxd's store and answers the browser's offers; the
+# nutflixd built from the same nfx commit. crates/iroh-helper/e2e/browser.e2e.ts has the two cases:
+#   seed   the helper serves a rendition from nutflixd's store and answers the browser's offers; the
 #          browser's origin refuses every segment once playback has started, and playback must go
-#          on, nothing rejected (so the bytes came from the helper);
+#          on, nothing rejected (so the bytes came from the helper). Before that the page opens a
+#          second data channel labelled `nfx-files/1` on that connection, as the library does
+#          with Nostr signaling and segments from peers first (nutflix #142): the helper must
+#          close it and keep the connection;
 #   fetch  the helper offers to the same browser and fetches every segment it announces, each
 #          one's sha256 the one its playlist names.
-# Signaling goes through nfxd's embedded tracker, the only signaling today's player speaks; the
-# tracker client is the test's own and never ships (ADR 0023 §3). nfxd runs without --bridge, so
+# Signaling goes through nutflixd's embedded tracker, the only signaling today's player speaks; the
+# tracker client is the test's own and never ships (ADR 0023 §3). nutflixd runs without --bridge, so
 # the helper is the only native WebRTC peer. Everything runs on 127.0.0.1 with throwaway keys and
 # a generated clip: nothing here is a server for anyone but the run's own browser.
 #
@@ -115,12 +118,12 @@ jobs:
           key: helper-webrtc-${{ steps.lock.outputs.RUST_VERSION }}-${{ steps.lock.outputs.NFX_COMMIT }}-${{ hashFiles('crates/iroh-helper/Cargo.lock') }}
           restore-keys: |
             helper-webrtc-${{ steps.lock.outputs.RUST_VERSION }}-${{ steps.lock.outputs.NFX_COMMIT }}-
-      - name: nfxd and nfx-package (debug builds, as nfx's own e2e uses them)
+      - name: nutflixd and nutflix-package (debug builds, as nfx's own e2e uses them)
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path "$RUNNER_TEMP/nfx/crates/Cargo.toml" -p nfxd -p nfx-media --bins
+          cargo build --locked --manifest-path "$RUNNER_TEMP/nfx/crates/Cargo.toml" -p nutflixd -p nfx-media --bins
           mkdir -p "$RUNNER_TEMP/bin"
-          install -m 0755 "$RUNNER_TEMP/nfx/crates/target/debug/nfxd" "$RUNNER_TEMP/nfx/crates/target/debug/nfx-package" "$RUNNER_TEMP/bin/"
+          install -m 0755 "$RUNNER_TEMP/nfx/crates/target/debug/nutflixd" "$RUNNER_TEMP/nfx/crates/target/debug/nutflix-package" "$RUNNER_TEMP/bin/"
       - name: the iroh helper (this checkout, --locked)
         working-directory: crates/iroh-helper
         run: |

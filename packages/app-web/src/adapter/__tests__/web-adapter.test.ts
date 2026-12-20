@@ -38,6 +38,7 @@ import {
   type Rig,
 } from '../../__tests__/support/nfx.js';
 import { WebAdapterError } from '../../errors.js';
+import type { NfxOpenOptions } from '../../nfx-lib.js';
 import { WEB_FALLBACK_ORIGIN, WEB_MESH_RELAYS } from '../../settings/defaults.js';
 import type { FetchFn } from '../http.js';
 import { AUTO_RENDITION, WebNfxSession } from '../session.js';
@@ -649,6 +650,51 @@ describe('playNfx: beacons → endpoints → nfx’s player', () => {
     expect(r.player.last.session.segmentSources).toEqual(['peers-then-https']);
     expect('peersOnly' in ((await r.adapter.settings()).nfx ?? {})).toBe(false);
     await second.close();
+  });
+
+  it('nutflix #142: with No HTTPS on the hash list is not read from an origin, whatever the seeders hold', async () => {
+    const asked: string[] = [];
+    const fetchFn: FetchFn = (url) => {
+      asked.push(url);
+      return Promise.resolve(new Response('no', { status: 404 }));
+    };
+    const r = make({ fetch: fetchFn });
+    const { addr } = await playable(r);
+    // Two seeders that hold different renditions: off, the hash list is read to pick among them.
+    put(
+      r.relays,
+      [SCOPED],
+      beacon(new Key(), addr, [{ ...https('https://seed-1.example/o'), renditions: ['360p'] }]),
+      beacon(new Key(), addr, [
+        { ...https('https://seed-2.example/o'), renditions: ['360p', '720p'] },
+      ]),
+    );
+    const open = async (): Promise<NfxOpenOptions> => {
+      const s = await r.adapter.playNfx(addr);
+      if (s.source.kind !== 'element') throw new Error('not an element source');
+      s.source.attach(document.createElement('video'));
+      await tick();
+      const { options } = r.player.last;
+      await s.close();
+      return options;
+    };
+    const first = await open();
+    expect(first.segmentSource).toBe('peers-then-https');
+    expect(asked.length).toBeGreaterThan(0);
+    // Only the hash list was asked for, of the play's origins.
+    expect(asked.every((u) => /^https:\/\/[a-z0-9.-]+\/o\/[0-9a-f]{64}$/.test(u))).toBe(true);
+
+    const nfx = (await r.adapter.settings()).nfx;
+    if (nfx === undefined) throw new Error('no nfx settings');
+    await r.adapter.updateSettings({ nfx: { ...nfx, peersOnly: true } });
+    asked.length = 0;
+    const second = await open();
+    expect(second.segmentSource).toBe('peers-only');
+    // Nothing was fetched, and the player is left to offer what its peers hold.
+    expect(asked).toEqual([]);
+    expect(second.renditions).toBeUndefined();
+    // The origins are still handed over: they serve again once the viewer switches HTTPS back.
+    expect(second.origins).toEqual(first.origins);
   });
 
   it('v20: No HTTPS the browser refused to save holds for later plays, until a save', async () => {

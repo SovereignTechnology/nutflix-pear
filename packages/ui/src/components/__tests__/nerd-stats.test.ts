@@ -272,9 +272,12 @@ describe('stats for nerds: the No HTTPS switch (v20)', () => {
     mounted = render(panel({ on: true, onChange: (on) => asked.push(on) }));
     const on = mounted.get('[data-testid="nerd-peers-only"]') as HTMLInputElement;
     expect(on.checked).toBe(true);
-    expect(mounted.get('.nf-nerd__live [data-testid="nerd-https-off"]').textContent).toContain(
-      'HTTPS is off: the video comes from peers only',
-    );
+    const banner = mounted.get('.nf-nerd__live [data-testid="nerd-https-off"]').textContent;
+    expect(banner).toContain('HTTPS is off: the video comes from peers only');
+    // Nutflix #142: the start of a video comes from peers too, so nothing is said to still
+    // load over HTTPS.
+    expect(banner).toContain('the few small files each video starts with too');
+    expect(mounted.container.innerHTML).not.toContain('still loads');
     click(on);
     expect(asked).toEqual([true, false]);
   });

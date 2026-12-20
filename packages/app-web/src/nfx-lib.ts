@@ -53,12 +53,30 @@ export type NfxPlayerEvent =
   | { readonly type: 'resumed' }
   /** A segment came over HTTPS although peers come first. */
   | { readonly type: 'rescue'; readonly url: string }
+  /**
+   * Keeping what is watched (the library's `OpenCommon.keep`, NFX-18) changed state. This client
+   * passes no keep store, so the library never sends it here; the type names it because the
+   * library's `PlayerEvent` does.
+   */
+  | {
+      readonly type: 'keep';
+      readonly state: 'waiting' | 'keeping' | 'full' | 'failed' | 'removed';
+      readonly why?: string;
+    }
   | { readonly type: 'error'; readonly message: string };
 
 /**
- * Where a session with a mesh takes its media segments from (the library's `SegmentSource`, nfx
- * decision 0109): peers first with HTTPS as a rescue, peers only, or HTTPS first (the library's
- * default). The hash list, playlists and init segments come from an origin under all three.
+ * Where a session with a mesh takes its files from (the library's `SegmentSource`, nfx decisions
+ * 0109 and 0112): peers first with HTTPS as a rescue, peers only, or HTTPS first (the library's
+ * default). Media segments travel between peers as before. Since nutflix #142 the start-up files
+ * (the hash list, playlists and init segments) follow the same choice, over the file channel
+ * (NFX-10 §6.10), in a session with Nostr `signaling`:
+ *
+ * - `peers-then-https`: asked of peers first; an origin gets one only once peers have had 4 s
+ *   for it, or have failed it.
+ * - `peers-only`: from peers alone. No origin is asked for any file, and `open()` waits for a
+ *   peer; it rejects at once when the browser's WebRTC is blocked.
+ * - `https-first`: from an origin.
  */
 export type NfxSegmentSource = 'peers-then-https' | 'peers-only' | 'https-first';
 
@@ -102,7 +120,9 @@ export interface NfxOpenOptions {
    * Origin bases (NFX-05 §6): the session takes the hash list from whichever delivers a copy
    * that verifies, then every file from all of them in NFX-17 §4.2's tiers, one source's bytes
    * per file, leaving a source that stalls, runs slow or sends bytes that do not verify (§4.3).
-   * A bare string serves every rendition and is tier 4.
+   * A bare string serves every rendition and is tier 4. Since nutflix #142 the list may be empty
+   * when `signaling` is given: the session then meets peers in the manifest's video room
+   * (NFX-10 §6.9), takes every file from them, and `open()` waits until one delivers.
    */
   readonly origins: (string | NfxOriginSource)[];
   /**
@@ -158,13 +178,30 @@ export interface NfxLibMeshStats {
   readonly rescues?: number;
   /** Whether the browser's WebRTC can reach a peer at all. */
   readonly webrtc?: 'unknown' | 'ok' | 'blocked';
+  /**
+   * nutflix #142 (absent before it; `null` with trackers): start-up files that came from peers
+   * over the file channel (NFX-10 §6.10).
+   */
+  readonly files?: {
+    /** Peers whose file channel serves files, now. */
+    readonly peers: number;
+    /** Files they delivered that verified, and their bytes. */
+    readonly files: number;
+    readonly bytes: number;
+    /** Whether the session is in the manifest's video room (NFX-10 §6.9). */
+    readonly videoRoom: boolean;
+  } | null;
 }
 
 /** The library's `Session.stats()`, as stats for nerds reads it (contracts v19, ADR 0024). */
 export interface NfxLibStats {
   readonly engine: string;
-  /** The origin the session plays from. */
-  readonly origin: string;
+  /**
+   * The origin whose answers chose the session's levels; when peers chose them, the first origin
+   * given. `null` (nutflix #142) when `open()` was given none. It says nothing of where the files
+   * came from: `originBytes` and `mesh` do.
+   */
+  readonly origin: string | null;
   readonly verified: number;
   readonly rejected: readonly unknown[];
   readonly mesh: NfxLibMeshStats | null;
@@ -217,8 +254,9 @@ export interface NfxPlayerLib {
   init(options?: { readonly wasmUrl?: string }): Promise<void>;
   /**
    * Resolves once a hash list verified and hls.js started; rejects if the manifest fails NFX-02,
-   * no origin serves a hash list that verifies and holds an allowed rendition, `renditions` names
-   * one the hash list lacks, MediaSource is missing, or `signal` aborts first.
+   * no source (a peer, or an origin where one may be asked) serves a hash list that verifies and
+   * holds an allowed rendition, `renditions` names one the hash list lacks, MediaSource is
+   * missing, or `signal` aborts first.
    */
   open(el: HTMLVideoElement, options: NfxOpenOptions): Promise<NfxLibSession>;
 }

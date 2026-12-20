@@ -9,7 +9,7 @@ import type { NfxAddress } from '@sovit/core';
 
 import { FakeNfxPlayer } from '../../__tests__/support/fake-nfx-lib.js';
 import { tick } from '../../__tests__/support/nfx.js';
-import { WebNfxSession, playAddress, playStats } from '../session.js';
+import { START_UP_FILES_ID, WebNfxSession, playAddress, playStats } from '../session.js';
 
 const ADDR = `38504:${'a'.repeat(64)}:nfx:testnet:1:v` as NfxAddress;
 const KEY = 'cd'.repeat(32);
@@ -194,6 +194,112 @@ describe('stats for nerds on a web play (contracts v19)', () => {
       },
     ]);
     expect(s.signaling).toBeUndefined();
+  });
+
+  it('nutflix #142: start-up files from peers are one row of totals, apart from the peers', () => {
+    const base = { engine: 'e', origin: 'https://o.example/o', verified: 9, rejected: [] };
+    const peer = {
+      id: KEY,
+      via: 'nostr:wss://relay.example',
+      down: 3000,
+      up: 0,
+      segments: 5,
+      connected: true,
+    };
+    const s = playStats({
+      ...base,
+      originBytes: 0,
+      mesh: {
+        ...MESH,
+        bytes: { http: 0, p2p: 3000 },
+        segments: { http: 0, p2p: 5 },
+        peerList: [peer],
+        files: { peers: 1, files: 4, bytes: 70_000, videoRoom: true },
+      },
+    });
+    expect(s.sources).toEqual([
+      {
+        kind: 'webrtc',
+        id: START_UP_FILES_ID,
+        via: 'nostr',
+        bytesDown: 70_000,
+        bytesUp: 0,
+        files: 4,
+        connected: true,
+        label: 'start-up files',
+      },
+      {
+        kind: 'webrtc',
+        id: KEY,
+        via: 'nostr',
+        bytesDown: 3000,
+        bytesUp: 0,
+        files: 5,
+        connected: true,
+      },
+      {
+        kind: 'origin',
+        id: 'o.example',
+        via: 'beacon',
+        bytesDown: 0,
+        bytesUp: 0,
+        files: 0,
+        connected: true,
+      },
+    ]);
+    // No peer serves files now: what they delivered still counts, as a closed source.
+    expect(
+      playStats({
+        ...base,
+        mesh: {
+          ...MESH,
+          peerList: [],
+          files: { peers: 0, files: 4, bytes: 70_000, videoRoom: false },
+        },
+      }).sources.find((x) => x.id === START_UP_FILES_ID)?.connected,
+    ).toBe(false);
+    // Nothing came over the file channel (every start-up file over HTTPS, or trackers): no row.
+    for (const files of [{ peers: 2, files: 0, bytes: 0, videoRoom: true }, null, undefined]) {
+      const mesh = { ...MESH, peerList: [peer], ...(files === undefined ? {} : { files }) };
+      expect(playStats({ ...base, mesh }).sources.map((x) => x.id)).toEqual([KEY, 'o.example']);
+    }
+  });
+
+  it('nutflix #142: a play given no origin has no origin row', () => {
+    const s = playStats({
+      engine: 'e',
+      origin: null,
+      verified: 6,
+      rejected: [],
+      originBytes: 0,
+      mesh: {
+        ...MESH,
+        bytes: { http: 0, p2p: 3000 },
+        peerList: [
+          {
+            id: KEY,
+            via: 'nostr:wss://relay.example',
+            down: 3000,
+            up: 0,
+            segments: 5,
+            connected: true,
+          },
+        ],
+        source: 'peers-only',
+        rescues: 0,
+        webrtc: 'ok',
+        files: { peers: 1, files: 4, bytes: 70_000, videoRoom: true },
+      },
+    });
+    expect(s.sources.map((x) => [x.kind, x.id])).toEqual([
+      ['webrtc', START_UP_FILES_ID],
+      ['webrtc', KEY],
+    ]);
+    expect(s.transport).toEqual({ source: 'peers-only', rescues: 0, webrtc: 'ok' });
+    // No mesh and no origin cannot play, but the mapping still holds: nothing to list.
+    expect(
+      playStats({ engine: 'e', origin: null, verified: 0, rejected: [], mesh: null }).sources,
+    ).toEqual([]);
   });
 
   it('addresses: IPv4, IPv6 bracketed, hidden ones blank, the rest bounded', () => {

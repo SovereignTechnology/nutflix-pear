@@ -357,15 +357,17 @@ export class WebNetworkAdapter implements NetworkAdapter {
     const found = beaconEndpoints(video, events, now());
     if (found.seeders === 0) fail('no-seeders', 'nobody seeding this NFX video is online');
     const origins = playOrigins(found, WEB_FALLBACK_ORIGIN);
+    // ADR 0025: peers first; peers only where the viewer switched HTTPS off (stats for nerds).
+    const peersOnly = this.#peersOnly();
     // Pear #97: when the seeders hold different renditions, the player may play only those
     // someone this page can reach holds, the most-held first (and a rendition the viewer picked
-    // first, when it is one of them); each origin is asked only for what it serves.
-    const allowed = await renditionsFor(
-      this.#o.fetch,
-      video,
-      origins,
-      webAvailability(video, events, now()),
-    );
+    // first, when it is one of them); each origin is asked only for what it serves. That reads
+    // the hash list from an origin, so with HTTPS off it is not done: the player then asks no
+    // origin for anything, and offers the renditions the peers it reaches say they hold
+    // (nutflix #142, NFX-10 §6.10 `have`).
+    const allowed = peersOnly
+      ? undefined
+      : await renditionsFor(this.#o.fetch, video, origins, webAvailability(video, events, now()));
     const session = new WebNfxSession({
       videoId: a,
       manifestJson: JSON.stringify(toWire(video.event)),
@@ -373,8 +375,7 @@ export class WebNetworkAdapter implements NetworkAdapter {
       renditions:
         allowed === undefined || rendition === undefined ? allowed : preferring(allowed, rendition),
       meshRelays: this.#settings().nfx?.meshRelays ?? WEB_MESH_RELAYS,
-      // ADR 0025: peers first; peers only where the viewer switched HTTPS off (stats for nerds).
-      segmentSource: this.#peersOnly() ? 'peers-only' : WEB_SEGMENT_SOURCE,
+      segmentSource: peersOnly ? 'peers-only' : WEB_SEGMENT_SOURCE,
       onPeersOnly: (on) => {
         this.#keepPeersOnly(on);
       },

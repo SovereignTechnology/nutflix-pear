@@ -48,6 +48,12 @@ import type {
 /** `MAX_PLAY_SOURCES` (contracts v19), as a value: core's constant is imported as a type only. */
 const MAX_SOURCES: typeof MAX_PLAY_SOURCES = 64;
 
+/**
+ * The `id` of the row that totals the start-up files peers delivered (`playStats`). No peer's id
+ * can be this: the library reports a peer by its session key (64 hex) or its WebTorrent peer id.
+ */
+export const START_UP_FILES_ID = 'file channel';
+
 /** A network-chosen string as the contract carries it: printable ASCII, at most `max`. */
 function printable(raw: string, max: number): string {
   return raw.replace(/[^\x20-\x7e]/g, '?').slice(0, max);
@@ -66,11 +72,17 @@ function hostOf(url: string): string {
  * Contracts v19 (ADR 0024): the library's `stats()` as stats for nerds reads it. The origin is one
  * source (what its loader took plus the segments the mesh fetched over HTTP); each mesh peer
  * another. A library pinned before nfx #99 has no per-peer list: its peers are one row of totals.
+ *
+ * Since nutflix #142 a play given no origin has no origin row (`origin` is `null`), and the
+ * start-up files peers delivered over the file channel (the hash list, playlists and init
+ * segments, NFX-10 §6.10) are a row of their own, as totals: the library counts them by file,
+ * not by peer, and apart from the segments each peer sent.
  */
 export function playStats(s: NfxLibStats): NfxPlayStats {
   const mesh = s.mesh;
-  const sources: PlaySourceStat[] = [
-    {
+  const sources: PlaySourceStat[] = [];
+  if (s.origin !== null) {
+    sources.push({
       kind: 'origin',
       id: hostOf(s.origin),
       via: 'beacon',
@@ -78,8 +90,21 @@ export function playStats(s: NfxLibStats): NfxPlayStats {
       bytesUp: 0,
       files: mesh?.segments?.http ?? s.verified,
       connected: true,
-    },
-  ];
+    });
+  }
+  const startup = mesh?.files ?? null;
+  if (mesh !== null && startup !== null && (startup.files > 0 || startup.bytes > 0)) {
+    sources.push({
+      kind: 'webrtc',
+      id: START_UP_FILES_ID,
+      via: mesh.signaling,
+      bytesDown: startup.bytes,
+      bytesUp: 0,
+      files: startup.files,
+      connected: startup.peers > 0,
+      label: 'start-up files',
+    });
+  }
   if (mesh !== null) {
     if (mesh.peerList !== undefined) {
       for (const p of mesh.peerList) {
@@ -237,6 +262,7 @@ export function problemOf(e: NfxPlayerEvent): NfxPlayProblem | null {
     case 'waiting':
     case 'resumed':
     case 'rescue':
+    case 'keep': // told only to a page that passes the library a keep store: this one passes none
       return null;
   }
 }
@@ -273,9 +299,21 @@ export interface WebNfxSessionOptions {
   readonly onClose?: ((s: WebNfxSession) => void) | undefined;
 }
 
+/**
+ * How long a player that opens with HTTPS off may take before the play says it is waiting for
+ * peers, ms: the time the library gives peers before it asks an origin, where it may ask one.
+ * Since nutflix #142 such a player asks no origin for the files a video starts with either, so
+ * it opens only once a peer has sent them, however long that takes.
+ */
+export const START_WAIT_NOTICE_MS = 4_000;
+
 interface Attachment {
-  readonly ac: AbortController;
+  readonly el: HTMLVideoElement;
+  /** Of the player opening or open on `el`; replaced when it is opened again (`#reopen`). */
+  ac: AbortController;
   session: NfxLibSession | null;
+  /** The segment source the player was asked to open with, while it has not opened yet. */
+  opening: NfxSegmentSource | undefined;
 }
 
 /** Switch an open player's segment source; one from before nfx 0109 cannot, and is an error. */
@@ -326,9 +364,10 @@ export class WebNfxSession implements NfxPlaySession {
       this.setPeersOnly = (on: boolean): Promise<void> => {
         if (this.#closed) return rejectWith('invalid-argument', 'the play is closed');
         const next: NfxSegmentSource = on ? 'peers-only' : 'peers-then-https';
+        const slot = this.#attached;
         try {
           // A player not open yet starts with it (or takes it as it opens, `#open`).
-          const session = this.#attached?.session ?? null;
+          const session = slot?.session ?? null;
           if (session !== null) switchSource(session, next);
         } catch (e) {
           return rejectWith(
@@ -337,6 +376,11 @@ export class WebNfxSession implements NfxPlaySession {
           );
         }
         this.#segmentSource = next;
+        // A player still opening with HTTPS off waits for a peer, with no limit (nutflix #142).
+        // Switched back on, it is opened again, so that an origin may start the play.
+        if (slot !== null && slot.opening === 'peers-only' && next !== 'peers-only') {
+          this.#reopen(slot);
+        }
         this.#o.onPeersOnly?.(on);
         this.#changed();
         return Promise.resolve();
@@ -419,12 +463,25 @@ export class WebNfxSession implements NfxPlaySession {
   /** Contracts v19 (ADR 0024): where the bytes came from, now. No addresses. */
   stats(): Promise<NfxPlayStats> {
     const session = this.#closed ? null : (this.#attached?.session ?? null);
-    if (session === null) return Promise.resolve({ sources: [] });
+    if (session === null) return Promise.resolve(this.#idleStats());
     try {
       return Promise.resolve(playStats(session.stats()));
     } catch {
       return Promise.resolve({ sources: [] });
     }
+  }
+
+  /**
+   * The stats of a play whose player is not open: nothing has come from anywhere. A play with
+   * the HTTPS switch still says where it takes its segments from, so that stats for nerds shows
+   * the switch as it stands while the player opens, which with HTTPS off lasts until a peer has
+   * sent the files the video starts with (nutflix #142).
+   */
+  #idleStats(): NfxPlayStats {
+    const source = this.#segmentSource;
+    return this.#closed || this.setPeersOnly === undefined || source === undefined
+      ? { sources: [] }
+      : { sources: [], transport: { source } };
   }
 
   /**
@@ -474,16 +531,36 @@ export class WebNfxSession implements NfxPlaySession {
     if (this.#closed) return () => undefined;
     const video = asVideoElement(el);
     this.#detach();
-    const slot: Attachment = { ac: new AbortController(), session: null };
+    const slot: Attachment = {
+      el: video,
+      ac: new AbortController(),
+      session: null,
+      opening: undefined,
+    };
     this.#attached = slot;
-    void this.#open(video, slot);
+    void this.#open(slot);
     return () => {
       if (this.#attached === slot) this.#detach();
     };
   }
 
-  async #open(el: HTMLVideoElement, slot: Attachment): Promise<void> {
-    const live = (): boolean => this.#attached === slot && !slot.ac.signal.aborted;
+  /** Give up the player that is opening on `slot`, and open one with the source of now. */
+  #reopen(slot: Attachment): void {
+    slot.ac.abort();
+    slot.ac = new AbortController();
+    slot.opening = undefined;
+    this.#waiting = null;
+    void this.#open(slot);
+  }
+
+  async #open(slot: Attachment): Promise<void> {
+    const { el, ac } = slot;
+    const live = (): boolean => this.#attached === slot && slot.ac === ac && !ac.signal.aborted;
+    // The notice that a start with HTTPS off is waiting for peers: its timer, and whether it showed.
+    const notice: { timer: ReturnType<typeof setTimeout> | undefined; shown: boolean } = {
+      timer: undefined,
+      shown: false,
+    };
     try {
       const player = await this.#o.player();
       if (!live()) return;
@@ -505,12 +582,31 @@ export class WebNfxSession implements NfxPlaySession {
         onEvent: (e) => {
           if (live()) this.#hear(e);
         },
-        signal: slot.ac.signal,
+        signal: ac.signal,
       };
+      const mesh = options.signaling !== undefined;
+      slot.opening = mesh ? source : undefined;
+      // With HTTPS off the player opens once a peer has sent the files the video starts with
+      // (nutflix #142): a play still waiting for that after a while says so.
+      if (mesh && source === 'peers-only') {
+        notice.timer = setTimeout(() => {
+          if (!live() || slot.session !== null || this.#waiting !== null) return;
+          notice.shown = true;
+          this.#waiting = 'no-peer';
+          this.#changed();
+        }, START_WAIT_NOTICE_MS);
+      }
       const session = await player.open(el, options);
+      clearTimeout(notice.timer);
       if (!live()) {
         session.destroy();
         return;
+      }
+      slot.opening = undefined;
+      // It opened: what it waits for from here on, it says itself.
+      if (notice.shown && this.#waiting !== null) {
+        this.#waiting = null;
+        this.#changed();
       }
       // Switched while the player opened: it opened with the source from before.
       if (this.#segmentSource !== undefined && this.#segmentSource !== source) {
@@ -528,7 +624,10 @@ export class WebNfxSession implements NfxPlaySession {
         this.#changed();
       }
     } catch (e) {
+      clearTimeout(notice.timer);
       if (live()) {
+        slot.opening = undefined;
+        this.#waiting = null;
         this.#problem({
           kind: 'stopped',
           message: e instanceof Error ? e.message : 'the player did not start',

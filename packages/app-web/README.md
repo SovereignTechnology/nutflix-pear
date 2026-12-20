@@ -20,11 +20,16 @@ The desktop app's interface in a browser, working like a Nostr client, for free 
 - **Video over WebRTC.** The web player of nutflix (formerly nfx), as a library pinned by commit
   and sha256 in `nfx-web.lock`, plays a video with hls.js and p2p-media-loader: segments come from
   other viewers and from native peers (nutflixd's mesh endpoint, the desktop app; nutflixd is
-  `nfxd` before its 0.2.0, and at the commits this repository's CI pins), signalled over ordinary
+  `nfxd` before its 0.2.0, and at the nfx 0.1.4 commit the desktop's interop runs pin), signalled
+  over ordinary
   Nostr relays (NFX-10 §6, pear #89; no tracker), with SovTech's own STUN server and two public ones
   (Cloudflare's and Google's) for when ours is unreachable.
-  In the first version the hash list, playlists and init segments come over HTTPS, and so do
-  segments no peer has.
+  The few small files a video starts with (the hash list, playlists and init segments) are asked
+  of peers first too, over a second data channel (NFX-10 §§6.9-6.10, nutflix #142), and of an
+  origin over HTTPS when no peer sends them within 4 s; so are segments no peer has. With "No
+  HTTPS" on in stats for nerds nothing is asked of an origin, and a play waits for peers. Today
+  only nutflixd serves those start-up files, and only from nutflix #142 on (after its 0.1.5): the
+  desktop app serves segments only.
 - **Checked in WebAssembly.** The manifest's signature, the hash list against the manifest, and
   every segment against the hash list, whichever peer or origin sent it.
 - **Signed out.** No key, no wallet and no payment. NIP-07 sign-in comes after the first version.
@@ -104,10 +109,12 @@ Re-pinning nutflix is one line of `nfx-web.lock`: `bash scripts/nfx-lib.sh pin <
 
 - `npm test`: the adapter, settings and shell (jsdom), and the site build's rules
   (`scripts/__tests__`: the lock, the deny list, the tree hash, `source.json`).
-- `e2e/web.e2e.ts`: the built site in headless Chromium under its own headers, against nfxd built
+- `e2e/web.e2e.ts`: the built site in headless Chromium under its own headers, against nutflixd built
   from the lock's nutflix commit (scoped relay, origin and its mesh endpoint) and a stock relay
   without NIP-50 (strfry), which is also the only signaling path, all on loopback. It checks the feed, search on both relays, playback,
   playback from the bridge once the origin refuses every segment, a video seeded in 360p only
-  (`nfxd --seed <a>#360p`) played without one request for its 720p files, a lying origin refused,
-  a deleted video, a video nobody seeds, the Settings notices and `source.json`, and that the CSP refused
+  (`nutflixd --seed <a>#360p`) played without one request for its 720p files, a lying origin refused,
+  a deleted video, a video nobody seeds, the Settings notices and `source.json`, a play with "No
+  HTTPS" on that starts from peers alone with nothing asked of the origin, one that waits for
+  peers and starts once HTTPS is switched back on, and that the CSP refused
   nothing. `.github/workflows/web-site.yml` runs it on every change to the client.

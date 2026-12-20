@@ -32,6 +32,38 @@
 # pins (on PATH, so wasm-pack downloads nothing). esbuild and typescript come from
 # web/player/package-lock.json. Node 22.
 #
+# 4af2756 is nutflix #170's squash merge on main (after 0.1.5, before 0.2.0). Since 5a1d7ef the library:
+#   #138        the rename: nfxd is nutflixd and nfx-package is nutflix-package from this pin on
+#               (the web-site and helper-webrtc workflows, e2e/web.e2e.ts and
+#               crates/iroh-helper/e2e/browser.e2e.ts build and run them under those names);
+#               in the library, comments only.
+#   #141        can keep what a session plays in the page's own storage and replay it from there
+#               (NFX-18, NFX-10 §7): `open()` takes `keep`, with a store from `openKeepStore()`,
+#               and reports it (`Stats.keep`, the `keep` event). Off unless a page passes a store.
+#               This site passes none, so the library writes and reads nothing in the browser
+#               (SECURITY.md invariant 8 holds as before).
+#   #149        answers a newcomer to a room out of turn and keeps its presences 10 s apart
+#               (NFX-10 §6.6). Nothing on the wire or in the API changes.
+#   #142        start-up files over WebRTC (NFX-10 §§6.9-6.10, decision record 0112). With Nostr
+#               signaling and the signed manifest, a session joins the video's video room and
+#               asks peers for the hash list, the playlists and the init segments over the file
+#               channel: first under `peers-then-https` (an origin gets one only once peers have
+#               had `peerWaitMs`, 4 s, or have failed it), alone under `peers-only` (no origin is
+#               asked for any file, and `open()` waits for a peer). `origins` may be empty: the
+#               session is then `peers-only` and `Stats.origin` is `null`. `MeshStats.files`
+#               counts the start-up files peers delivered. This site passes `peers-then-https`
+#               and, behind its "No HTTPS" switch, `peers-only` (ADR 0025), so both apply to it
+#               since this pin; it still passes its origins. On a stream-room connection it
+#               offered, a session also opens a file channel beside the first channel: nutflixd
+#               before #142 ignores it, and this repository's desktop helper closes it
+#               (crates/iroh-helper, from this change on; desktop 0.1.4 and earlier drop the peer).
+#   #159        `codegen-units = 1` in the workspace's release profile, which the WASM is built
+#               with: its bytes changed, its source did not.
+#   #133, #136, #145, #146, #148  spec, release notes and decision records only.
+#   #137, #139, #151, #155, #156, #170  nutflixd, nfx-node, the manager window and spec text only.
+#   #158, #160, #162, #164  crate versions in the workspace lock; the library's source did not change.
+#   web/player is unchanged since #142 (b76b1c8). The library tar is 61e020e7….
+#
 # 5a1d7ef is nutflix #152's squash merge on main (after 0.1.3, before 0.1.4's cut). Since 481bb30 the library:
 #   #130        survives a dead relay or STUN server (decision record 0111): the beacon subscription
 #               (resolve.ts) is reopened when a relay drops it, with a backoff, and an offer or
@@ -100,7 +132,7 @@
 # tar, whose bytes differ between 1.34 and 1.35: GitHub's ubuntu-24.04 runner and a Kata VM give the
 # same tar, e43bc98a…. The web-site workflow (.github/workflows/web-site.yml) builds it again on
 # every run and fails unless it matches.
-nfx 5a1d7efc69a2e3c1053e22463209a729b872f767 a6cef42e3591fab3b463d076f12ca1a981c1c1a8d1c1e7e1d285ee3a2934600c d48d587b41bffbf945e24873341ba2c560ffb8ce815462faa3d69e28ee31c76b
+nfx 4af2756b30f400823fa03904a36a1b11041589dd 8504d7cbbc57eed7653ab49bbe0c7d086689eb6a811e8c1efa3b94a97b42fdb5 61e020e764e00ea74e814d41492f63438c91da80a8c50df924eb12f70fc57e4d
 tool rust 1.98.0
 tool wasm-pack 0.15.1 410101009739b9d01c7d5affaaad6e9c9a24b4cba6791a4805db8e89b9bf7af2
 tool wasm-bindgen 0.2.128 b51f0208fdff83515a787bd8ab9ac5865ed84dabb66d0c709957bb59793c645f

@@ -8,7 +8,8 @@ Accepted. Decided by the maintainer (2026-11-26): on web.nutflix.xyz and on the 
 comes from the network's peers over WebRTC, and an HTTPS origin is the exception: a rescue now,
 and nothing at all later. It amends ADR 0022 item 5 (an origin serves every play) for segments;
 the hash list, playlists and init segments still come from an origin until nfx can deliver them
-over the mesh.
+over the mesh. Updated 2026-12-20: it can (nutflix #142, the library `nfx-web.lock` pins since
+then), and items 2 and 4 say what that changed. No decision here is changed by it.
 
 ## Context
 
@@ -38,6 +39,13 @@ over the mesh.
    says what it does not cover: the start of each video still loads a few small files (the hash
    list, playlists, init segments) over HTTPS. There is no other setting: an empty list of
    signaling relays in Settings still turns the mesh off, and with it the switch.
+   **Update 2026-12-20 (nutflix #142, NFX-10 §§6.9-6.10):** the library now asks peers for those
+   files too, over a second data channel, so the switch covers them and the panel no longer
+   makes the exception. On, no origin is asked for anything, and the adapter no longer reads the
+   hash list from an origin to pick renditions (pear #97): the player offers what the peers it
+   reaches hold. A play then starts once a peer has sent those files, says "Waiting for
+   peers…" after 4 s without them, and starts from an origin as soon as the switch is turned
+   off. Off, they are asked of peers first and of an origin after 4 s, like a segment.
 3. **The page says what it found** (contracts v20):
    - stats for nerds gains "Segments from" (peers first and how many segments were rescued, peers
      only with HTTPS off, or HTTPS first) and, when it applies, "WebRTC: blocked in this browser";
@@ -49,6 +57,9 @@ over the mesh.
    origins leave the web client, when measured plays from peers alone are reliable (the
    maintainer's go). Until nfx carries the hash list, playlists and init segments over the mesh,
    those still need an origin.
+   **Update 2026-12-20:** nfx carries them (nutflix #142), served by nutflixd from that commit on;
+   the desktop app does not serve them. `WEB_SEGMENT_SOURCE` and the origins are as they were:
+   that go is still the maintainer's.
 
 ## Consequences
 

@@ -19,8 +19,9 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 - **Studio finds ffmpeg in `/app/bin`** as well, after `PATH`: where a Flatpak build would ship it.
 - **A "No HTTPS" switch in stats for nerds, on the web client** (ADR 0025). On, the video comes
   from peers only: nothing more is fetched over HTTPS for it, and playback waits when no peer
-  delivers. It takes effect at once and is remembered in that browser. The start of each video
-  still loads a few small files over HTTPS; that goes away when nfx can send them over WebRTC.
+  delivers. It takes effect at once and is remembered in that browser. It covers the few small
+  files each video starts with too, now that nutflix sends them over WebRTC (see "The web client
+  starts a video from peers too", below).
 - **The free videos you watch are kept and seeded** (ADR 0027, the maintainer's decision of
   2026-11-26). Once you have watched a free video for a minute, the app finishes downloading the
   quality you watched in the background, keeps it, and seeds it to other viewers. It picks up
@@ -55,6 +56,18 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   says where segments come from and how many were rescued. A browser that cannot connect to
   peers (its WebRTC is off or kept to a proxy) is told so under the player, and a play that waits
   for a peer says "Waiting for peers…". The desktop app is unchanged.
+- **The web client starts a video from peers too** (nutflix's player library at 4af2756,
+  `packages/app-web/nfx-web.lock`; nutflix #142, NFX-10 §§6.9-6.10). The hash list, the playlists
+  and the init segments came from an HTTPS origin only. They are now asked of peers first, over a
+  second data channel, and of an origin when no peer sends them within 4 s. With "No HTTPS" on no
+  origin is asked for them either: such a play starts once a peer has sent them, says "Waiting
+  for peers…" until then, and starts from an origin as soon as the switch is turned off. Stats
+  for nerds lists those files as a source of their own. Only nutflixd serves them so far, from
+  nutflix #142 on (after its 0.1.5); the desktop app serves segments only.
+- **The desktop app keeps a web viewer whose page opens that second channel.** Its WebRTC helper
+  dropped any peer that opened a second data channel. It now closes one labelled `nfx-files/1`,
+  since it serves no start-up files, and keeps the connection. Desktop 0.1.4 and earlier drop
+  such a viewer whenever the viewer's page made the offer, which is about every other connection.
 - **Free videos are seeded by their own switch, on by default,** no longer by the paid seeding
   switch. Seeding free videos off stops all of it at once; kept videos stay and still play. While
   it is on, the viewers who fetch from you see your IP address. While you are signed in, the app
@@ -78,6 +91,11 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 - **The interop runs judge the app against nfx 0.1.4** (nfx 78eb6a8, the commit cut for it):
   `nfx-exit`, `nfx-exit-two-host` and `spike-iroh` build nfxd from it, where they built 0.1.2's
   (491d35e). The app and its tests are unchanged.
+- **`web-site` and `helper-webrtc` build `nutflixd` and `nutflix-package`** from the lock's
+  commit: the binaries' names since nutflix #138. `web-site`'s end-to-end run now also starts a
+  play with "No HTTPS" on from peers alone, with nothing asked of the origin, and one that waits
+  for peers until HTTPS is switched back on. `helper-webrtc` has the browser open a file channel
+  on its connection to the helper, which must close it and keep the connection.
 - **`nfx-web-e2e` moves to the same nfx commit.** It runs nfx's own web player against that nfxd, so
   it judges nfx and not this app. All four workflows check nfx out as
   `SovereignTechnology/nutflix`, the repository's name since its 2026-11-26 rename. The toolchain

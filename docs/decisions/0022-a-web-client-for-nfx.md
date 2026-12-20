@@ -95,6 +95,11 @@ A client that does only that avoids every reason ADR 0019 gave:
    Media segments come from peers over WebRTC where they can, and from the origin otherwise;
    playlists and inits never travel over the mesh (NFX-10 §1). Everything an origin serves is
    checked as above.
+   **Update 2026-12-20 (nutflix #142 in `nfx-web.lock`; ADR 0025's notes of that day):** NFX-10
+   §§6.9-6.10 now let the hash list, playlists and inits come from peers, over a data channel of
+   their own and checked the same way. The client asks peers for them first and an origin when
+   none sends them within 4 s, and asks no origin with "No HTTPS" on. Origins are found and
+   passed as before.
 6. **Default relays.** The read relays are ADR 0009's four, with its 2026-11-07 amendment
    (`relay.damus.io`, `nos.lol`, `relay.primal.net`, `relay.ditto.pub`). The network's scoped relay
    is `wss://relay.nutflix.xyz`, as in the desktop app's `DEFAULT_NFX`. NFX is always on in this
