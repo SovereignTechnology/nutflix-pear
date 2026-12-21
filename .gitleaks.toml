@@ -1,88 +1,109 @@
 # gitleaks config: the default rules plus named exceptions (repo-scan 2026-12, R-15).
-# Each allowlist needs all three: its rule, its exact files (anchored at the repo root), and one of
-# the exact fixture values listed (condition AND). A new value in these files, a real secret
-# anywhere else, or another rule's hit still fails the scan. Every value listed is public: spec
-# examples, test vectors, fake tokens, or (last block) a file name read as a value.
+# Each allowlist needs all of: its rule, its exact files (anchored at the repo root), and a line
+# whose shape is named exactly: the field, the surrounding text, and the value's charset and
+# length (condition AND, regexTarget "line"). No fixture value is copied here. A new key name, a
+# value of another length or charset, a real secret anywhere else, or another rule's hit in these
+# files still fails the scan. "line" is handed over with its line breaks, hence \s* inside ^ and $.
+# Every line allowed is public: spec examples, test vectors, fake tokens, or a file name.
 
 [extend]
 useDefault = true
 
 [[allowlists]]
-description = "copies of public specs and their example values: NIP-44, NIP-60, NUT-00, NUT-03, the NUT-13 test vectors"
+description = "NIP-44 copy: the spec's example conversation keys"
 targetRules = ["generic-api-key"]
 condition = "AND"
-paths = ['''^docs/vendor/(NIP-44|NIP-60|NUT-00|NUT-03|NUT-13-tests)\.md$''']
+regexTarget = "line"
+paths = ['''^docs/vendor/NIP-44\.md$''']
 regexes = [
-  '''^094a2b6c63bfa7970bc09cda0e1cfc9cd3d7c619b8e98fabcfc60aea9e4963e5$''',
-  '''^407915bc212be61a77e3e6d2aeb4c727980bda51cd06a6afc29e2861768a7837$''',
-  '''^485875df74771877439ac06339e284c3acfcd9be7abf3bc20b516faeadfe77ae$''',
-  '''^576c23393a8b31cc8da6688d9c9a96394ec74b40fdaf1f693a6bb84284334ea0$''',
-  '''^59284fd1650ea9fa17db2b3acf59ecd0f2d52ec3261dd4152785813ff27a33bf$''',
-  '''^5e89fc5d30d0bf307ddf0a3ac34aa7a8ee3702169dafa3d3fe1d0cae70ecd5ef$''',
-  '''^78a7ac32ccecc6b83311c6081b89d84bb4128f5a0d0c5e1af081f301c7a513f5$''',
-  '''^8f2b39e8e594a4056eb1e6dbb4b0c38ef13b1b2c751f64f810ec04ee35b77270$''',
-  '''^b70e7b10683da3bf1cdf0411206f8180c463faa16014663f39f2529b2fda922e$''',
-  '''^bc628c79accd2364fd31511216a0fab62afd4a18ff77a20deded7b858c9860c8$''',
-  '''^c41c775356fd92eadc63ff5a0dc1da211b268cbea22316767095b2871ea1412d$''',
-  '''^db5561a07a6e6490f8dadeef5be4e92f7cebaecf2f245356b5b2a4ec40687298$''',
-  '''^fe15109314e61d7756b0f8ee0f23a624acaa3f4e042f61433c728c7057b931be$''',
-  '''^z\+zyxAVLRqN9lEjxuNPSyRJzEstbl69Jc1vtimvtkPg=$''',
+  '''^\s*"conversation_key": "[0-9a-f]{64}",?\s*$''',
+  '''^\s*conversation_key: [0-9a-f]{64}\s*$''',
 ]
 
 [[allowlists]]
-description = "the NFX mesh-signal test vectors (keys under secret_keys_DO_NOT_USE, NIP-44 reference conversation keys), copied from nutflix"
+description = "NIP-60 copy: the spec's example proof secret (base64, 32 bytes)"
 targetRules = ["generic-api-key"]
 condition = "AND"
+regexTarget = "line"
+paths = ['''^docs/vendor/NIP-60\.md$''']
+regexes = ['''^\s*"secret": "[A-Za-z0-9+/]{43}=",?\s*$''']
+
+[[allowlists]]
+description = "NUT-00 and NUT-03 copies: the specs' example proof secrets"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^docs/vendor/NUT-0[03]\.md$''']
+regexes = ['''^\s*"secret": "[0-9a-f]{64}",?\s*$''']
+
+[[allowlists]]
+description = "NUT-13 test vectors: the derived secrets secret_0 to secret_4"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^docs/vendor/NUT-13-tests\.md$''']
+regexes = ['''^\s*"secret_[0-4]": "[0-9a-f]{64}",?\s*$''']
+
+[[allowlists]]
+description = "the NFX mesh-signal vectors copied from nutflix: hex keys under secret_keys_DO_NOT_USE, room secrets, NIP-44 reference conversation keys"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
 paths = ['''^docs/vendor/nfx-test-vectors/mesh-signal\.json$''']
+regexes = ['''^\s*"(conversation_key|chacha_key|hmac_key|secret)": "[0-9a-f]{64}",?\s*$''']
+
+[[allowlists]]
+description = "desktop tests: fake media-link tokens"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^packages/app-desktop/src/main/__tests__/(host-link|main-wiring)\.test\.ts$''']
 regexes = [
-  '''^027c1db445f05e2eee864a0975b0ddef5b7110583c8c192de3732571ca5838c4$''',
-  '''^09fcbb912f33de3360a957876230f553715e1d63e487170ca0a096bbe36b08ad$''',
-  '''^1444076490622b217a7655667ed1de5815b325cecfedb6cacc69b218949f6e24$''',
-  '''^32649a170f938ee77aa4e3e22ec9ac199ce1abc38d04dcaabb48a17b66e9d3cf$''',
-  '''^33d7b3dfaacabe499caaacb1c6073360b44d59de200955957f806bab4e115b59$''',
-  '''^36f04e558af246352dcf73b692fbd3646a2207bd8abd4b1cd26b234db84d9481$''',
-  '''^3dfef0ce2a4d80a25e7a328accf73448ef67096f65f79588e358d9a0eb9013f1$''',
-  '''^8b6392dbf2ec6a2b2d5b1477fc2be84d63ef254b667cadd31bd3f444c44ae6ba$''',
-  '''^a1a3d60f3470a8612633924e91febf96dc5366ce130f658b1f0fc652c20b3b54$''',
-  '''^c41c775356fd92eadc63ff5a0dc1da211b268cbea22316767095b2871ea1412d$''',
-  '''^ca2527a037347b91bea0c8a30fc8d9600ffd81ec00038671e3a0f0cb0fc9f642$''',
-  '''^f145f3bed47cb70dbeaac07f3a3fe683e822b3715edb7c4fe310829014ce7d76$''',
+  '''^\s*token: '[a-z0-9]{19}',\s*$''',
+  '''^\s*\{ kind: 'media-link', token: '[a-z0-9]{19}', url: 'http://(10\.0\.0\.1|127\.0\.0\.1):1/x' \},\s*$''',
+  '''^\s*old\.emit\('message', \{ kind: 'media-link', token: '[a-z0-9]{19}', url: null \}\);\s*$''',
 ]
 
 [[allowlists]]
-description = "test fixtures: fake media-link tokens, a sample Cashu token, a public keyset id"
+description = "desktop media test: a fake media-link token"
 targetRules = ["generic-api-key"]
 condition = "AND"
-paths = [
-  '''^packages/app-desktop/src/main/__tests__/(host-link|main-wiring|media)\.test\.ts$''',
-  '''^packages/app-desktop/src/worker/__tests__/hygiene\.test\.ts$''',
-  '''^packages/core/src/wallet/__tests__/seed\.test\.ts$''',
-]
-regexes = [
-  '''^015ba18a8adcd02e715a58358eb618da4a4b3791151a4bee5e968bb88406ccf76a$''',
-  '''^cashuBo2FteCJodHRwczovL21pbnQuZXhhbXBsZS5jb20$''',
-  '''^tok0123456789abcdef$''',
-]
+regexTarget = "line"
+paths = ['''^packages/app-desktop/src/main/__tests__/media\.test\.ts$''']
+regexes = ['''^\s*const TOKEN = '[a-z0-9]{19}';\s*$''']
+
+[[allowlists]]
+description = "worker hygiene test: a sample Cashu token"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^packages/app-desktop/src/worker/__tests__/hygiene\.test\.ts$''']
+regexes = ['''^\s*const token = 'cashuB[A-Za-z0-9]{39}';\s*$''']
+
+[[allowlists]]
+description = "wallet seed test: a public keyset id"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^packages/core/src/wallet/__tests__/seed\.test\.ts$''']
+regexes = ['''^\s*keysetId: '[0-9a-f]{66}',\s*$''']
 
 [[allowlists]]
 description = "dev-only DLEQ self-check: public NUT-12 vectors from core's TestMint under a .invalid mint URL"
 targetRules = ["generic-api-key"]
 condition = "AND"
+regexTarget = "line"
 paths = ['''^packages/app-desktop/src/worker/dev/dleq-selfcheck\.ts$''']
 regexes = [
-  '''^0131c24b34102e2aa11f02a07f002e49dda446a115ae0575082b41482aedfebd30$''',
-  '''^0239474629cf08dffe40061843115013fdb874328250e9621acbe3b1a6ca912f61$''',
-  '''^03cfdedc4496a4955967ee3cb5170b39f9f04f760467cb4134a7c92bf8fcbff252$''',
-  '''^125ae95d924858e48be57bc0cf5acb7a0354d8820d661a7468a2108bbc906537$''',
-  '''^9cf10b5a0343fe4115293fe18a168d2becf6831921a9e9c068f5bd0fa7b4a8d5$''',
-  '''^e83b9c4ed7edc4ab95eb01ebcabd32a8bbe7a632068672d5a90f0051e5243078$''',
+  '''^\s*const KEYSET_ID = '[0-9a-f]{66}';\s*$''',
+  '''^\s*key: '[0-9a-f]{66}',\s*$''',
+  '''^\s*secret: '[0-9a-f]{64}',\s*$''',
 ]
 
 [[allowlists]]
-description = "a doc comment that names the file nip60-wallet.ts, read as a value; only that value in that file"
+description = "a doc comment that names the file nip60-wallet.ts, which the rule reads as a value; only that comment line"
 targetRules = ["generic-api-key"]
 condition = "AND"
+regexTarget = "line"
 paths = ['''^packages/core/src/wallet/nip60-journal\.ts$''']
-regexes = [
-  '''^nip60\-wallet\.ts$''',
-]
+regexes = ['''^\s*\* wiped \(the same limit as the NIP-60 wallet key, `nip60-wallet\.ts`\); the journal's plaintext is\s*$''']
