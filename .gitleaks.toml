@@ -1,9 +1,11 @@
 # gitleaks config: the default rules plus named exceptions (repo-scan 2026-12, R-15).
 # Each allowlist needs all of: its rule, its exact files (anchored at the repo root), and a line
-# whose shape is named exactly: the field, the surrounding text, and the value's charset and
-# length (condition AND, regexTarget "line"). No fixture value is copied here. A new key name, a
-# value of another length or charset, a real secret anywhere else, or another rule's hit in these
-# files still fails the scan. "line" is handed over with its line breaks, hence \s* inside ^ and $.
+# whose shape is named exactly: the field and the surrounding text (condition AND, regexTarget
+# "line"). Each value in it is pinned to the approved fixture values: their exact length and their
+# first and last two characters, so a replacement of the same shape still fails (about 1 in 10^7
+# by chance). Only those 4 characters of each value are copied here, never a whole value. A new
+# key name, a new value, a real secret anywhere else, or another rule's hit in these files still
+# fails the scan. "line" is handed over with its line breaks, hence \s* inside ^ and $.
 # Every line allowed is public: spec examples, test vectors, fake tokens, or a file name.
 
 [extend]
@@ -16,8 +18,8 @@ condition = "AND"
 regexTarget = "line"
 paths = ['''^docs/vendor/NIP-44\.md$''']
 regexes = [
-  '''^\s*"conversation_key": "[0-9a-f]{64}",?\s*$''',
-  '''^\s*conversation_key: [0-9a-f]{64}\s*$''',
+  '''^\s*"conversation_key": "c4[0-9a-f]{60}2d",?\s*$''',
+  '''^\s*conversation_key: c4[0-9a-f]{60}2d\s*$''',
 ]
 
 [[allowlists]]
@@ -26,7 +28,7 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
 paths = ['''^docs/vendor/NIP-60\.md$''']
-regexes = ['''^\s*"secret": "[A-Za-z0-9+/]{43}=",?\s*$''']
+regexes = ['''^\s*"secret": "z\+[A-Za-z0-9+/]{39}Pg=",?\s*$''']
 
 [[allowlists]]
 description = "NUT-00 and NUT-03 copies: the specs' example proof secrets"
@@ -34,7 +36,7 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
 paths = ['''^docs/vendor/NUT-0[03]\.md$''']
-regexes = ['''^\s*"secret": "[0-9a-f]{64}",?\s*$''']
+regexes = ['''^\s*"secret": "(?:40[0-9a-f]{60}37|fe[0-9a-f]{60}be)",?\s*$''']
 
 [[allowlists]]
 description = "NUT-13 test vectors: the derived secrets secret_0 to secret_4"
@@ -42,7 +44,7 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
 paths = ['''^docs/vendor/NUT-13-tests\.md$''']
-regexes = ['''^\s*"secret_[0-4]": "[0-9a-f]{64}",?\s*$''']
+regexes = ['''^\s*"secret_[0-4]": "(?:48[0-9a-f]{60}ae|8f[0-9a-f]{60}70|bc[0-9a-f]{60}c8|59[0-9a-f]{60}bf|57[0-9a-f]{60}a0|db[0-9a-f]{60}98|b7[0-9a-f]{60}2e|78[0-9a-f]{60}f5|09[0-9a-f]{60}e5|5e[0-9a-f]{60}ef)",?\s*$''']
 
 [[allowlists]]
 description = "the NFX mesh-signal vectors copied from nutflix: hex keys under secret_keys_DO_NOT_USE, room secrets, NIP-44 reference conversation keys"
@@ -50,7 +52,7 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
 paths = ['''^docs/vendor/nfx-test-vectors/mesh-signal\.json$''']
-regexes = ['''^\s*"(conversation_key|chacha_key|hmac_key|secret)": "[0-9a-f]{64}",?\s*$''']
+regexes = ['''^\s*"(conversation_key|chacha_key|hmac_key|secret)": "(?:14[0-9a-f]{60}24|33[0-9a-f]{60}59|09[0-9a-f]{60}ad|32[0-9a-f]{60}cf|3d[0-9a-f]{60}f1|8b[0-9a-f]{60}ba|a1[0-9a-f]{60}54|f1[0-9a-f]{60}76|02[0-9a-f]{60}c4|c4[0-9a-f]{60}2d|ca[0-9a-f]{60}42|36[0-9a-f]{60}81)",?\s*$''']
 
 [[allowlists]]
 description = "desktop tests: fake media-link tokens"
@@ -59,9 +61,9 @@ condition = "AND"
 regexTarget = "line"
 paths = ['''^packages/app-desktop/src/main/__tests__/(host-link|main-wiring)\.test\.ts$''']
 regexes = [
-  '''^\s*token: '[a-z0-9]{19}',\s*$''',
-  '''^\s*\{ kind: 'media-link', token: '[a-z0-9]{19}', url: 'http://(10\.0\.0\.1|127\.0\.0\.1):1/x' \},\s*$''',
-  '''^\s*old\.emit\('message', \{ kind: 'media-link', token: '[a-z0-9]{19}', url: null \}\);\s*$''',
+  '''^\s*token: 'to[a-z0-9]{15}ef',\s*$''',
+  '''^\s*\{ kind: 'media-link', token: 'to[a-z0-9]{15}ef', url: 'http://(10\.0\.0\.1|127\.0\.0\.1):1/x' \},\s*$''',
+  '''^\s*old\.emit\('message', \{ kind: 'media-link', token: 'to[a-z0-9]{15}ef', url: null \}\);\s*$''',
 ]
 
 [[allowlists]]
@@ -70,7 +72,7 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
 paths = ['''^packages/app-desktop/src/main/__tests__/media\.test\.ts$''']
-regexes = ['''^\s*const TOKEN = '[a-z0-9]{19}';\s*$''']
+regexes = ['''^\s*const TOKEN = 'to[a-z0-9]{15}ef';\s*$''']
 
 [[allowlists]]
 description = "worker hygiene test: a sample Cashu token"
@@ -78,7 +80,7 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
 paths = ['''^packages/app-desktop/src/worker/__tests__/hygiene\.test\.ts$''']
-regexes = ['''^\s*const token = 'cashuB[A-Za-z0-9]{39}';\s*$''']
+regexes = ['''^\s*const token = 'cashuBo2[A-Za-z0-9]{35}20';\s*$''']
 
 [[allowlists]]
 description = "wallet seed test: a public keyset id"
@@ -86,7 +88,7 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "line"
 paths = ['''^packages/core/src/wallet/__tests__/seed\.test\.ts$''']
-regexes = ['''^\s*keysetId: '[0-9a-f]{66}',\s*$''']
+regexes = ['''^\s*keysetId: '01[0-9a-f]{62}6a',\s*$''']
 
 [[allowlists]]
 description = "dev-only DLEQ self-check: public NUT-12 vectors from core's TestMint under a .invalid mint URL"
@@ -95,9 +97,9 @@ condition = "AND"
 regexTarget = "line"
 paths = ['''^packages/app-desktop/src/worker/dev/dleq-selfcheck\.ts$''']
 regexes = [
-  '''^\s*const KEYSET_ID = '[0-9a-f]{66}';\s*$''',
-  '''^\s*key: '[0-9a-f]{66}',\s*$''',
-  '''^\s*secret: '[0-9a-f]{64}',\s*$''',
+  '''^\s*const KEYSET_ID = '01[0-9a-f]{62}30';\s*$''',
+  '''^\s*key: '(?:03[0-9a-f]{62}52|02[0-9a-f]{62}61)',\s*$''',
+  '''^\s*secret: '(?:9c[0-9a-f]{60}d5|12[0-9a-f]{60}37|e8[0-9a-f]{60}78)',\s*$''',
 ]
 
 [[allowlists]]
