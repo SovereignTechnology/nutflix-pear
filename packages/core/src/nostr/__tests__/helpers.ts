@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import type {
   NostrEvent,
+  NostrFilter,
   NostrPubkey,
   RelayConfig,
   RelayUrl,
@@ -131,6 +132,23 @@ export function rig(opts: { signer?: TestSigner | null; now?: UnixSeconds } = {}
     onDropped: (reason, raw) => dropped.push({ reason, raw }),
   });
   return { pool, client, signer: signer ?? new TestSigner(), dropped, now };
+}
+
+/**
+ * From now on no relay can be reached for reads: every read is empty, as `SimplePoolAdapter`
+ * answers then. Publishing still works (a write relay of its own). Returns the undo.
+ */
+export function cutReads(pool: FakeRelayPool): () => void {
+  let down = true;
+  const query = pool.query.bind(pool);
+  Object.assign(pool, {
+    query: (relays: readonly RelayUrl[], filter: NostrFilter) =>
+      down ? Promise.resolve([]) : query(relays, filter),
+    unreachable: (relays: readonly RelayUrl[]) => (down ? relays : []),
+  });
+  return () => {
+    down = false;
+  };
 }
 
 export async function sign(signer: TestSigner, draft: EventDraft): Promise<NostrEvent> {

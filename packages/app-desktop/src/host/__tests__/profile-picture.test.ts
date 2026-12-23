@@ -75,6 +75,20 @@ describe('setProfilePicture (ADR 0015 part c)', () => {
     expect(nostr.verifyIncoming(published[0]!)).not.toBeNull();
   });
 
+  it('publishes no profile when no relay could be asked for the stored one', async () => {
+    r = await rig({
+      flags: { devMocks: true },
+      identity: new SignerIdentity(new kit.TestSigner()),
+      worker: { handlers: { 'profile.putImage': () => Promise.resolve(REF as never) } },
+    });
+    await r.ready();
+    Object.assign(r.pool, { unreachable: (relays: readonly unknown[]) => relays });
+    await expect(
+      r.host.adapter.setProfilePicture({ bytes: JPEG, type: 'image/jpeg' }),
+    ).rejects.toMatchObject({ code: 'relay-down' });
+    expect(r.pool.published.filter((x) => x.event.kind === NostrKind.Profile)).toEqual([]);
+  });
+
   it('refuses what is not an image (whatever type it claims) and too-large bytes, before the worker', async () => {
     const puts: unknown[] = [];
     r = await rig({

@@ -376,6 +376,25 @@ describe('library with a signer (NIP-51, private sets)', () => {
     expect((await a.library.history()).items).toEqual([]);
   });
 
+  it('a like counts even when the private liked list cannot be read, and that list stays', async () => {
+    const { r, viewer, videos } = await signedIn();
+    const a = r.host.adapter;
+    const v = videos[0]!.video;
+    const list = await kit.sign(viewer, {
+      kind: 30005,
+      created_at: 1_757_000_000 as never,
+      tags: [['d', 'liked']],
+      content: 'AAAA?iv=BBBB', // the legacy NIP-04 format, which this app does not read
+    });
+    r.pool.store(list);
+    const before = r.pool.published.length;
+    await a.react(v.id, '+');
+    expect(publishedSince(r, before).map((e) => e.kind)).toEqual([7]);
+    await a.unreact(v.id);
+    expect(publishedSince(r, before).map((e) => e.kind)).toEqual([7, 5]);
+    expect(r.pool.events().filter((e) => e.kind === 30005)).toEqual([list]);
+  });
+
   it('watch later, history, liked and playlists round-trip through L1', async () => {
     const { r, viewer, videos } = await signedIn();
     const a = r.host.adapter;

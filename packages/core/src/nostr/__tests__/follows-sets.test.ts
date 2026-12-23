@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NostrEvent } from '../../contracts/index.js';
+import type { NostrEvent, UnixSeconds } from '../../contracts/index.js';
 import { NostrKind } from '../../contracts/index.js';
 import { asEventId } from '../../mocks/fixtures.js';
 import {
@@ -28,7 +28,7 @@ import {
   setWatchLater,
   toPlaylist,
 } from '../sets.js';
-import { T0, TestSigner, asRaw, rig, sign, tamper } from './helpers.js';
+import { RELAY_B, T0, TestSigner, asRaw, cutReads, rig, sign, tamper } from './helpers.js';
 
 const A = new TestSigner();
 const B = new TestSigner();
@@ -105,6 +105,47 @@ describe('subscriptions (channel set with kind-3 fallback)', () => {
     expect(pool.published.length).toBe(1);
     await setSubscribed(client, A.pubkey, false);
     expect((await fetchSubscriptions(client, signer.pubkey)).pubkeys).toEqual([B.pubkey]);
+  });
+
+  it('a channel set that cannot be read now is never written over', async () => {
+    const { pool, client, now } = rig();
+    await client.publish({
+      kind: NostrKind.ChannelSet,
+      created_at: now(),
+      tags: [
+        ['d', SetId.Channels],
+        ['p', A.pubkey],
+      ],
+      content: `fake44:${'cd'.repeat(32)}:AAAA`,
+    });
+    await expect(setSubscribed(client, B.pubkey, true)).rejects.toThrow('cannot be read');
+    expect(pool.published.length).toBe(1);
+  });
+
+  it('a channel kept private in the set stays private through a change', async () => {
+    const { client, signer, now } = rig();
+    const set = {
+      kind: NostrKind.ChannelSet,
+      d: SetId.Channels,
+      publicItems: [['p', A.pubkey]],
+      privateItems: [['p', C.pubkey]],
+    } as const;
+    await client.publish(await buildSetEvent(set, signer, now()));
+    const ev = await setSubscribed(client, B.pubkey, true);
+    expect(ev?.tags.filter((t) => t[0] === 'p')).toEqual([
+      ['p', A.pubkey],
+      ['p', B.pubkey],
+    ]);
+    expect((await fetchSubscriptions(client, signer.pubkey)).pubkeys).toEqual([
+      A.pubkey,
+      B.pubkey,
+      C.pubkey,
+    ]);
+    await setSubscribed(client, C.pubkey, false);
+    expect((await fetchSubscriptions(client, signer.pubkey)).pubkeys).toEqual([
+      A.pubkey,
+      B.pubkey,
+    ]);
   });
 
   it('a tampered channel set from the relay is dropped (falls through to kind 3)', async () => {
@@ -414,6 +455,75 @@ describe('NIP-51 sets: private items go through Signer.nip44* only', () => {
     await expect(forgetHistory(client, v1)).rejects.toThrow('cannot be read');
     const set = await fetchSet(client, (await client.me())!, NostrKind.VideoSet, SetId.History);
     expect(set?.privateStatus).not.toBe('decrypted');
+  });
+
+  it('watch later / liked: a list that cannot be read now is never written over', async () => {
+    const lists = [
+      [SetId.WatchLater, setWatchLater],
+      [SetId.Liked, setLiked],
+    ] as const;
+    for (const [d, change] of lists) {
+      // Encrypted to another key, and the legacy NIP-04 format this app does not read.
+      for (const content of [`fake44:${'cd'.repeat(32)}:AAAA`, 'AAAA?iv=BBBB']) {
+        const { pool, client, now } = rig();
+        await change(client, v1, true);
+        await client.publish({
+          kind: NostrKind.VideoSet,
+          created_at: now(),
+          tags: [['d', d]],
+          content,
+        });
+        const before = pool.published.length;
+        await expect(change(client, v2, true)).rejects.toThrow('cannot be read');
+        await expect(change(client, v1, false)).rejects.toThrow('cannot be read');
+        expect(pool.published.length).toBe(before);
+      }
+    }
+  });
+
+  it('no list is written over when no relay answered the read', async () => {
+    const { pool, client } = rig();
+    await setWatchLater(client, v1, true);
+    await setLiked(client, v1, true);
+    await recordProgress(client, v1, 10);
+    await setSubscribed(client, A.pubkey, true);
+    const before = pool.published.length;
+    const up = cutReads(pool);
+    await expect(setWatchLater(client, v2, true)).rejects.toThrow('cannot be read');
+    await expect(setLiked(client, v2, true)).rejects.toThrow('cannot be read');
+    await expect(recordProgress(client, v2, 20)).rejects.toThrow('cannot be read');
+    await expect(forgetHistory(client, v1)).rejects.toThrow('cannot be read');
+    await expect(setSubscribed(client, B.pubkey, true)).rejects.toThrow('cannot be read');
+    expect(pool.published.length).toBe(before);
+    up();
+    await setWatchLater(client, v2, true);
+    expect(await fetchWatchLater(client)).toEqual([v1, v2]);
+  });
+
+  it('one relay down does not stop a first save', async () => {
+    const { pool, client } = rig();
+    Object.assign(pool, { unreachable: () => [RELAY_B] });
+    await setWatchLater(client, v1, true);
+    expect(await fetchWatchLater(client)).toEqual([v1]);
+  });
+
+  it('watch later / liked: a change is later than the list it replaces', async () => {
+    const { client, signer, now } = rig();
+    const items = await signer.nip44Encrypt(signer.pubkey, JSON.stringify([['e', v1]]));
+    for (const [d, change, read] of [
+      [SetId.WatchLater, setWatchLater, fetchWatchLater],
+      [SetId.Liked, setLiked, fetchLiked],
+    ] as const) {
+      // Another device's list, dated ahead of this clock: the relay keeps the newer.
+      await client.publish({
+        kind: NostrKind.VideoSet,
+        created_at: (now() + 100) as UnixSeconds,
+        tags: [['d', d]],
+        content: items,
+      });
+      await change(client, v2, true);
+      expect(await read(client)).toEqual([v1, v2]);
+    }
   });
 
   it('a tampered private set from the relay is dropped (never reaches decrypt)', async () => {
