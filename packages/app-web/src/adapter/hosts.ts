@@ -88,8 +88,10 @@ function v6Blocked(g: readonly number[]): boolean {
     if (f === 0xffff) return embeddedV4(g6, h);
     if (f === 0) return embeddedV4(g6, h);
   }
+  if (a === 0 && b === 0 && c === 0 && d === 0 && e === 0xffff && f === 0) return embeddedV4(g6, h);
   if (a === 0x64 && b === 0xff9b && c === 0 && d === 0 && e === 0 && f === 0)
     return embeddedV4(g6, h);
+  if (a === 0x64 && b === 0xff9b && c === 1) return true;
   if (a === 0x2002) return embeddedV4(b, c);
   if (a === 0x100 && b === 0 && c === 0 && d === 0) return true;
   if (a === 0x2001 && b === 0x0db8) return true;
