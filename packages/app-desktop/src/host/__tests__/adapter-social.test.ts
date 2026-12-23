@@ -376,6 +376,30 @@ describe('library with a signer (NIP-51, private sets)', () => {
     expect((await a.library.history()).items).toEqual([]);
   });
 
+  it('an unlike that could not change the private liked list says so, and asked again it finishes', async () => {
+    const { r, videos } = await signedIn();
+    const a = r.host.adapter;
+    const v = videos[0]!.video;
+    await a.react(v.id, '+');
+    const before = r.pool.published.length;
+    const publishedKinds = (): number[] => publishedSince(r, before).map((e) => e.kind);
+
+    // Meanwhile no relay answers for that list.
+    const query = r.pool.query.bind(r.pool);
+    r.pool.query = (relays, filter) =>
+      filter.kinds?.includes(NostrKind.VideoSet) === true
+        ? Promise.resolve([])
+        : query(relays, filter);
+    Object.assign(r.pool, { unreachable: (relays: readonly unknown[]) => relays });
+    expect(await codeOf(a.unreact(v.id))).toBe('relay-down');
+    expect(publishedKinds()).toEqual([5]);
+
+    r.pool.query = query;
+    await a.unreact(v.id);
+    expect(publishedKinds()).toEqual([5, 30005]);
+    expect(await a.library.liked()).toEqual([]);
+  });
+
   it('a like counts even when the private liked list cannot be read, and that list stays', async () => {
     const { r, viewer, videos } = await signedIn();
     const a = r.host.adapter;
@@ -390,7 +414,7 @@ describe('library with a signer (NIP-51, private sets)', () => {
     const before = r.pool.published.length;
     await a.react(v.id, '+');
     expect(publishedSince(r, before).map((e) => e.kind)).toEqual([7]);
-    await a.unreact(v.id);
+    expect(await codeOf(a.unreact(v.id))).toBe('relay-down');
     expect(publishedSince(r, before).map((e) => e.kind)).toEqual([7, 5]);
     expect(r.pool.events().filter((e) => e.kind === 30005)).toEqual([list]);
   });

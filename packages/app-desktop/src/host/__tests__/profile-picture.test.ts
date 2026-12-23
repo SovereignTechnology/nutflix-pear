@@ -90,6 +90,44 @@ describe('setProfilePicture (ADR 0015 part c)', () => {
     expect(r.pool.published.filter((x) => x.event.kind === NostrKind.Profile)).toEqual([]);
   });
 
+  it('takes the newest profile, also when it changes or is gone while the picture is stored', async () => {
+    const me = new kit.TestSigner();
+    const profile = async (name: string, created_at: number): Promise<void> => {
+      const content = JSON.stringify({ name });
+      r?.pool.store(await kit.sign(me, { kind: NostrKind.Profile, created_at, tags: [], content }));
+    };
+    const cases: [name: string, meanwhile: () => Promise<void>][] = [
+      ['changed', () => profile('changed', 1_700_000_100)],
+      [
+        'before',
+        () => {
+          r?.pool.clear();
+          return Promise.resolve();
+        },
+      ],
+    ];
+    for (const [name, meanwhile] of cases) {
+      r = await rig({
+        flags: { devMocks: true },
+        identity: new SignerIdentity(me),
+        worker: {
+          handlers: {
+            'profile.putImage': async () => {
+              await meanwhile();
+              return REF as never;
+            },
+          },
+        },
+      });
+      await r.ready();
+      await profile('before', 1_700_000_000);
+      const p = await r.host.adapter.setProfilePicture({ bytes: JPEG, type: 'image/jpeg' });
+      expect(p).toMatchObject({ name, picture: REF.url });
+      await r.close();
+      r = undefined;
+    }
+  });
+
   it('refuses what is not an image (whatever type it claims) and too-large bytes, before the worker', async () => {
     const puts: unknown[] = [];
     r = await rig({
