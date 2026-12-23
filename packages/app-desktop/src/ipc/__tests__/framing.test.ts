@@ -195,6 +195,27 @@ describe('framing', () => {
     expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
   });
 
+  it('decodes a 1 MiB frame in 4-byte chunks in linear time (cursor, not shift)', () => {
+    const N = 1024 * 1024 - 64;
+    const f = encodeFrame({ d: 'x'.repeat(N) });
+    const run = (step: number): number => {
+      let got = 0;
+      const d = new FrameDecoder((m) => {
+        if ((m as { d?: string }).d?.length === N) got++;
+      });
+      const t0 = performance.now();
+      for (let i = 0; i < f.length; i += step) d.push(f.subarray(i, Math.min(i + step, f.length)));
+      d.end();
+      expect(got).toBe(1);
+      return performance.now() - t0;
+    };
+    const whole = run(f.length);
+    const chunked = run(4);
+    // The old shift() walk was quadratic (seconds-minutes); chunking may cost no more than a
+    // small constant over processing the same frame whole.
+    expect(chunked).toBeLessThan(whole * 30 + 1000);
+  });
+
   it('property: random garbage never escapes as anything but FramingError', () => {
     fc.assert(
       fc.property(fc.array(fc.uint8Array({ maxLength: 32 }), { maxLength: 8 }), (chunks) => {

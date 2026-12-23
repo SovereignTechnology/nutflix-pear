@@ -95,6 +95,12 @@ export class FrameDecoder {
   private readonly codec: TextCodec;
   private readonly onMessage: (msg: unknown) => void;
   private chunks: Uint8Array[] = [];
+  /**
+   * Index of the first live chunk in `chunks`. The array is consumed from the front with a
+   * cursor (compacted occasionally) instead of `shift()`: cutting a 1 MiB frame written in 4-byte
+   * chunks used to move the whole array per cut (O(chunks^2)).
+   */
+  private head = 0;
   private buffered = 0;
   /** Payload length of the frame being assembled, once its header is complete. */
   private need: number | null = null;
@@ -166,32 +172,48 @@ export class FrameDecoder {
   private fail(code: FramingErrorCode, detail: string): never {
     this.failure = new FramingError(code, detail);
     this.chunks = [];
+    this.head = 0;
     this.buffered = 0;
     throw this.failure;
   }
 
+  /** Drop the consumed chunks from the front of the array when they dominate it. */
+  private compact(): void {
+    if (this.head === 0) return;
+    if (this.head >= 64 || this.head * 2 >= this.chunks.length) {
+      this.chunks = this.chunks.slice(this.head);
+      this.head = 0;
+    }
+  }
+
   /** Removes and returns exactly `n` buffered bytes (caller checked `n <= buffered`). */
   private take(n: number): Uint8Array {
-    const first = this.chunks[0];
+    const first = this.chunks[this.head];
     if (first === undefined) throw new RangeError('framing: buffer underflow');
     if (first.length >= n) {
       const out = first.subarray(0, n);
-      if (first.length === n) this.chunks.shift();
-      else this.chunks[0] = first.subarray(n);
+      if (first.length === n) {
+        this.chunks[this.head] = new Uint8Array(0);
+        this.head++;
+        this.compact();
+      } else this.chunks[this.head] = first.subarray(n);
       this.buffered -= n;
       return out;
     }
     const out = new Uint8Array(n);
     let o = 0;
     while (o < n) {
-      const c = this.chunks[0];
+      const c = this.chunks[this.head];
       if (c === undefined) throw new RangeError('framing: buffer underflow');
       const k = Math.min(c.length, n - o);
       out.set(c.subarray(0, k), o);
       o += k;
-      if (k === c.length) this.chunks.shift();
-      else this.chunks[0] = c.subarray(k);
+      if (k === c.length) {
+        this.chunks[this.head] = new Uint8Array(0);
+        this.head++;
+      } else this.chunks[this.head] = c.subarray(k);
     }
+    this.compact();
     this.buffered -= n;
     return out;
   }

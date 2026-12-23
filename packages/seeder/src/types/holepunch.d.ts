@@ -146,12 +146,15 @@ declare module 'hyperblobs' {
 
   export interface BlobWriteStream {
     readonly id: BlobId;
-    write(chunk: Uint8Array): boolean;
+    write(chunk: Uint8Array, cb?: (err?: Error | null) => void): boolean;
     end(): void;
-    once(event: 'close' | 'drain', cb: () => void): this;
+    once(event: 'close' | 'drain' | 'open', cb: () => void): this;
     once(event: 'error', cb: (err: Error) => void): this;
-    on(event: 'drain', cb: () => void): this;
-    off(event: 'drain', cb: () => void): this;
+    on(event: 'drain' | 'close', cb: () => void): this;
+    on(event: 'error', cb: (err: Error) => void): this;
+    off(event: 'drain' | 'close', cb: () => void): this;
+    off(event: 'close' | 'drain', cb: () => void): this;
+    off(event: 'error', cb: (err: Error) => void): this;
     destroy(err?: Error): void;
   }
 
