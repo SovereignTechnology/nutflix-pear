@@ -838,6 +838,9 @@ fn read_from(path: &Path, size: u64, from: u64, root: Option<&PathBuf>) -> Optio
             .ok()
             .filter(|p| p.starts_with(root))?,
     };
+    // Tests only: change the path on disk here, as another program could.
+    #[cfg(test)]
+    tests::before_open();
     let mut f = std::fs::File::open(&path).ok()?;
     let meta = f.metadata().ok()?;
     if !meta.is_file() || meta.len() != size || from >= size {
