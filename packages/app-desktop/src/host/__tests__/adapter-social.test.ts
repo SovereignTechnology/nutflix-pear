@@ -331,6 +331,30 @@ describe('reads through L1', () => {
     expect(await a.profile(creator.pubkey)).toBeNull();
   });
 
+  it('trending shows normal videos, also when shorts were paid more', async () => {
+    const creator = new kit.TestSigner();
+    r = await rig({ identity: new SignerIdentity(new kit.TestSigner()) });
+    const shorts = mocks.VIDEOS.filter((v) => v.kind === 22).slice(0, 2);
+    const normal = mocks.VIDEOS.filter((v) => v.kind === 21).slice(0, 1);
+    const videos = await seedVideos(kit, r.pool, creator, [...shorts, ...normal]);
+    for (const [i, { video }] of videos.entries())
+      r.pool.store(
+        await kit.sign(new kit.TestSigner(), {
+          kind: NostrKind.NutzapPayout,
+          created_at: 1_756_999_000,
+          tags: [
+            ['p', creator.pubkey],
+            ['e', video.id],
+            ['proof', JSON.stringify({ amount: 1000 - i, id: 'k', secret: 's', C: 'c' })],
+          ],
+          content: '',
+        }),
+      );
+    const page = await r.host.adapter.feed({ source: 'trending', limit: 1 });
+    expect(page.items.map((v) => v.id)).toEqual([videos[2]!.video.id]);
+    expect(page.next).toBeUndefined();
+  });
+
   it('no read relay configured → relay-down; a failing pool → relay-down', async () => {
     r = await rig();
     await r.host.adapter.updateSettings({ relays: [] });

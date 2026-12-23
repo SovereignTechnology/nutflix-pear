@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NostrEvent, NostrEventId, NostrPubkey, UnixSeconds } from '../../contracts/index.js';
+import type {
+  NostrEvent,
+  NostrEventId,
+  NostrPubkey,
+  UnixSeconds,
+  VideoManifest,
+} from '../../contracts/index.js';
 import { NostrKind } from '../../contracts/index.js';
 import { VIDEOS } from '../../mocks/fixtures.js';
 import { buildVideoEvent } from '../../manifest/build.js';
@@ -20,6 +26,8 @@ const H = 3600;
 const opts = { halfLifeSec: 6 * H, windowSec: 7 * 24 * H };
 const pk = (n: number): NostrPubkey => n.toString(16).padStart(2, '0').repeat(32) as NostrPubkey;
 const at = (n: number): UnixSeconds => n as UnixSeconds;
+/** 21 million BTC, in sats. */
+const ALL_SATS = 21_000_000 * 100_000_000;
 
 describe('decayWeight (pure)', () => {
   it('is 1 at or before now, halves every half-life, and is 0 outside the window', () => {
@@ -71,6 +79,13 @@ describe('scorePaidEvents / rankTrending (pure)', () => {
       satsPerHour: 0,
       nutzaps: 0,
     });
+  });
+
+  it('a video’s claimed total stays a whole number of sats that can exist', () => {
+    const all = { sats: ALL_SATS, at: at(T0), payer: pk(1) };
+    const s = scorePaidEvents(Array<typeof all>(9).fill(all), at(T0), opts);
+    expect(s.paidSats).toBe(ALL_SATS);
+    expect(s.nutzaps).toBe(9);
   });
 
   it('ranks by decayed sats, then paid views, then id; fresh small beats stale large', () => {
@@ -171,6 +186,23 @@ describe('parseNutzap (NIP-61 kind 9321)', () => {
     )!;
     expect(z.unit).toBe('sat');
     expect(z.videoId).toBeUndefined();
+  });
+
+  it('ignores a claim larger than every sat there can be, so no sum turns infinite', async () => {
+    const s = new TestSigner();
+    const claim = async (...amounts: number[]): Promise<number | undefined> =>
+      parseNutzap(
+        await sign(s, {
+          kind: 9321,
+          created_at: T0,
+          tags: [['p', pk(1)], ...amounts.map((a) => ['proof', proof(a)])],
+          content: '',
+        }),
+      )?.claimedAmount;
+    expect(await claim(1e308, 1e308)).toBeUndefined();
+    expect(await claim(2 ** 60)).toBeUndefined();
+    expect(await claim(ALL_SATS, 1)).toBeUndefined();
+    expect(await claim(ALL_SATS)).toBe(ALL_SATS);
   });
 
   it('groupNutzapsByVideo ignores non-sat units and untargeted zaps', async () => {
@@ -277,6 +309,47 @@ describe('trendingFeed against the fake relay', () => {
     const stats = await fetchPaidStats(r.client, v2.id);
     expect(stats).toMatchObject({ paidViews: 2, paidSats: 8, nutzaps: 2 });
     expect((await fetchPaidStats(r.client, 'f'.repeat(64) as NostrEventId)).nutzaps).toBe(0);
+  });
+
+  it('nutzaps for made-up ids do not hide the videos ranked below them', async () => {
+    const r = rig({ now: at(T0 + 10) });
+    const real = await sign(new TestSigner(), buildVideoEvent(VIDEOS[0]!));
+    r.pool.store(real);
+    const spammer = new TestSigner();
+    for (let i = 0; i < 250; i++) {
+      const id = i.toString(16).padStart(64, '0') as NostrEventId;
+      r.pool.store(await zap(spammer, { ...real, id }, 1_000_000, T0));
+    }
+    r.pool.store(await zap(new TestSigner(), real, 5, T0));
+    const page = await trendingFeed(r.client, { limit: 2 });
+    expect(page.items.map((v) => v.id)).toEqual([real.id]);
+    expect(page.scores.map((s) => s.paidSats)).toEqual([5]);
+    expect(page.next).toBeUndefined();
+    // Twice the page first, then in steps a relay still takes in one filter.
+    const asked = r.pool.queries.flatMap((q) => (q.filter.ids ? [q.filter.ids.length] : []));
+    expect(asked).toEqual([4, 200, 47]);
+  });
+
+  it('fills the page with the videos the caller keeps, and reads on from there', async () => {
+    const r = rig({ now: at(T0 + 10) });
+    const creator = new TestSigner();
+    const short = VIDEOS.find((v) => v.kind === 22)!;
+    const normal = VIDEOS.filter((v) => v.kind === 21).slice(0, 2);
+    const add = async (v: VideoManifest, sats: number): Promise<NostrEvent> => {
+      const ev = await sign(creator, buildVideoEvent(v));
+      r.pool.store(ev);
+      r.pool.store(await zap(new TestSigner(), ev, sats, T0));
+      return ev;
+    };
+    for (let i = 0; i < 3; i++) await add({ ...short, title: `Short ${String(i)}` }, 1000 - i);
+    const first = await add(normal[0]!, 20);
+    const second = await add(normal[1]!, 10);
+    const keep = (v: VideoManifest): boolean => v.kind === 21;
+    const page = await trendingFeed(r.client, { limit: 1, keep });
+    expect(page.items.map((v) => v.id)).toEqual([first.id]);
+    const page2 = await trendingFeed(r.client, { limit: 1, keep, cursor: page.next });
+    expect(page2.items.map((v) => v.id)).toEqual([second.id]);
+    expect(page2.next).toBeUndefined();
   });
 
   it('a video whose nutzaps exist but whose event was tampered never appears', async () => {
