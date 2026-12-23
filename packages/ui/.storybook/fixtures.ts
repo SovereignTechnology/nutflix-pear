@@ -47,9 +47,12 @@ export function thumbnail(video: VideoManifest, w = 640, h = 360): string {
   );
 }
 
-/** 4×3 blurred placeholder (what a tiny inline imeta variant would look like). */
+/** The blurred placeholder: a 1×1 GIF of one colour (the app shows raster images only). */
 export function placeholder(video: VideoManifest): string {
-  return thumbnail(video, 16, 9);
+  const rgb = mocks.fakeHex64(video.id).slice(0, 6);
+  const gif = `47494638396101000100800000${rgb}0000002c00000000010001000002024401003b`;
+  const bytes = (gif.match(/../g) ?? []).map((h) => parseInt(h, 16));
+  return `data:image/gif;base64,${btoa(String.fromCharCode(...bytes))}`;
 }
 
 export function avatar(pubkey: NostrPubkey | string): string {
