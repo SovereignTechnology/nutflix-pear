@@ -73,7 +73,8 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   subscriptions were replaced by a list of one when no relay answered or the signer could not
   decrypt the stored list; the watch history and the profile (on a new picture) when no relay
   answered. The app now refuses the change and keeps what is stored. A like still counts when
-  only the private liked list cannot be read; an unlike then says that it is not done.
+  only the private liked list cannot be read; an unlike, or a dislike in its place, then says
+  that it is not done.
 - **A subscription kept private stays private** when another channel is added or removed.
 
 ### Security
