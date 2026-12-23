@@ -77,6 +77,21 @@ class SwitchIdentity implements IdentityProvider {
 const publishedSince = (rr: Rig, n: number): NostrEvent[] =>
   rr.pool.published.slice(n).map((p) => p.event);
 
+/** From now on no relay can be reached when it is asked for one of `kinds`; the result undoes it. */
+function unansweredFor(rr: Rig, ...kinds: number[]): () => void {
+  const query = rr.pool.query.bind(rr.pool);
+  let down = false;
+  rr.pool.query = (relays, filter) => {
+    down = filter.kinds?.some((k) => kinds.includes(k)) === true;
+    return down ? Promise.resolve([]) : query(relays, filter);
+  };
+  Object.assign(rr.pool, { unreachable: (relays: readonly unknown[]) => (down ? relays : []) });
+  return () => {
+    rr.pool.query = query;
+    down = false;
+  };
+}
+
 describe('unreact (SE-5)', () => {
   it('publishes ONE kind-5 referencing only the viewer’s own kind-7 ids on that video — never a "-"', async () => {
     const { r, viewer, videos } = await signedIn();
@@ -409,23 +424,28 @@ describe('library with a signer (NIP-51, private sets)', () => {
     const before = r.pool.published.length;
     const publishedKinds = (): number[] => publishedSince(r, before).map((e) => e.kind);
 
-    // Meanwhile no relay answers for that list.
-    const query = r.pool.query.bind(r.pool);
-    r.pool.query = (relays, filter) =>
-      filter.kinds?.includes(NostrKind.VideoSet) === true
-        ? Promise.resolve([])
-        : query(relays, filter);
-    Object.assign(r.pool, { unreachable: (relays: readonly unknown[]) => relays });
+    const answerAgain = unansweredFor(r, NostrKind.VideoSet);
     expect(await codeOf(a.react(v.id, '-'))).toBe('relay-down');
     expect(publishedKinds()).toEqual([7]);
     // A video that was never liked is not in the list.
     await a.react(videos[1]!.video.id, '-');
     expect(publishedKinds()).toEqual([7, 7]);
 
-    r.pool.query = query;
+    answerAgain();
     await a.react(v.id, '-');
     expect(publishedKinds()).toEqual([7, 7, 7, 30005]);
     expect(await a.library.liked()).toEqual([]);
+  });
+
+  it('so does a dislike when no relay can say whether there was a like', async () => {
+    const { r, videos } = await signedIn();
+    const a = r.host.adapter;
+    const v = videos[0]!.video;
+    await a.react(v.id, '+');
+    const before = r.pool.published.length;
+    unansweredFor(r, NostrKind.Reaction, NostrKind.VideoSet);
+    expect(await codeOf(a.react(v.id, '-'))).toBe('relay-down');
+    expect(publishedSince(r, before).map((e) => e.kind)).toEqual([7]);
   });
 
   it('a like counts even when the private liked list cannot be read, and that list stays', async () => {
