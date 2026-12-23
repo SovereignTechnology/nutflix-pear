@@ -23,6 +23,11 @@ import { decodeOffsetCursor, encodeOffsetCursor } from './cursor.js';
 import { isHex64, tagValue, tagValues } from './event.js';
 import { fetchVideos } from './feeds.js';
 
+/** 21 million BTC in sats. Nobody paid more, whatever the claim says. */
+const ALL_SATS = 21_000_000 * 100_000_000;
+/** The most ids asked for at once: relays refuse or cut larger filters. */
+const MAX_IDS = 200;
+
 // ---- pure scoring --------------------------------------------------------------------
 
 export interface DecayOptions {
@@ -51,7 +56,7 @@ export interface PaidEvent {
 export interface TrendingScore {
   /** Unique paying pubkeys inside the window — the "paid views" number. Labelled as such. */
   readonly paidViews: number;
-  /** Raw claimed sats inside the window. */
+  /** Raw claimed sats inside the window, at most every sat there is. */
   readonly paidSats: Sats;
   /** Decay-weighted sats: Σ sats·2^(-age/halfLife). The ranking key. */
   readonly decayedSats: number;
@@ -78,6 +83,7 @@ export function scorePaidEvents(
     nutzaps += 1;
     payers.add(e.payer);
   }
+  paidSats = Math.min(paidSats, ALL_SATS);
   return {
     paidViews: payers.size,
     paidSats: paidSats as Sats,
@@ -127,7 +133,10 @@ export interface Nutzap {
   readonly event: NostrEvent;
 }
 
-/** Parse a VERIFIED kind-9321 event. `null` for wrong kind, no recipient, or no proofs. */
+/**
+ * Parse a VERIFIED kind-9321 event. `null` for wrong kind, no recipient, no proofs, or a claim of
+ * more sats than there are.
+ */
 export function parseNutzap(ev: NostrEvent): Nutzap | null {
   if (ev.kind !== NostrKind.NutzapPayout) return null;
   const recipient = tagValue(ev, 'p');
@@ -147,7 +156,7 @@ export function parseNutzap(ev: NostrEvent): Nutzap | null {
     amount += a;
     proofs += 1;
   }
-  if (proofs === 0) return null;
+  if (proofs === 0 || amount > ALL_SATS) return null;
   const e = tagValue(ev, 'e');
   const k = tagValue(ev, 'k');
   const u = tagValue(ev, 'u');
@@ -185,6 +194,8 @@ export interface TrendingOptions extends DecayOptions {
   readonly cursor?: string | undefined;
   /** Max nutzap events to pull from relays for the ranking. Default 2000. */
   readonly maxNutzaps?: number;
+  /** Which videos count towards the page. Default: all. */
+  readonly keep?: (video: VideoManifest) => boolean;
 }
 
 export interface TrendingPage extends Page<VideoManifest> {
@@ -214,27 +225,28 @@ export async function trendingFeed(
     return z ? [z] : [];
   });
   const ranked = rankTrending(groupNutzapsByVideo(nutzaps), now, decay);
-  // Over-fetch so ids that turn out not to be (verified) videos do not shrink the page.
-  const slice = ranked.slice(offset, offset + limit * 2);
-  const videos = await fetchVideos(
-    client,
-    slice.map((e) => e.videoId),
-  );
-  const byId = new Map(videos.map((v) => [v.id, v]));
   const items: VideoManifest[] = [];
   const scores: TrendingEntry[] = [];
-  let consumed = 0;
-  for (const e of slice) {
-    consumed += 1;
-    const v = byId.get(e.videoId);
-    if (!v) continue;
-    items.push(v);
-    scores.push(e);
-    if (items.length === limit) break;
+  // A nutzap can name any id, so read on until the page is full or the ranking ends: ids that are
+  // no (verified) video must not hide the videos ranked below them.
+  let at = offset;
+  for (let step = limit * 2; items.length < limit && at < ranked.length; step = MAX_IDS) {
+    const slice = ranked.slice(at, at + step);
+    const videos = await fetchVideos(
+      client,
+      slice.map((e) => e.videoId),
+    );
+    const byId = new Map(videos.map((v) => [v.id, v]));
+    for (const e of slice) {
+      at += 1;
+      const v = byId.get(e.videoId);
+      if (!v || opts.keep?.(v) === false) continue;
+      items.push(v);
+      scores.push(e);
+      if (items.length === limit) break;
+    }
   }
-  const nextOffset = offset + consumed;
-  const more = items.length === limit && nextOffset < ranked.length;
-  return more ? { items, scores, next: encodeOffsetCursor(nextOffset) } : { items, scores };
+  return at < ranked.length ? { items, scores, next: encodeOffsetCursor(at) } : { items, scores };
 }
 
 /** Per-video paid stats (unique payers + claimed sats) inside the window. */

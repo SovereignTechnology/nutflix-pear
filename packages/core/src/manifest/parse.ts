@@ -24,11 +24,16 @@ import {
   MAX_MIN_PAY_SATS,
   NostrKind,
 } from '../contracts/index.js';
+import { isHttpsUrl } from '../nfx/util.js';
+import { normalizeMintUrl } from '../nostr/nutzap-info.js';
 import { decodeHyperUrl } from './hyper-url.js';
 import { imetaAll, imetaFirst, parseImetaTag } from './imeta.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const P2PK = /^0[23][0-9a-f]{64}$/;
+/** Storyboard bounds: tiles per side of a sprite, and seconds per tile. */
+const MAX_STORYBOARD_SIDE = 1000;
+const MAX_STORYBOARD_INTERVAL_SEC = 1e6;
 
 const fail = (error: ManifestError): Result<never, ManifestError> => ({ ok: false, error });
 
@@ -55,7 +60,7 @@ export function parseVideoEvent(ev: NostrEvent): Result<VideoManifest, ManifestE
   const publishedAt = (published ?? ev.created_at) as UnixSeconds;
 
   // ---- price policy --------------------------------------------------------------
-  const mints = values(tags, 'mint').filter((m) => /^https?:\/\//.test(m)) as MintUrl[];
+  const mints = [...new Set(values(tags, 'mint').flatMap(payableMint))];
   if (mints.length === 0) return fail({ code: 'missing-tag', tag: 'mint' });
 
   const priceTag = first(tags, 'price');
@@ -126,7 +131,7 @@ export function parseVideoEvent(ev: NostrEvent): Result<VideoManifest, ManifestE
     tags: values(tags, 't'),
     renditions,
     price,
-    blossomServers: values(tags, 'blossom'),
+    blossomServers: values(tags, 'blossom').filter(isHttpsUrl),
     event: ev,
   };
   return { ok: true, value: manifest };
@@ -137,6 +142,9 @@ function parseRendition(tag: NostrTag, index: number): Result<Rendition, Manifes
     fail({ code: 'bad-imeta', index, reason });
   const entries = parseImetaTag(tag);
   if (!entries) return bad('imeta entries must be "key value"');
+  // One reader takes the first of two, another the last: they would not play the same file.
+  for (const key of ['url', 'm', 'x', 'size'])
+    if (imetaAll(entries, key).length > 1) return bad(`${key} is given more than once`);
   const url = imetaFirst(entries, 'url');
   if (url === undefined) return bad('missing url');
   const x = imetaFirst(entries, 'x');
@@ -160,7 +168,13 @@ function parseRendition(tag: NostrTag, index: number): Result<Rendition, Manifes
     height = Number(m[2]);
   }
 
-  const imageUrl = imetaFirst(entries, 'image');
+  // Links to other hosts are https or left out: an `http:` or `file:` link would be asked for on
+  // the reader's own machine or network. A video still plays without a picture or captions.
+  const imageEntry = imetaFirst(entries, 'image');
+  const imageUrl =
+    imageEntry !== undefined && (imageEntry.startsWith('hyper://') || isHttpsUrl(imageEntry))
+      ? imageEntry
+      : undefined;
   const imageX = imetaFirst(entries, 'image-x');
   if (imageX !== undefined && !HEX64.test(imageX)) return bad('image-x is not a sha256 hex');
   const imageSizeRaw = imetaFirst(entries, 'image-size');
@@ -192,6 +206,7 @@ function parseRendition(tag: NostrTag, index: number): Result<Rendition, Manifes
     if (parts.length < 2 || parts.length > 3 || !lang || !curl)
       return bad('caption must be <lang> <url> [sha256]');
     if (sha !== undefined && !HEX64.test(sha)) return bad('caption sha256 is not hex');
+    if (!isHttpsUrl(curl)) continue;
     captions.push({ lang, url: curl, ...(sha === undefined ? {} : { sha256: sha as Sha256Hex }) });
   }
 
@@ -205,16 +220,17 @@ function parseRendition(tag: NostrTag, index: number): Result<Rendition, Manifes
     const c = parseUintStr(cols);
     const r = parseUintStr(rows);
     const i = parseNonNegNumber(interval ?? '');
-    if (c === undefined || r === undefined || i === undefined)
+    if (!isSide(c) || !isSide(r) || i === undefined || i > MAX_STORYBOARD_INTERVAL_SEC)
       return bad('storyboard numbers are invalid');
     if (sha !== undefined && !HEX64.test(sha)) return bad('storyboard sha256 is not hex');
-    storyboard = {
-      url: surl,
-      cols: c,
-      rows: r,
-      intervalSec: i,
-      ...(sha === undefined ? {} : { sha256: sha as Sha256Hex }),
-    };
+    if (isHttpsUrl(surl))
+      storyboard = {
+        url: surl,
+        cols: c,
+        rows: r,
+        intervalSec: i,
+        ...(sha === undefined ? {} : { sha256: sha as Sha256Hex }),
+      };
   }
 
   const rendition: Rendition = {
@@ -227,7 +243,7 @@ function parseRendition(tag: NostrTag, index: number): Result<Rendition, Manifes
     ...(bitrateBps === undefined ? {} : { bitrateKbps: bitrateBps / 1000 }),
     hyper,
     hyperUrl: url,
-    fallbacks: imetaAll(entries, 'fallback'),
+    fallbacks: imetaAll(entries, 'fallback').filter(isHttpsUrl),
     ...(imageUrl === undefined
       ? {}
       : {
@@ -260,6 +276,20 @@ function parseSplit(
   if (seeder + creator !== 100)
     return { ok: false, reason: `split sums to ${seeder + creator}, not 100` };
   return { ok: true, value: { seeder, creator } };
+}
+
+/**
+ * A mint to pay at: https, no user-info or query, in the one spelling wallets keep (host in lower
+ * case, no slash at the end). Whoever pays or is paid compares these strings.
+ */
+function payableMint(raw: string): MintUrl[] {
+  const url = normalizeMintUrl(raw);
+  return url !== null && isHttpsUrl(url) && !url.includes('?') ? [url] : [];
+}
+
+/** A number of storyboard columns or rows. */
+function isSide(n: number | undefined): n is number {
+  return n !== undefined && n >= 1 && n <= MAX_STORYBOARD_SIDE;
 }
 
 function parseUintStr(s: string | undefined): number | undefined {
