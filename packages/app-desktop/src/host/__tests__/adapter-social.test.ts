@@ -382,7 +382,7 @@ describe('library with a signer (NIP-51, private sets)', () => {
     const v = videos[0]!.video;
     const list = await kit.sign(viewer, {
       kind: 30005,
-      created_at: 1_757_000_000 as never,
+      created_at: 1_757_000_000,
       tags: [['d', 'liked']],
       content: 'AAAA?iv=BBBB', // the legacy NIP-04 format, which this app does not read
     });

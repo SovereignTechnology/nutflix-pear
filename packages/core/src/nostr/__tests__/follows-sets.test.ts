@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NostrEvent, UnixSeconds } from '../../contracts/index.js';
+import type { NostrEvent } from '../../contracts/index.js';
 import { NostrKind } from '../../contracts/index.js';
 import { asEventId } from '../../mocks/fixtures.js';
 import {
@@ -142,10 +142,7 @@ describe('subscriptions (channel set with kind-3 fallback)', () => {
       C.pubkey,
     ]);
     await setSubscribed(client, C.pubkey, false);
-    expect((await fetchSubscriptions(client, signer.pubkey)).pubkeys).toEqual([
-      A.pubkey,
-      B.pubkey,
-    ]);
+    expect((await fetchSubscriptions(client, signer.pubkey)).pubkeys).toEqual([A.pubkey, B.pubkey]);
   });
 
   it('a tampered channel set from the relay is dropped (falls through to kind 3)', async () => {
@@ -517,7 +514,7 @@ describe('NIP-51 sets: private items go through Signer.nip44* only', () => {
       // Another device's list, dated ahead of this clock: the relay keeps the newer.
       await client.publish({
         kind: NostrKind.VideoSet,
-        created_at: (now() + 100) as UnixSeconds,
+        created_at: now() + 100,
         tags: [['d', d]],
         content: items,
       });
