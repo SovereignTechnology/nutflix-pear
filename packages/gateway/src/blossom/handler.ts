@@ -462,7 +462,10 @@ export class BlossomHandler {
     return this.usage(pubkey) + bytes > quota;
   }
 
-  /** Is there disk for `bytes` more, next to the uploads in flight? */
+  /**
+   * Is there disk for `bytes` more, next to the uploads in flight? One that is being stored counts
+   * twice, which it is: its spool file is still there.
+   */
   private hasRoom(bytes: number): boolean {
     let inFlight = 0;
     for (const n of this.reserved.values()) inFlight += n;
@@ -593,7 +596,7 @@ export class BlossomHandler {
       release = this.reserve(pubkey, declared);
     }
     try {
-      await this.storeUpload(req, res, { declared, claimed, mime, pubkey });
+      await this.storeUpload(req, res, { declared, claimed, mime, pubkey, release });
     } finally {
       release();
     }
@@ -619,9 +622,10 @@ export class BlossomHandler {
       readonly claimed: string | undefined;
       readonly mime: string;
       readonly pubkey: NostrPubkey | null;
+      readonly release: () => void;
     },
   ): Promise<void> {
-    const { declared, claimed, mime } = o;
+    const { declared, claimed, mime, release } = o;
     let pubkey = o.pubkey;
     const tmp = this.spoolPath();
     const spooled = await spoolToFile(req, tmp, {
@@ -659,6 +663,7 @@ export class BlossomHandler {
       // so the spool file must outlive an open it would otherwise race (docs/archive/lanes/L3.md).
       const existing = this.seeder.blob(sha);
       if (existing) {
+        release();
         this.answerExisting(res, pubkey, existing);
         return;
       }
@@ -691,6 +696,9 @@ export class BlossomHandler {
         return;
       }
       this.owners.add(pubkey, sha);
+      // Counted as stored from here on. Freed before the answer: with it, the client may send its
+      // next upload at once.
+      release();
       this.log.info('blob uploaded', {
         sha256: sha,
         size: r.entry.size,
@@ -784,9 +792,13 @@ export class BlossomHandler {
       fail(res, 413, QUOTA_REASON);
       return;
     }
+    if (!this.hasRoom(hold)) {
+      fail(res, 507, 'insufficient storage');
+      return;
+    }
     const release = this.reserve(pubkey, hold);
     try {
-      await this.storeMirror(res, { origin, sha, mime, pubkey, target });
+      await this.storeMirror(res, { origin, sha, mime, pubkey, target, release });
     } finally {
       release();
     }
@@ -800,9 +812,10 @@ export class BlossomHandler {
       readonly mime: string;
       readonly pubkey: NostrPubkey;
       readonly target: URL;
+      readonly release: () => void;
     },
   ): Promise<void> {
-    const { origin, sha, mime, pubkey, target } = o;
+    const { origin, sha, mime, pubkey, target, release } = o;
     const tmp = this.spoolPath();
     const spooled = await spoolIterableToFile(origin.body, tmp, this.limits.maxUploadBytes);
     if (!spooled.ok) {
@@ -829,6 +842,7 @@ export class BlossomHandler {
         return;
       }
       this.owners.add(pubkey, sha);
+      release();
       this.log.info('blob mirrored', {
         sha256: sha,
         size: r.entry.size,

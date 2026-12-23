@@ -1,3 +1,4 @@
+import type * as FsPromises from 'node:fs/promises';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -10,7 +11,7 @@ import { capturedLogger, pubkey, tmpDir } from './helpers.js';
 
 const disk = vi.hoisted(() => ({ writes: 0 }));
 vi.mock('node:fs/promises', async (importOriginal) => {
-  const real = await importOriginal<typeof import('node:fs/promises')>();
+  const real = await importOriginal<typeof FsPromises>();
   return {
     ...real,
     writeFile: (...args: Parameters<typeof real.writeFile>) => {

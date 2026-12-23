@@ -2,6 +2,7 @@
  * Spooling a body to a disk that fails: the readers must end, and take their file with them.
  * `createWriteStream` is the real one, except for a path that ends in `.full`.
  */
+import type * as Fs from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -12,7 +13,7 @@ import { spoolIterableToFile, spoolToFile } from '../http/body.js';
 import { tmpDir } from './helpers.js';
 
 vi.mock('node:fs', async (importOriginal) => {
-  const real = await importOriginal<typeof import('node:fs')>();
+  const real = await importOriginal<typeof Fs>();
   const { Writable } = await import('node:stream');
   /** The file is there, but no write to it succeeds; the stream asks for a pause first. */
   const full = (file: string): InstanceType<typeof Writable> => {

@@ -623,6 +623,40 @@ describe('BUD-04 PUT /mirror', () => {
     expect(r.gateway.seeder.hasBlob(blobSha)).toBe(false);
   });
 
+  it('507 before the body is fetched when the disk has no room for it', async () => {
+    let read = false;
+    const r = await rig({
+      auth: new FakeBlossomAuth({ ok: true, pubkey: UPLOADER }),
+      deps: {
+        mirrorFetch: () =>
+          Promise.resolve({
+            status: 200,
+            contentType: 'video/mp4',
+            contentLength: blob.byteLength,
+            body: (async function* () {
+              read = true;
+              yield await Promise.resolve(blob);
+            })(),
+          }),
+      },
+      raw: {
+        diskCapBytes: 2 * BLOCK,
+        blossom: {
+          publicUrl: 'http://gw.test',
+          allowMirror: true,
+          mirrorAllowedHosts: ['cdn.example'],
+        },
+      },
+    });
+    const res = await request(`${r.url}/mirror`, {
+      method: 'PUT',
+      headers: { Authorization: 'Nostr x' },
+      body: JSON.stringify({ url: `https://cdn.example/${blobSha}.mp4` }),
+    });
+    expect(res.status).toBe(507);
+    expect(read).toBe(false);
+  });
+
   const fetchOk = (url: URL) =>
     Promise.resolve(
       url.pathname.includes(blobSha)
