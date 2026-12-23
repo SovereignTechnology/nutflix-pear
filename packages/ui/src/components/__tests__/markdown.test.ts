@@ -208,6 +208,10 @@ describe('Markdown renderer — raw HTML never renders', () => {
     ['openers whose closer is lines away', `${'*a\n'.repeat(12_000)}x*`],
     ['brackets sharing one bad target', `${'['.repeat(100_000)}](${'a'.repeat(100_000)} b)`],
     ['bad URLs before a run of dots', `${'http://%/'.repeat(50)}${'.'.repeat(10_000)}x`],
+    ['bad URLs before a run of quotes', `${'http://%'.repeat(10_000)}${'’'.repeat(100_000)}`],
+    ['links that end at one far bracket', `${'[x](a'.repeat(40_000)})`],
+    ['links before one far space', `${'[x](a'.repeat(40_000)} b)`],
+    ['links that share the spaces after them', `${'[x](a'.repeat(20_000)}${' '.repeat(200_000)})`],
   ])('parses a hostile text in time: %s', (_name, src) => {
     const start = performance.now();
     const tokens = parseInline(src);
