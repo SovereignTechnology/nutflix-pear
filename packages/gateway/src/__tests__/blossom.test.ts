@@ -5,6 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -23,8 +24,8 @@ import {
 } from '../blossom/handler.js';
 import { OWNERS_FILE, REPORTS_FILE } from '../blossom/store.js';
 import { FakeBlossomAuth } from './fake-blossom-auth.js';
-import { BLOCK, cleanupRigs, fixtureBytes, pubkey, request, rig } from './helpers.js';
-import type { Rig } from './helpers.js';
+import { BLOCK, cleanupRigs, fixtureBytes, pubkey, request, rig, until } from './helpers.js';
+import type { HttpResult, Rig } from './helpers.js';
 
 afterEach(cleanupRigs);
 
@@ -150,6 +151,31 @@ function uploadHeaders(
     Authorization: 'Nostr ZmFrZQ==',
     ...extra,
   };
+}
+
+/** A `PUT /upload` that has sent only the beginning of its body; `finish` sends the rest. */
+function startUpload(
+  r: Rig,
+  begin: Uint8Array,
+  headers: Record<string, string>,
+): { readonly answer: Promise<HttpResult>; readonly finish: (rest: Uint8Array) => void } {
+  const req = http.request(`${r.url}/upload`, {
+    method: 'PUT',
+    headers: uploadHeaders(begin, headers),
+  });
+  const answer = new Promise<HttpResult>((resolve, reject) => {
+    req.on('error', reject);
+    req.on('response', (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) });
+        req.destroy();
+      });
+    });
+  });
+  req.write(Buffer.from(begin));
+  return { answer, finish: (rest) => req.end(Buffer.from(rest)) };
 }
 
 describe('F15: a per-pubkey upload quota', () => {
@@ -281,6 +307,64 @@ describe('BUD-02 PUT /upload through the BlossomAuth boundary', () => {
     });
     expect(again.status).toBe(200);
     expect((JSON.parse(again.body.toString()) as { sha256: string }).sha256).toBe(s);
+  });
+
+  it('a blob it already holds is answered without its body: nothing is spooled, also on a full disk', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({ auth, raw: { diskCapBytes: 4 * BLOCK } });
+    const held = fixtureBytes(4, 1);
+    expect((await r.gateway.seeder.putBytes(held, { mime: 'video/mp4' })).ok).toBe(true);
+    expect(r.gateway.seeder.diskCap.freeBytes).toBe(0);
+    // Everything but the last block of the body: the answer does not wait for it.
+    const claim = (length: number): Promise<HttpResult> =>
+      startUpload(r, held.subarray(0, 3 * BLOCK), {
+        'Content-Length': String(length),
+        'X-SHA-256': sha(held),
+      }).answer;
+    const ok = await claim(held.byteLength);
+    expect(ok.status).toBe(200);
+    expect(JSON.parse(ok.body.toString())).toMatchObject({ sha256: sha(held), size: 4 * BLOCK });
+    expect(r.gateway.owners.owns(UPLOADER, sha(held))).toBe(true);
+    // A body of another length cannot have that hash.
+    expect((await claim(100 * BLOCK)).status).toBe(409);
+    expect(await readdir(path.join(r.config.dataDir, UPLOAD_SPOOL_DIR))).toEqual([]);
+  });
+
+  it('507 when the uploads under way have taken what is left of the disk', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({ auth, raw: { diskCapBytes: 4 * BLOCK } });
+    const first = fixtureBytes(3, 1);
+    const underWay = startUpload(r, first.subarray(0, BLOCK), {
+      'Content-Length': String(first.byteLength),
+      'X-SHA-256': sha(first),
+    });
+    await until(() => auth.calls.length === 1);
+    auth.defaultResult = { ok: true, pubkey: pubkey('someone-else') };
+    const second = fixtureBytes(2, 2);
+    const headers = { 'X-SHA-256': sha(second) };
+    const refused = await request(`${r.url}/upload`, {
+      method: 'PUT',
+      headers: uploadHeaders(second, headers),
+      body: Buffer.from(second),
+    });
+    expect(refused.status).toBe(507);
+    const { 'Content-Length': length = '', ...rest } = uploadHeaders(second, headers);
+    const preflight = await request(`${r.url}/upload`, {
+      method: 'HEAD',
+      headers: { ...rest, 'X-Content-Length': length, 'X-Content-Type': 'video/mp4' },
+    });
+    expect(preflight.status).toBe(507);
+
+    underWay.finish(first.subarray(BLOCK));
+    expect((await underWay.answer).status).toBe(201);
+    // One block is left, and nothing is held any more.
+    const third = fixtureBytes(1, 3);
+    const fits = await request(`${r.url}/upload`, {
+      method: 'PUT',
+      headers: uploadHeaders(third, { 'X-SHA-256': sha(third) }),
+      body: Buffer.from(third),
+    });
+    expect(fits.status).toBe(201);
   });
 
   it('401 and 403 from the test double are passed through with the reason only — never the token', async () => {
