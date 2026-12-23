@@ -199,6 +199,40 @@ describe('Markdown renderer — raw HTML never renders', () => {
     r.unmount();
   });
 
+  // Each of these took seconds to minutes when every opener searched the rest of the text again.
+  it.each([
+    ['openers of one star', '*a '.repeat(12_000)],
+    ['openers of two stars', '**a '.repeat(12_000)],
+    ['openers of one underscore', '_a '.repeat(12_000)],
+    ['openers of two underscores', '__a '.repeat(12_000)],
+    ['openers whose closer is lines away', `${'*a\n'.repeat(12_000)}x*`],
+    ['brackets sharing one bad target', `${'['.repeat(40_000)}](${'a'.repeat(40_000)} b)`],
+    ['bad URLs before a run of dots', `${'http://%/'.repeat(50)}${'.'.repeat(10_000)}x`],
+  ])('parses a hostile text in time: %s', (_name, src) => {
+    const start = performance.now();
+    const tokens = parseInline(src);
+    expect(performance.now() - start).toBeLessThan(1000);
+    // Nothing in it is markup: it comes back as it went in.
+    expect(toPlainText([{ type: 'paragraph', children: tokens }])).toBe(src);
+  });
+
+  it('an opener with no closer of its own does not hide the ones after it', () => {
+    expect(parseInline('*a\nb* *c*')).toEqual([
+      { type: 'text', value: '*a' },
+      { type: 'br' },
+      { type: 'text', value: 'b* ' },
+      { type: 'em', children: [{ type: 'text', value: 'c' }] },
+    ]);
+    expect(parseInline('[x](bad y) [z](https://a.example)')).toEqual([
+      { type: 'text', value: '[x](bad y) ' },
+      {
+        type: 'link',
+        href: 'https://a.example',
+        children: [{ type: 'text', value: 'z' }],
+      },
+    ]);
+  });
+
   it('no component source uses dangerouslySetInnerHTML or innerHTML', () => {
     const root = join(here, '..');
     const offenders: string[] = [];
