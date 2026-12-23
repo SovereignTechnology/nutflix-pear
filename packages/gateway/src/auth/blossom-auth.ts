@@ -244,7 +244,8 @@ export class BlossomAuthImpl implements BlossomAuth {
     }
 
     // 6: hash.
-    if (TARGETS_BLOB[req.verb] || (req.verb === 'get' && req.sha256 !== undefined)) {
+    const pending = req.hashPending === true;
+    if (!pending && (TARGETS_BLOB[req.verb] || (req.verb === 'get' && req.sha256 !== undefined))) {
       const sha: Sha256Hex | undefined = req.sha256;
       if (sha === undefined || !tagValuesNamed(ev, 'x').includes(sha)) return fail('wrong-hash');
     }
@@ -266,6 +267,7 @@ export class BlossomAuthImpl implements BlossomAuth {
     this.sweep(now, this.seen.size >= this.capacity || this.usedUp(pubkey));
     if (this.usedUp(pubkey)) return fail('too-many');
     if (this.seen.size >= this.capacity) return fail('busy');
+    if (pending) return { ok: true, pubkey, event: ev };
     this.remember(ev.id, pubkey, Math.min(expiration - 1, createdAt + this.maxAgeSec));
     return { ok: true, pubkey, event: ev };
   }

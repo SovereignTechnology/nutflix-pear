@@ -19,7 +19,7 @@ import type * as NodeHttp from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import type { Duplex as NodeDuplex } from 'node:stream';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import path from 'node:path';
 
 import type {
@@ -153,6 +153,8 @@ export class Gateway {
   readonly reports: ReportStore;
   private readonly server: Server;
   private readonly httpLimiter: RateLimiter;
+  /** The responses of each connection that are not closed yet. */
+  private readonly responses = new WeakMap<Socket, Set<ServerResponse>>();
   private readonly deps: GatewayDeps;
   private readonly detachers = new Map<string, () => void>();
   private readonly coreDetachers = new Map<string, () => void>();
@@ -249,9 +251,19 @@ export class Gateway {
       keepAliveTimeout: config.http.socketIdleTimeoutMs,
       maxHeaderSize: 16 * 1024,
     });
+    // Not a timer set on the socket by hand: Node replaces that one after the first response.
+    this.server.timeout = config.http.socketIdleTimeoutMs;
     this.server.on('connection', (socket) => {
-      socket.setTimeout(config.http.socketIdleTimeoutMs, () => {
-        socket.destroy();
+      const responses = new Set<ServerResponse>();
+      this.responses.set(socket, responses);
+      socket.once('close', () => {
+        // Node closes only the response it was sending. Without this, those queued behind it would
+        // keep their slots, and the blobs they have open.
+        for (const res of responses) {
+          if (res.socket !== null) continue;
+          res.destroy();
+          res.emit('close');
+        }
       });
     });
     this.server.on('request', (req, res) => {
@@ -622,7 +634,12 @@ export class Gateway {
       res.end();
       return;
     }
-    res.once('close', admitted.release);
+    const responses = this.responses.get(req.socket);
+    responses?.add(res);
+    res.once('close', () => {
+      responses?.delete(res);
+      admitted.release();
+    });
     this.blossom.handle(req, res).catch((err: unknown) => {
       this.log.error('request handler threw', { error: err });
       if (!res.headersSent) {

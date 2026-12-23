@@ -139,10 +139,10 @@ export function servedAs(mime: string | undefined): {
 }
 
 /**
- * Largest body `PUT /upload` spools BEFORE the token is checked, i.e. when the client sent no
- * `X-SHA-256` (the token then has to be checked against the hash of the body). Bigger bodies must
- * name their hash up front, so an unauthenticated client cannot make the gateway write gigabytes
- * to disk (F15). nostr-tools' Blossom client always sends the header.
+ * Largest body `PUT /upload` spools before it knows that the token is for that body, i.e. when the
+ * client sent no `X-SHA-256`: everything else about the token is checked first. Bigger bodies must
+ * name their hash up front, so that a token for one blob cannot make the gateway write gigabytes of
+ * another to disk (F15). nostr-tools' Blossom client always sends the header.
  */
 export const MAX_UNHASHED_UPLOAD_BYTES = 8 * 1024 * 1024;
 
@@ -457,7 +457,8 @@ export class BlossomHandler {
     req: IncomingMessage,
     res: Res,
     verb: BlossomVerb,
-    sha256: Sha256Hex | null,
+    /** 'pending': only the body will tell, and then the token has to be authorised again. */
+    sha256: Sha256Hex | 'pending' | null,
     headerOverride?: string,
   ): Promise<NostrPubkey | null> {
     if (this.auth === null) {
@@ -470,9 +471,12 @@ export class BlossomHandler {
       return null;
     }
     const now = Math.floor(this.now() / 1000);
-    const r = await this.auth.verify(
-      sha256 === null ? { verb, header: h, now } : { verb, header: h, sha256, now },
-    );
+    const r = await this.auth.verify({
+      verb,
+      header: h,
+      now,
+      ...(sha256 === 'pending' ? { hashPending: true } : sha256 === null ? {} : { sha256 }),
+    });
     if (!r.ok) {
       this.log.info('blossom auth rejected', { verb, reason: r.reason, status: r.status });
       fail(res, r.status, `unauthorized: ${r.reason}`);
@@ -651,9 +655,12 @@ export class BlossomHandler {
       fail(res, 415, 'blob type not accepted');
       return;
     }
-    // With a claimed hash the token is checked BEFORE any body byte is accepted.
+    // The token is checked BEFORE any body byte is accepted.
     let pubkey: NostrPubkey | null = null;
-    if (claimed !== undefined) {
+    if (claimed === undefined) {
+      // All but its hash, which only the body will tell: that and the quota follow in `storeUpload`.
+      if ((await this.authorize(req, res, 'upload', 'pending')) === null) return;
+    } else {
       pubkey = await this.authorize(req, res, 'upload', claimed as Sha256Hex);
       if (pubkey === null) return;
       // F15: the quota is checked, and held, before any body byte is accepted.
@@ -675,9 +682,13 @@ export class BlossomHandler {
     }
     const held = this.hold();
     if (pubkey !== null) held.quota(pubkey, declared);
+    // Storing may take longer than a connection may be idle, and the client has nothing to send
+    // meanwhile. While its body comes in, the limits of `spoolToFile` hold.
+    req.socket.setTimeout(0);
     try {
       await this.storeUpload(req, res, { declared, claimed, mime, pubkey, held });
     } finally {
+      req.socket.setTimeout(this.limits.socketIdleTimeoutMs);
       held.release();
     }
   }
@@ -731,7 +742,7 @@ export class BlossomHandler {
       }
       const sha = spooled.sha256 as Sha256Hex;
       if (pubkey === null) {
-        // A small upload without X-SHA-256: authorised (and its quota checked) now.
+        // A small upload without X-SHA-256: authorised for this hash (and its quota checked) now.
         pubkey = await this.authorize(req, res, 'upload', sha);
         if (pubkey === null) return;
         if (this.overQuota(pubkey, sha, spooled.size)) {
