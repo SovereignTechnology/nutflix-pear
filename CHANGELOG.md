@@ -64,6 +64,12 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   nor to what you published.
 - **History off records nothing,** for paid videos too; it deletes nothing.
 
+### Fixed
+
+- **Publishing works for every video, not only the first one stored.** In every earlier release a
+  video whose file was not the first in the app's store, or that had a second quality, failed at
+  the publish step: its `hyper://` address left out where the file starts.
+
 ### Security
 
 - **A crafted comment, title or description can no longer freeze the page.** Some texts made the
