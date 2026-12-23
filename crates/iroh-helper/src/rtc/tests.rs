@@ -489,6 +489,39 @@ fn files_are_read_from_the_asked_offset_only() {
     }
 }
 
+thread_local! {
+    /// What the next `read_from` on this thread runs between its look at a path and its open.
+    static BEFORE_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn before_open() {
+    if let Some(run) = BEFORE_OPEN.take() {
+        run();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_put_in_a_checked_path_does_not_lead_out_of_the_root() {
+    let other = Dir::new("swap-other");
+    let outside = other.file("f", b"elsewhere!");
+    // In place of the file itself, and of a directory above it.
+    let read = [("d/f", &outside.path), ("d", &other.0)].map(|(name, to)| {
+        let dir = Dir::new("swap");
+        let root = std::fs::canonicalize(&dir.0).unwrap();
+        std::fs::create_dir(dir.0.join("d")).unwrap();
+        let seg = dir.file("d/f", b"0123456789");
+        let (at, to) = (dir.0.join(name), to.clone());
+        BEFORE_OPEN.set(Some(Box::new(move || {
+            std::fs::rename(&at, at.with_extension("was")).unwrap();
+            std::os::unix::fs::symlink(to, at).unwrap();
+        })));
+        read_from(&seg.path, 10, 0, Some(&root))
+    });
+    assert_eq!(read, [None, None]);
+}
+
 #[test]
 fn messages_quoting_a_remote_are_cut() {
     let e = fail("bad-request", "é".repeat(MAX_MSG));

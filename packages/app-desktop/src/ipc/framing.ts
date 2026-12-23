@@ -183,15 +183,18 @@ export class FrameDecoder {
     }
     const out = new Uint8Array(n);
     let o = 0;
+    let used = 0;
     while (o < n) {
-      const c = this.chunks[0];
+      const c = this.chunks[used];
       if (c === undefined) throw new RangeError('framing: buffer underflow');
       const k = Math.min(c.length, n - o);
       out.set(c.subarray(0, k), o);
       o += k;
-      if (k === c.length) this.chunks.shift();
-      else this.chunks[0] = c.subarray(k);
+      if (k === c.length) used += 1;
+      else this.chunks[used] = c.subarray(k);
     }
+    // All at once: a `shift` for each moves every chunk after it, and a frame may come in many.
+    this.chunks.splice(0, used);
     this.buffered -= n;
     return out;
   }
