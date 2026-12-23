@@ -3,8 +3,10 @@
  *
  * Put flow (`putBytes` / `putStream`): hash → dedupe against the index → reserve disk cap
  * → chunk into `blockSize` blocks through `Hyperblobs.createWriteStream()`, hashed again as they
- * are written → commit index, saved before the put is answered. A put that fails on the way
- * clears the blocks it wrote; puts of the same bytes at once are one write.
+ * are written → commit index, saved before the put is answered. A put that fails on the way, or is
+ * stopped by `close()`, clears the blocks it wrote; puts of the same bytes at once are one write.
+ * If the process dies meanwhile they stay, and no later start clears them: blocks that no entry
+ * names may as well be a profile image, or a video whose index file could not be read.
  * For files the hash pass streams the file once before the write pass (two reads, zero
  * risk of writing a duplicate or overshooting the cap). The second `source()` is opened
  * LAZILY, only once the write pass actually starts: on the dedupe / disk-cap early returns
@@ -40,6 +42,15 @@ export const DEFAULT_CORE_NAME = 'blobs' as const;
 
 /** The Protomux protocol Hypercore replicates on (hypercore 11.35.3 `lib/replicator.js`). */
 const HYPERCORE_PROTOCOL = 'hypercore/alpha';
+
+/**
+ * How long `close` waits for the puts it stops. They end at once unless the core itself hangs: one
+ * that Hypercore is still recovering takes no block until it is closed. Well below the 10 s after
+ * which the desktop worker exits by force, of which its play sessions may have used 5 s.
+ */
+const CLOSE_WAIT_MS = 3_000;
+
+const CLOSED = 'the store is closed';
 
 /**
  * Lane W8b-p2p, round 9 (F57): the Corestore every seeder replicates — the desktop worker's
@@ -117,6 +128,11 @@ export type PutResult =
   | { readonly ok: true; readonly entry: CasEntry; readonly deduplicated: boolean }
   | { readonly ok: false; readonly error: PutError };
 
+const writeFailed = (err: unknown): PutResult => ({
+  ok: false,
+  error: { code: 'write-failed', message: err instanceof Error ? err.message : String(err) },
+});
+
 export interface PutOptions {
   readonly core?: string;
   readonly mime?: string;
@@ -157,8 +173,10 @@ export class BlobStore {
   private readonly byKey = new Map<string, SeedCore>();
   /** Opens in flight, by name (`key:<hex>` for a key): concurrent callers share one (W8b-p2p). */
   private readonly opening = new Map<string, Promise<SeedCore>>();
-  /** Puts under way, by sha256. */
-  private readonly putting = new Map<string, Promise<PutResult>>();
+  /** Puts and removals under way, by sha256. */
+  private readonly busy = new Map<string, Promise<unknown>>();
+  /** The streams that the puts under way write to. */
+  private readonly writing = new Set<BlobWriteStream>();
   private readonly log: Logger;
   private closed = false;
 
@@ -368,33 +386,92 @@ export class BlobStore {
     });
   }
 
-  /** Drop the index entry, clear the blob's blocks locally, free the cap. */
+  /**
+   * Drop the index entry, clear the blob's blocks locally, free the cap. Rejects when that fails:
+   * the blob is then still indexed and counted, and can be removed later.
+   */
   async remove(sha256: string): Promise<boolean> {
-    const e = this.opts.index.get(sha256);
-    if (!e) return false;
-    // The entry goes first: a second call meanwhile finds nothing to free again, and a put of the
-    // same bytes writes them anew instead of naming blocks that are being cleared.
-    this.opts.index.remove(sha256);
-    const sc = await this.openCoreByKey(fromHex(e.coreKey));
-    await sc.blobs.clear(e.blob);
-    this.opts.diskCap.free(e.size);
-    this.log.info('blob removed', { sha256: e.sha256, size: e.size });
-    return true;
+    return this.inTurn(sha256.toLowerCase(), async () => {
+      const e = this.opts.index.get(sha256);
+      if (!e) return false;
+      this.assertOpen();
+      await this.drop(e, { saveFirst: true });
+      this.log.info('blob removed', { sha256: e.sha256, size: e.size });
+      return true;
+    });
   }
 
+  /**
+   * Take a blob out of the index, off the disk and out of the cap. If that fails on the way its
+   * entry is put back: what is still on the disk stays counted, and can be removed later.
+   */
+  private async drop(e: CasEntry, opts: { readonly saveFirst: boolean }): Promise<void> {
+    this.opts.index.remove(e.sha256);
+    try {
+      // Named in the file without its blocks, the blob would be unreadable after a restart, and a
+      // new put of its bytes would find it there and store nothing.
+      if (opts.saveFirst) await this.opts.index.saved();
+      await this.clearBlocks(e);
+    } catch (err) {
+      this.opts.index.restore(e);
+      throw err;
+    }
+    this.opts.diskCap.free(e.size);
+  }
+
+  /** Rejects only if the blocks are still there. */
+  private async clearBlocks(e: CasEntry): Promise<void> {
+    const { core, blobs } = await this.openCoreByKey(fromHex(e.coreKey));
+    try {
+      await blobs.clear(e.blob);
+    } catch (err) {
+      // Hypercore clears all of them or none, but saves its hints after that, which can fail too.
+      if (await core.has(e.blob.blockOffset)) throw err;
+    }
+  }
+
+  /**
+   * Stop the puts under way, and give them the time to clear what they wrote: once their cores are
+   * closed nothing can, and nothing finds those blocks again.
+   */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    for (const ws of this.writing) ws.destroy(new Error(CLOSED));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = await Promise.race([
+      Promise.allSettled([...this.busy.values()]).then(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => {
+          resolve(true);
+        }, CLOSE_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (late) this.log.warn('a put did not stop in time: blocks it wrote may be left behind');
     for (const sc of this.cores.values()) await sc.core.close();
     this.cores.clear();
     this.byKey.clear();
     await this.store.close();
   }
 
+  private assertOpen(): void {
+    if (this.closed) throw new Error(CLOSED);
+  }
+
+  /** One put or removal of the same bytes at a time: the next one finds what this one has left. */
+  private async inTurn<T>(sha: string, work: () => Promise<T>): Promise<T> {
+    for (let other = this.busy.get(sha); other !== undefined; other = this.busy.get(sha))
+      await other.catch(() => undefined);
+    const mine = work().finally(() => this.busy.delete(sha));
+    this.busy.set(sha, mine);
+    return mine;
+  }
+
   /**
-   * One put of the same bytes at a time: one that comes meanwhile waits, then takes the entry, or
-   * writes the bytes itself if that put failed. `open` is called at most once, and only when the
-   * write pass really starts.
+   * A put that comes while the same bytes are being put waits, then takes the entry, or writes the
+   * bytes itself if that put failed. `open` is called at most once, and only when the write pass
+   * really starts.
    */
   private async writeHashed(
     sha: Sha256Hex,
@@ -402,13 +479,21 @@ export class BlobStore {
     open: () => Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
     opts: PutOptions,
   ): Promise<PutResult> {
-    for (let other = this.putting.get(sha); other !== undefined; other = this.putting.get(sha))
-      await other;
-    const dup = this.opts.index.get(sha);
-    if (dup) return { ok: true, entry: dup, deduplicated: true };
-    const put = this.writeNew(sha, size, open, opts).finally(() => this.putting.delete(sha));
-    this.putting.set(sha, put);
-    return put;
+    return this.inTurn<PutResult>(sha, async () => {
+      const dup = this.opts.index.get(sha);
+      if (!dup) return this.writeNew(sha, size, open, opts);
+      // Here, but not in the index file: a put or a removal of it failed half-way, and its blocks
+      // could not be cleared. Saving it is all that is left to do.
+      if (!this.opts.index.isSaved(dup)) {
+        this.opts.index.restore(dup);
+        try {
+          await this.opts.index.saved();
+        } catch (err) {
+          return writeFailed(err);
+        }
+      }
+      return { ok: true, entry: dup, deduplicated: true };
+    });
   }
 
   private async writeNew(
@@ -430,8 +515,11 @@ export class BlobStore {
       };
     }
 
+    let entry: CasEntry | null = null;
     try {
+      this.assertOpen();
       const sc = await this.openCore(opts.core ?? DEFAULT_CORE_NAME);
+      this.assertOpen();
       const { id, sha256 } = await this.writeBlocks(sc, open());
       if (id.byteLength !== size) {
         await sc.blobs.clear(id);
@@ -446,7 +534,7 @@ export class BlobStore {
         throw new Error('the bytes changed while they were being stored');
       }
       reservation.commit();
-      const entry = this.opts.index.add({
+      entry = this.opts.index.add({
         sha256: sha,
         coreKey: sc.keyHex,
         blob: id,
@@ -464,11 +552,17 @@ export class BlobStore {
       return { ok: true, entry, deduplicated: false };
     } catch (err) {
       reservation.release();
-      // Stored already, but not saved in the index.
-      await this.remove(sha).catch(() => false);
-      const message = err instanceof Error ? err.message : String(err);
+      // Stored already, but not saved in the index. Its blocks go at once: the index has just failed
+      // to be saved, and may fail again without it.
+      if (entry !== null)
+        await this.drop(entry, { saveFirst: false }).catch((error: unknown) => {
+          this.log.error('blocks of a blob that was not saved were not cleared', {
+            sha256: sha,
+            error,
+          });
+        });
       this.log.error('blob write failed', { sha256: sha, error: err });
-      return { ok: false, error: { code: 'write-failed', message } };
+      return writeFailed(err);
     }
   }
 
@@ -481,6 +575,7 @@ export class BlobStore {
     source: Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
   ): Promise<{ readonly id: HyperblobId; readonly sha256: Sha256Hex }> {
     const ws: BlobWriteStream = sc.blobs.createWriteStream();
+    this.writing.add(ws);
     const hash = this.opts.crypto.createSha256();
     // The stream has the core for itself from `open`, when its id gets its first block, to `close`:
     // the length read there is still the end of its own blocks.
@@ -497,6 +592,7 @@ export class BlobStore {
     });
     const closed = new Promise<void>((resolve) => {
       ws.once('close', () => {
+        this.writing.delete(ws);
         at.closed = true;
         at.end = sc.core.length;
         resolve();
@@ -504,7 +600,6 @@ export class BlobStore {
       });
     });
     const blockSize = this.opts.blockSize;
-    let pending: Uint8Array | null = null;
 
     const write = async (block: Uint8Array): Promise<void> => {
       hash.update(block);
@@ -516,7 +611,8 @@ export class BlobStore {
       if (at.error !== null) throw at.error;
     };
 
-    try {
+    const writeAll = async (): Promise<void> => {
+      let pending: Uint8Array | null = null;
       for await (const chunk of source) {
         let buf: Uint8Array = chunk;
         if (pending !== null) {
@@ -535,6 +631,11 @@ export class BlobStore {
       }
       if (pending !== null) await write(pending);
       ws.end();
+    };
+
+    try {
+      // A stream that failed, or was stopped, ends the put even while `source` says nothing.
+      await Promise.race([writeAll(), closed]);
       await closed;
       if (at.error !== null) throw at.error;
       return { id: ws.id, sha256: hash.digestHex() as Sha256Hex };

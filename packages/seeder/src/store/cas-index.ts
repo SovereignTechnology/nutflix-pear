@@ -78,6 +78,8 @@ export class CasIndex {
   private readonly store: JsonStore<CasFile>;
   private readonly now: () => UnixSeconds;
   private writeChain: Promise<void> = Promise.resolve();
+  /** The entries that are in the file. */
+  private inFile: ReadonlySet<CasEntry> = new Set();
   private loaded = false;
   corruptOnLoad = false;
   lastPersistError: Error | null = null;
@@ -98,6 +100,7 @@ export class CasIndex {
     this.corruptOnLoad = corrupt;
     this.map.clear();
     for (const e of value.entries) this.map.set(e.sha256, e);
+    this.inFile = new Set(value.entries);
     this.loaded = true;
   }
 
@@ -128,6 +131,18 @@ export class CasIndex {
     const ok = this.map.delete(sha256.toLowerCase());
     if (ok) this.persist();
     return ok;
+  }
+
+  /** Put an entry back as it was, and try to save it (again). */
+  restore(entry: CasEntry): void {
+    this.assertLoaded();
+    this.map.set(entry.sha256, entry);
+    this.persist();
+  }
+
+  /** Whether this entry is in the file. One just added is not, until `saved()` resolves. */
+  isSaved(entry: CasEntry): boolean {
+    return this.inFile.has(entry);
   }
 
   entries(): readonly CasEntry[] {
@@ -161,6 +176,7 @@ export class CasIndex {
       .then(() => this.store.save(snapshot))
       .then(() => {
         this.lastPersistError = null;
+        this.inFile = new Set(snapshot.entries);
       })
       .catch((err: unknown) => {
         this.lastPersistError = err instanceof Error ? err : new Error(String(err));

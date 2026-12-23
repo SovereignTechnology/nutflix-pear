@@ -66,9 +66,10 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ### Fixed
 
-- **An upload that fails leaves nothing behind.** Its half-written data is cleared from the disk,
-  a write error ends the upload instead of leaving it waiting, and a video counts as stored only
-  once the app can find it again after a restart.
+- **An upload that fails while the app is running leaves nothing behind.** Its half-written data is
+  cleared from the disk, a write error ends the upload instead of leaving it waiting, and a video
+  counts as stored only once the app can find it again after a restart. An upload cut short by
+  quitting the app, or by a crash, can still leave data on the disk.
 
 ### Security
 
