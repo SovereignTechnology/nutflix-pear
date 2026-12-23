@@ -367,7 +367,7 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
   const reopened = async (over: Partial<BlobStoreOptions> = {}): Promise<BlobStore> => {
     await store.close();
     await index.flushed();
-    index = new CasIndex({ ...adapters, dataDir: dir });
+    index = new CasIndex({ ...adapters, fs: over.fs ?? adapters.fs, dataDir: dir });
     await index.load();
     cap = new DiskCap(100 * BLOCK, index.totalBytes());
     store = new BlobStore({
@@ -381,6 +381,28 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
     });
     await store.ready();
     return store;
+  };
+  /** `reopened`, on a disk that takes no index file while it is `full`. */
+  const reopenedOnDisk = async (logger = capturedLogger().logger): Promise<{ full: boolean }> => {
+    const disk = { full: false };
+    await reopened({
+      logger,
+      fs: {
+        ...adapters.fs,
+        writeFile: (to, bytes) =>
+          disk.full ? Promise.reject(new Error('disk full')) : adapters.fs.writeFile(to, bytes),
+      },
+    });
+    return disk;
+  };
+  /** The default core fails to clear blocks, until the returned function is called. */
+  const failClear = async (): Promise<() => void> => {
+    const { blobs } = await store.openCore();
+    const clear = blobs.clear.bind(blobs);
+    blobs.clear = () => Promise.reject(new Error('no space'));
+    return () => {
+      blobs.clear = clear;
+    };
   };
   const pattern = (blocks: number, step: number): Uint8Array =>
     new Uint8Array(BLOCK * blocks).map((_, i) => (i * step) % 253);
@@ -556,6 +578,107 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
     await nothingStored();
     full = false;
     expect((await store.putBytes(data)).ok).toBe(true);
+  });
+
+  it('closing the store stops the puts under way, and what they wrote is cleared', async () => {
+    await reopened();
+    const data = pattern(40, 7);
+    let stalled: () => void = () => undefined;
+    const stall = new Promise<void>((resolve) => {
+      stalled = resolve;
+    });
+    let passes = 0;
+    // The write pass gets 36 blocks. Then its source says nothing more, and does not end either.
+    const source = async function* (): AsyncIterable<Uint8Array> {
+      const stalls = ++passes > 1;
+      let n = 0;
+      for await (const block of inBlocks(data)) {
+        if (stalls && ++n > 36) {
+          stalled();
+          await new Promise<void>(() => undefined);
+        }
+        yield block;
+      }
+    };
+    const puts = [store.putStream(source, data.byteLength)];
+    await stall;
+    // One waits for the put of the same bytes, the other for its turn at the core.
+    puts.push(store.putBytes(data), store.putBytes(pattern(3, 5)));
+    expect(await held()).toBeGreaterThan(0);
+    await store.close();
+    await reopened();
+    await nothingStored();
+    const failed = { ok: false, error: { code: 'write-failed' } };
+    expect(await Promise.all(puts)).toMatchObject([failed, failed, failed]);
+  });
+
+  it('a blob is not removed while the index cannot be saved without it', async () => {
+    const disk = await reopenedOnDisk();
+    const data = pattern(3, 7);
+    const r = await store.putBytes(data);
+    if (!r.ok) throw new Error('put failed');
+    const sha = r.entry.sha256;
+    disk.full = true;
+    await expect(store.remove(sha)).rejects.toThrow('disk full');
+    expect(store.entry(sha)).toEqual(r.entry);
+    expect(Buffer.from((await store.get(sha))!)).toEqual(Buffer.from(data));
+    expect([cap.usedBytes, await held()]).toEqual([data.byteLength, 3]);
+    disk.full = false;
+    expect(await store.remove(sha)).toBe(true);
+    await nothingStored();
+  });
+
+  it('a blob whose blocks cannot be cleared stays in the index, and can be removed later', async () => {
+    await reopened();
+    const data = pattern(3, 7);
+    const size = data.byteLength;
+    const r = await store.putBytes(data);
+    if (!r.ok) throw new Error('put failed');
+    const mend = await failClear();
+    const removing = store.remove(r.entry.sha256);
+    const again = store.putBytes(data); // the same bytes, put meanwhile
+    await expect(removing).rejects.toThrow('no space');
+    expect(await again).toEqual({ ok: true, entry: r.entry, deduplicated: true });
+    expect([cap.usedBytes, index.totalBytes(), await held()]).toEqual([size, size, 3]);
+    mend();
+    expect(await store.remove(r.entry.sha256)).toBe(true);
+    await nothingStored();
+  });
+
+  it('a blob whose blocks are gone is removed, even if clearing them ended in an error', async () => {
+    await reopened();
+    const r = await store.putBytes(pattern(3, 7));
+    if (!r.ok) throw new Error('put failed');
+    const { blobs } = await store.openCore();
+    const clear = blobs.clear.bind(blobs);
+    // Hypercore saves its hints after the blocks are gone, and that can fail too.
+    blobs.clear = async (id) => {
+      await clear(id);
+      throw new Error('no space');
+    };
+    expect(await store.remove(r.entry.sha256)).toBe(true);
+    await nothingStored();
+  });
+
+  it('a put that can be neither saved nor cleared stays counted, and the next one only saves it', async () => {
+    const { logger, records } = capturedLogger();
+    const disk = await reopenedOnDisk(logger);
+    const data = pattern(3, 7);
+    const failed = { ok: false, error: { code: 'write-failed', message: 'disk full' } };
+    await failClear();
+    disk.full = true;
+    expect(await store.putBytes(data)).toEqual(failed);
+    expect([cap.usedBytes, index.totalBytes()]).toEqual([data.byteLength, data.byteLength]);
+    expect(records.map((r) => r.msg)).toContain(
+      'blocks of a blob that was not saved were not cleared',
+    );
+    // It is here, but the index file does not say so yet.
+    expect(await store.putBytes(data)).toEqual(failed);
+    disk.full = false;
+    expect(await store.putBytes(data)).toMatchObject({ ok: true, deduplicated: true });
+    const saved = new CasIndex({ ...adapters, dataDir: dir });
+    await saved.load();
+    expect([saved.totalBytes(), await held()]).toEqual([data.byteLength, 3]);
   });
 
   it('a core whose hook fails is not left open without its upload gate', async () => {
