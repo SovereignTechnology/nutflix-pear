@@ -40,22 +40,35 @@ export const MARKDOWN_MAX_CHARS = 20_000;
 
 const NOSTR_ENTITIES: readonly NostrEntity[] = ['npub', 'nprofile', 'note', 'nevent', 'naddr'];
 const BECH32_RE = /^(npub|nprofile|note|nevent|naddr)1[02-9ac-hj-np-z]{6,}/;
-const URL_RE = /^https?:\/\/[^\s<>()[\]{}"'`]+/i;
+const HTTP_RE = /^https?:\/\//i;
+/** An address as far as its host goes, with the character after that. */
+const ORIGIN_RE = /^https?:\/\/[/\\]*[^/\\?#]*[/\\?#]?/i;
+/** The characters a bare address stops at. */
+const URL_STOP_RE = /[\s<>()[\]{}"'`]/;
 const TRAILING_PUNCT = '.,;:!?\'"’)';
 
-/** True for a link target the subset permits: absolute http(s). */
-export function isSafeHttpUrl(href: string): boolean {
-  if (!/^https?:\/\//i.test(href)) return false;
+function parseUrl(text: string): URL | undefined {
   try {
-    const u = new URL(href);
-    return (u.protocol === 'http:' || u.protocol === 'https:') && u.host.length > 0;
+    return new URL(text);
   } catch {
-    return false;
+    return undefined;
   }
 }
 
+/** True for a link target the subset permits: absolute http(s). */
+export function isSafeHttpUrl(href: string): boolean {
+  // What makes an address bad stands before its path, so that is read first: each of many bad
+  // addresses in a row has all the later ones in its path.
+  const origin = ORIGIN_RE.exec(href)?.[0];
+  if (origin === undefined || parseUrl(origin) === undefined) return false;
+  const u = parseUrl(href);
+  return (
+    u !== undefined && (u.protocol === 'http:' || u.protocol === 'https:') && u.host.length > 0
+  );
+}
+
 function nostrToken(uri: string, label?: string): InlineToken | undefined {
-  if (!uri.toLowerCase().startsWith('nostr:')) return undefined;
+  if (uri.slice(0, 6).toLowerCase() !== 'nostr:') return undefined;
   const bech32 = uri.slice(6);
   const m = BECH32_RE.exec(bech32);
   if (m?.[0] !== bech32) return undefined;
@@ -68,6 +81,12 @@ function nostrToken(uri: string, label?: string): InlineToken | undefined {
 
 function isWordChar(c: string | undefined): boolean {
   return c !== undefined && /[\p{L}\p{N}_]/u.test(c);
+}
+
+/** The first match of `re` at or after `from`, or -1. */
+function searchFrom(s: string, re: RegExp, from: number): number {
+  const at = s.slice(from).search(re);
+  return at === -1 ? -1 : from + at;
 }
 
 /** Finds `close` at or after `from`, requiring a non-space char right before it. */
@@ -86,18 +105,11 @@ function findClose(s: string, close: string, from: number): number {
  * behind, so all the openers of a text together search it once, whoever wrote the text.
  */
 function forward(find: (from: number) => number): (from: number) => number {
-  let found = 0;
+  let found = -Infinity;
   return (from) => {
     if (found !== -1 && found < from) found = find(from);
     return found;
   };
-}
-
-/** `url` without the punctuation at its end that is almost certainly prose. */
-function trimPunctuation(url: string): string {
-  let end = url.length;
-  while (end > 0 && TRAILING_PUNCT.includes(url.charAt(end - 1))) end -= 1;
-  return end > 0 ? url.slice(0, end) : url;
 }
 
 type Push = (t: InlineToken) => void;
@@ -131,7 +143,17 @@ export function parseInline(src: string): InlineToken[] {
   const closeOf = (delim: string, from: number): number => closers[delim]?.(from) ?? -1;
   const newline = forward((from) => src.indexOf('\n', from));
   const bracket = forward((from) => src.indexOf(']', from));
-  const paren = forward((from) => src.indexOf(')', from));
+  /** Where a link target ends: at the first space, or at its `)`. */
+  const targetEnd = forward((from) => searchFrom(src, /[\s)]/, from));
+  /** What comes after a link target and the spaces behind it. */
+  const afterTarget = forward((from) => searchFrom(src, /\S/, from));
+  /** Where a bare address ends, without the punctuation that is almost certainly prose. */
+  const urlEnd = forward((from) => {
+    const stop = searchFrom(src, URL_STOP_RE, from);
+    let end = stop === -1 ? n : stop;
+    while (end > from && TRAILING_PUNCT.includes(src.charAt(end - 1))) end -= 1;
+    return end;
+  });
   /** The `]` whose `(target)` is no link: that holds for every `[` before it. */
   let noLinkAt = -1;
 
@@ -196,10 +218,12 @@ export function parseInline(src: string): InlineToken[] {
     if (c === '[') {
       const closeBracket = bracket(i + 1);
       if (closeBracket !== -1 && closeBracket !== noLinkAt && src[closeBracket + 1] === '(') {
-        const closeParen = paren(closeBracket + 2);
-        const target = closeParen === -1 ? '' : src.slice(closeBracket + 2, closeParen).trim();
+        const start = searchFrom(src, /\S/, closeBracket + 2);
+        const end = start === -1 ? -1 : targetEnd(start);
+        const closeParen = end === -1 ? -1 : afterTarget(end);
+        const target = src.slice(start, end);
         const label = src.slice(i + 1, closeBracket);
-        if (closeParen !== -1 && target.length > 0 && !/\s/.test(target) && label.length > 0) {
+        if (src[closeParen] === ')' && target.length > 0 && label.length > 0) {
           const nostr = nostrToken(target, label);
           if (nostr) {
             flush();
@@ -222,16 +246,13 @@ export function parseInline(src: string): InlineToken[] {
     }
 
     // bare URL
-    if ((c === 'h' || c === 'H') && !isWordChar(prev)) {
-      const m = URL_RE.exec(src.slice(i));
-      if (m) {
-        const url = trimPunctuation(m[0]);
-        if (isSafeHttpUrl(url)) {
-          flush();
-          sink.push({ type: 'link', href: url, children: [{ type: 'text', value: url }] });
-          i += url.length;
-          continue;
-        }
+    if ((c === 'h' || c === 'H') && !isWordChar(prev) && HTTP_RE.test(src.slice(i, i + 8))) {
+      const url = src.slice(i, urlEnd(i));
+      if (isSafeHttpUrl(url)) {
+        flush();
+        sink.push({ type: 'link', href: url, children: [{ type: 'text', value: url }] });
+        i += url.length;
+        continue;
       }
     }
 
