@@ -11,6 +11,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Sha256Hex } from '@sovit/core';
+import { CAS_INDEX_FILE, nodeAdapters } from '@sovit/seeder';
 
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 
@@ -24,7 +25,16 @@ import {
 } from '../blossom/handler.js';
 import { OWNERS_FILE, REPORTS_FILE } from '../blossom/store.js';
 import { FakeBlossomAuth } from './fake-blossom-auth.js';
-import { BLOCK, cleanupRigs, fixtureBytes, pubkey, request, rig, until } from './helpers.js';
+import {
+  BLOCK,
+  cleanupRigs,
+  fixtureBytes,
+  pubkey,
+  request,
+  rig,
+  settle,
+  until,
+} from './helpers.js';
 import type { HttpResult, Rig } from './helpers.js';
 
 afterEach(cleanupRigs);
@@ -153,12 +163,19 @@ function uploadHeaders(
   };
 }
 
-/** A `PUT /upload` that has sent only the beginning of its body; `finish` sends the rest. */
+/**
+ * A `PUT /upload` that has sent only the beginning of its body; `send` sends more of it, `finish`
+ * the rest.
+ */
 function startUpload(
   r: Rig,
   begin: Uint8Array,
   headers: Record<string, string>,
-): { readonly answer: Promise<HttpResult>; readonly finish: (rest: Uint8Array) => void } {
+): {
+  readonly answer: Promise<HttpResult>;
+  readonly send: (more: Uint8Array) => void;
+  readonly finish: (rest: Uint8Array) => void;
+} {
   const req = http.request(`${r.url}/upload`, {
     method: 'PUT',
     headers: uploadHeaders(begin, headers),
@@ -175,7 +192,11 @@ function startUpload(
     });
   });
   req.write(Buffer.from(begin));
-  return { answer, finish: (rest) => req.end(Buffer.from(rest)) };
+  return {
+    answer,
+    send: (more) => req.write(Buffer.from(more)),
+    finish: (rest) => req.end(Buffer.from(rest)),
+  };
 }
 
 describe('F15: a per-pubkey upload quota', () => {
@@ -242,6 +263,89 @@ describe('F15: a per-pubkey upload quota', () => {
     expect(off.config.blossom.maxBytesPerPubkey).toBeNull();
     const dflt = await rig({ auth });
     expect(dflt.config.blossom.maxBytesPerPubkey).toBe(2 * 1024 ** 3);
+  });
+});
+
+describe('F15: a body whose size is known only at its end is held from then on', () => {
+  const late = fixtureBytes(3, 12);
+  const blossom = {
+    publicUrl: 'http://gw.test',
+    allowMirror: true,
+    mirrorAllowedHosts: ['cdn.example'],
+  };
+  const mirrorFetch = () =>
+    Promise.resolve({
+      status: 200,
+      contentType: 'video/mp4',
+      contentLength: null,
+      body: iter(late),
+    });
+  const ways: [string, (r: Rig) => Promise<HttpResult>][] = [
+    [
+      'an upload without X-SHA-256',
+      (r) =>
+        request(`${r.url}/upload`, {
+          method: 'PUT',
+          headers: uploadHeaders(late),
+          body: Buffer.from(late),
+        }),
+    ],
+    [
+      'a mirror of undeclared length',
+      (r) =>
+        request(`${r.url}/mirror`, {
+          method: 'PUT',
+          headers: { Authorization: 'Nostr x' },
+          body: JSON.stringify({ url: `https://cdn.example/${sha(late)}.mp4` }),
+        }),
+    ],
+  ];
+
+  it.each(ways)('%s counts toward the quota while it is being stored', async (_what, send) => {
+    let letGo: () => void = () => undefined;
+    const mayRead = new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
+    let reads = 0;
+    const r = await rig({
+      auth: new FakeBlossomAuth({ ok: true, pubkey: UPLOADER }),
+      deps: {
+        mirrorFetch,
+        fs: {
+          ...nodeAdapters.fs,
+          // The first body is here, but is not stored before `letGo`.
+          async *readStream(file) {
+            if (++reads === 1) await mayRead;
+            yield* nodeAdapters.fs.readStream(file);
+          },
+        },
+      },
+      raw: { blossom: { ...blossom, maxBytesPerPubkey: 5 * BLOCK } },
+    });
+    const first = send(r);
+    await until(() => reads === 1);
+    const other = fixtureBytes(3, 13); // 3 + 3 > 5 blocks
+    const second = await request(`${r.url}/upload`, {
+      method: 'PUT',
+      headers: uploadHeaders(other, { 'X-SHA-256': sha(other) }),
+      body: Buffer.from(other),
+    });
+    letGo();
+    expect([(await first).status, second.status]).toEqual([201, 413]);
+  });
+
+  it.each(ways)('%s does not take the room held for another upload', async (_what, send) => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({ auth, deps: { mirrorFetch }, raw: { diskCapBytes: 4 * BLOCK, blossom } });
+    const first = fixtureBytes(3, 14);
+    const underWay = startUpload(r, first.subarray(0, BLOCK), {
+      'Content-Length': String(first.byteLength),
+      'X-SHA-256': sha(first),
+    });
+    await until(() => auth.calls.length === 1);
+    const second = await send(r);
+    underWay.finish(first.subarray(BLOCK));
+    expect([(await underWay.answer).status, second.status]).toEqual([201, 507]);
   });
 });
 
@@ -330,6 +434,46 @@ describe('BUD-02 PUT /upload through the BlossomAuth boundary', () => {
     expect(await readdir(path.join(r.config.dataDir, UPLOAD_SPOOL_DIR))).toEqual([]);
   });
 
+  it('a blob is not answered as stored while its first upload can still fail', async () => {
+    let fail: () => void = () => undefined;
+    const diskFull = new Promise<never>((_resolve, reject) => {
+      fail = () => {
+        reject(new Error('disk full'));
+      };
+    });
+    let saves = 0;
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({
+      auth,
+      deps: {
+        fs: {
+          ...nodeAdapters.fs,
+          // The first save of the index waits for `fail`; the later ones work.
+          writeFile: (file, data) =>
+            file.includes(CAS_INDEX_FILE) && ++saves === 1
+              ? diskFull
+              : nodeAdapters.fs.writeFile(file, data),
+        },
+      },
+    });
+    const body = fixtureBytes(2, 15);
+    const upload = (): Promise<HttpResult> =>
+      request(`${r.url}/upload`, {
+        method: 'PUT',
+        headers: uploadHeaders(body, { 'X-SHA-256': sha(body) }),
+        body: Buffer.from(body),
+      });
+    const first = upload();
+    await until(() => saves === 1);
+    const second = upload();
+    await until(() => auth.calls.length === 2);
+    fail();
+    expect((await first).status).toBe(500);
+    // Not 200, for a blob that is gone: the second upload has stored it.
+    expect((await second).status).toBe(201);
+    expect(r.gateway.seeder.hasBlob(sha(body))).toBe(true);
+  });
+
   it('507 when the uploads under way have taken what is left of the disk', async () => {
     const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
     const r = await rig({ auth, raw: { diskCapBytes: 4 * BLOCK } });
@@ -365,6 +509,34 @@ describe('BUD-02 PUT /upload through the BlossomAuth boundary', () => {
       body: Buffer.from(third),
     });
     expect(fits.status).toBe(201);
+  });
+
+  it('an upload that falls far behind what it declared is ended, and its room is free again', async () => {
+    const size = 2 * 1024 ** 3;
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({ auth, raw: { diskCapBytes: size, http: { bodyIdleTimeoutMs: 500 } } });
+    const room = async (): Promise<number> => {
+      const headers = { 'X-SHA-256': 'cd'.repeat(32), 'X-Content-Length': '1' };
+      return (await request(`${r.url}/upload`, { method: 'HEAD', headers })).status;
+    };
+    const byte = new Uint8Array(1);
+    const { answer, send } = startUpload(r, byte, {
+      'Content-Length': String(size),
+      'X-SHA-256': 'ab'.repeat(32),
+    });
+    await until(() => auth.calls.length === 1);
+    expect(await room()).toBe(507);
+    // Never idle, but this body would take years.
+    const drip = setInterval(() => {
+      send(byte);
+    }, 50);
+    const ended = await Promise.race([
+      answer.then((a) => a.status),
+      settle(5000).then(() => 'still under way'),
+    ]);
+    clearInterval(drip);
+    expect(ended).toBe(408);
+    expect(await room()).toBe(200);
   });
 
   it('401 and 403 from the test double are passed through with the reason only — never the token', async () => {

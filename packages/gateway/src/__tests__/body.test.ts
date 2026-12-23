@@ -1,6 +1,7 @@
 /**
- * Spooling a body to a disk that fails: the readers must end, and take their file with them.
- * `createWriteStream` is the real one, except for a path that ends in `.full`.
+ * Spooling a body to a disk that fails: the readers must end, and take their file with them. And to
+ * one that is slow: they must not end, the sender is waiting for us.
+ * `createWriteStream` is the real one, except for a path that ends in `.full` or `.slow`.
  */
 import type * as Fs from 'node:fs';
 import { access } from 'node:fs/promises';
@@ -15,13 +16,16 @@ import { tmpDir } from './helpers.js';
 vi.mock('node:fs', async (importOriginal) => {
   const real = await importOriginal<typeof Fs>();
   const { Writable } = await import('node:stream');
-  /** The file is there, but no write to it succeeds; the stream asks for a pause first. */
-  const full = (file: string): InstanceType<typeof Writable> => {
+  /** The file is there. The stream asks for a pause at every write, and `write` says how it ends. */
+  const disk = (
+    file: string,
+    write: (done: (error?: Error) => void) => void,
+  ): InstanceType<typeof Writable> => {
     real.writeFileSync(file, '');
     const out = new Writable({
       highWaterMark: 1,
       write(_chunk, _encoding, done) {
-        setImmediate(done, new Error('no space left on device'));
+        write(done);
       },
     });
     setImmediate(() => out.emit('open'));
@@ -29,8 +33,17 @@ vi.mock('node:fs', async (importOriginal) => {
   };
   return {
     ...real,
-    createWriteStream: (file: string, opts: Parameters<typeof real.createWriteStream>[1]) =>
-      file.endsWith('.full') ? full(file) : real.createWriteStream(file, opts),
+    createWriteStream: (file: string, opts: Parameters<typeof real.createWriteStream>[1]) => {
+      if (file.endsWith('.full'))
+        return disk(file, (done) => {
+          setImmediate(done, new Error('no space left on device'));
+        });
+      if (file.endsWith('.slow'))
+        return disk(file, (done) => {
+          setTimeout(done, 300);
+        });
+      return real.createWriteStream(file, opts);
+    },
   };
 });
 
@@ -63,6 +76,12 @@ describe('a body spooled to a disk that fails', () => {
     const r = await spoolIterableToFile(Readable.from(CHUNKS), file, 100);
     expect(r).toEqual({ ok: false, reason: 'io' });
     expect(await exists(file)).toBe(false);
+  });
+
+  it('a slow disk does not end the upload: its sender is not idle, it waits for us', async () => {
+    const file = path.join(dir, 'up.slow');
+    const r = await spoolToFile(Readable.from(CHUNKS), file, { maxBytes: 100, idleMs: 100 });
+    expect(r).toMatchObject({ ok: true, size: 30 });
   });
 
   it('a disk that works gives the size and the hash', async () => {
