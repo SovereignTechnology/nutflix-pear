@@ -320,7 +320,7 @@ describe('MediaPipeline.publish', () => {
     const fs = new MemoryFs();
     fs.set(INPUT, syntheticMp4({ faststart: true }));
     const p = build(fs, fakeTools(fs), { chunkSize: 1024 });
-    const plan = p.plan(await p.probe(INPUT));
+    const plan = p.plan(await p.probe(INPUT), { sizes: 'all' });
     const out = await p.transcode(INPUT, plan, () => undefined);
     expect(out.renditions.length).toBeGreaterThan(1);
     const sink = new MemorySink();
