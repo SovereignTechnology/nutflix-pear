@@ -66,6 +66,9 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ### Fixed
 
+- **Publishing works for every video, not only the first one stored.** In every earlier release a
+  video whose file was not the first in the app's store, or that had a second quality, failed at
+  the publish step: its `hyper://` address left out where the file starts.
 - **A list the app could not read is no longer saved over.** Watch later, liked videos and
   subscriptions were replaced by a list of one when no relay answered or the signer could not
   decrypt the stored list; the watch history and the profile (on a new picture) when no relay
