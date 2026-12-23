@@ -396,7 +396,8 @@ describe('library with a signer (NIP-51, private sets)', () => {
 
     r.pool.query = query;
     await a.unreact(v.id);
-    expect(publishedKinds()).toEqual([5, 30005]);
+    // This pool keeps the reaction, so its deletion is asked for again.
+    expect(publishedKinds()).toEqual([5, 5, 30005]);
     expect(await a.library.liked()).toEqual([]);
   });
 

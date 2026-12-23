@@ -844,7 +844,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       const ids = await ownReactionIds(c, me, videoId);
       if (ids.length > 0) await c.publish(buildUnreactDeletion(ids, c.now()));
       // Not taken out of the private list, the video would stay in Library › Liked: that fails the
-      // call. Asked again, there is only this left to do.
+      // call, which can be made again.
       await nostr.setLiked(c, videoId, false);
     });
   }
