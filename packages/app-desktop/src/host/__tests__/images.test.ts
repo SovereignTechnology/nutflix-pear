@@ -4,12 +4,13 @@
  * loopback/private/link-local literals refused — and DNS answers too — sha256 enforced.
  */
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import type * as FsPromises from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import type { LookupAddress } from 'node:dns';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Sha256Hex } from '@sovit/core';
 
@@ -18,6 +19,29 @@ import { ImageService, MAX_IMAGE_BYTES, sniffImage, sniffServed } from '../image
 import type { ImageResponse, ImageTransport } from '../images/net.js';
 import { checkImageUrl, httpsTransport, isNonPublicAddress, safeLookup } from '../images/net.js';
 import { silentLogger } from '../log.js';
+
+/** The real disk, but a test can act around the open of a file, or run as if not on Linux. */
+const disk = vi.hoisted(() => ({
+  beforeOpen: undefined as (() => Promise<void>) | undefined,
+  afterOpen: undefined as (() => Promise<void>) | undefined,
+  procfs: true,
+}));
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof FsPromises>();
+  return {
+    ...fs,
+    open: async (...args: Parameters<typeof fs.open>) => {
+      await disk.beforeOpen?.();
+      const fh = await fs.open(...args);
+      await disk.afterOpen?.();
+      return fh;
+    },
+    readlink: (path: string) =>
+      disk.procfs || !path.startsWith('/proc/')
+        ? fs.readlink(path)
+        : Promise.reject(new Error('ENOENT: no /proc here')),
+  };
+});
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 9, 9, 9]);
@@ -131,7 +155,11 @@ describe('isNonPublicAddress', () => {
     '::ffff:127.0.0.1',
     '::ffff:7f00:1',
     '::ffff:10.0.0.1',
+    '::ffff:0:127.0.0.1', // IPv4-translated
+    '::ffff:0:a9fe:a9fe',
     '64:ff9b::a9fe:a9fe',
+    '64:ff9b:1::7f00:1', // NAT64 for local use
+    '64:ff9b:1:c0a8:1:100::', // 192.168.1.1 where a /48 prefix puts it (RFC 6052)
     '2002:c0a8:0101::1',
     'fc00::1',
     'fd12:3456::1',
@@ -153,6 +181,19 @@ describe('isNonPublicAddress', () => {
   ])('%s is public', (a) => {
     expect(isNonPublicAddress(a)).toBe(false);
   });
+  it('goes by the IPv4 address an IPv6 one carries, except in the local-use NAT64 prefix', () => {
+    const carried = (v4: string, v4Hex: string): string[] => [
+      `::ffff:${v4}`,
+      `::ffff:0:${v4}`,
+      `64:ff9b::${v4}`,
+      `2002:${v4Hex}::1`,
+    ];
+    for (const a of carried('192.168.1.1', 'c0a8:101')) expect(isNonPublicAddress(a), a).toBe(true);
+    for (const a of carried('1.1.1.1', '101:101')) expect(isNonPublicAddress(a), a).toBe(false);
+    // Its network chooses where the IPv4 address sits, so the last 32 bits prove nothing.
+    expect(isNonPublicAddress('64:ff9b:1::1.1.1.1')).toBe(true);
+    expect(isNonPublicAddress('64:ff9b:1:c0a8:1:100:101:101')).toBe(true);
+  });
 });
 
 describe('checkImageUrl', () => {
@@ -168,6 +209,8 @@ describe('checkImageUrl', () => {
     'https://0x7f.1/a.png',
     'https://[::1]/a.png',
     'https://[::ffff:127.0.0.1]/a.png',
+    'https://[::ffff:0:169.254.169.254]/a.png',
+    'https://[64:ff9b:1::7f00:1]/a.png',
     'https://10.0.0.5/a.png',
     'https://169.254.169.254/latest/meta-data',
     'https://[fe80::1]/a.png',
@@ -205,6 +248,8 @@ describe('safeLookup (DNS answers are checked, not only literals)', () => {
       [{ address: '127.0.0.1', family: 4 }],
       [{ address: '10.0.0.8', family: 4 }],
       [{ address: '::1', family: 6 }],
+      [{ address: '::ffff:0:a00:8', family: 6 }],
+      [{ address: '64:ff9b:1::a00:8', family: 6 }],
       [
         { address: '93.184.216.34', family: 4 },
         { address: '192.168.1.1', family: 4 },
@@ -485,6 +530,78 @@ describe('ImageService.registerFile (Studio thumbnail candidates)', () => {
       join(root, 'worker'),
     ])
       expect(() => s.registerFile(p), p).toThrow(/forbidden/);
+  });
+
+  /** A storage folder with a JPEG in it, and a folder outside it with a PNG at the same place. */
+  async function storageAndOutside(): Promise<{ storage: string; outside: string }> {
+    const at = await mkdtemp(join(root, 'case-'));
+    const storage = join(at, 'worker');
+    const outside = join(at, 'pictures');
+    for (const dir of [storage, outside]) await mkdir(join(dir, 'tmp', 'up'), { recursive: true });
+    await writeFile(join(storage, 'tmp', 'up', 'thumb.jpg'), JPEG);
+    await writeFile(join(outside, 'tmp', 'up', 'thumb.jpg'), PNG);
+    return { storage, outside };
+  }
+
+  it('refuses a link in the storage that leads out of it, and a file that is not there', async () => {
+    const { storage, outside } = await storageAndOutside();
+    await symlink(join(outside, 'tmp', 'up', 'thumb.jpg'), join(storage, 'file.jpg'));
+    await symlink(outside, join(storage, 'folder'));
+    const s = service(fakeTransport({}), storage);
+    for (const p of ['file.jpg', join('folder', 'tmp', 'up', 'thumb.jpg'), 'missing.jpg'])
+      expect(() => s.registerFile(join(storage, p)), p).toThrow(/forbidden/);
+  });
+
+  describe.each([
+    ['its handle (Linux)', true],
+    ['its path (macOS, Windows)', false],
+  ])('an open file is found by %s', (_by, procfs) => {
+    beforeEach(() => {
+      disk.procfs = procfs;
+    });
+    afterEach(() => {
+      disk.procfs = true;
+      disk.beforeOpen = undefined;
+      disk.afterOpen = undefined;
+    });
+
+    it.each(['tmp/up/thumb.jpg', 'tmp/up', 'tmp'])(
+      'serves nothing once %s is a link out of the storage',
+      async (part) => {
+        const { storage, outside } = await storageAndOutside();
+        const s = service(fakeTransport({}), storage);
+        const id = s.registerFile(join(storage, 'tmp/up/thumb.jpg')).slice(15);
+        await rename(join(storage, part), join(storage, 'moved'));
+        await symlink(join(outside, part), join(storage, part));
+        expect(await s.serve(id)).toBeNull();
+      },
+    );
+
+    it('checks the file it opened, not what the path leads to right after', async () => {
+      const { storage, outside } = await storageAndOutside();
+      const s = service(fakeTransport({}), storage);
+      const id = s.registerFile(join(storage, 'tmp/up/thumb.jpg')).slice(15);
+      disk.beforeOpen = async () => {
+        await rename(join(storage, 'tmp'), join(storage, 'moved'));
+        await symlink(join(outside, 'tmp'), join(storage, 'tmp'));
+      };
+      disk.afterOpen = async () => {
+        await unlink(join(storage, 'tmp'));
+        await rename(join(storage, 'moved'), join(storage, 'tmp'));
+      };
+      expect(await s.serve(id)).toBeNull();
+    });
+
+    it('works in a storage folder reached through a link, by either name of the file', async () => {
+      const { storage } = await storageAndOutside();
+      const link = `${storage}-link`; // macOS /var, or a home that was moved
+      await symlink(storage, link);
+      const s = service(fakeTransport({}), link);
+      for (const dir of [link, storage]) {
+        const url = s.registerFile(join(dir, 'tmp/up/thumb.jpg'));
+        expect(await s.serve(url.slice(15)), dir).toEqual({ bytes: JPEG, type: 'image/jpeg' });
+      }
+    });
   });
 });
 
