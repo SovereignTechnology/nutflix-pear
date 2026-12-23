@@ -830,13 +830,17 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     return this.write(async (c, me) => {
       const video = await this.requireVideo(videoId);
       const like = nostr.classifyReaction(reaction) === 'like';
-      const liked = !like && (await ownReactions(c, me, videoId)).some((r) => r.kind === 'like');
+      // Whether the video may be in Library › Liked. A like that was withdrawn counts too: its unlike
+      // may have left the video there. When no relay answers, nobody can say.
+      const mayBeListed =
+        !like &&
+        ((await ownReactions(c, me, videoId)).some((r) => r.kind === 'like') || c.readsUnanswered);
       await nostr.react(c, DesktopNetworkAdapter.ref(video), reaction);
       // The private "liked" set mirrors our kind-7 likes for Library › Liked. The reaction is out by
-      // now, so a list that cannot be read or saved does not fail it, unless this replaces a like:
-      // the video would stay in Library › Liked. The call can be made again.
+      // now, so a list that cannot be read or saved does not fail it, unless the video may have to
+      // leave the list: it would stay there. The call can be made again.
       await nostr.setLiked(c, videoId, like).catch((err: unknown) => {
-        if (liked) throw err;
+        if (mayBeListed) throw err;
         this.log.warn('the private liked list was not updated');
       });
     });
