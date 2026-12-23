@@ -4,10 +4,13 @@
  * BUD-09 PUT /report, CORS, and the auth boundary via the scripted `FakeBlossomAuth`.
  */
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { readdirSync, statSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -51,6 +54,31 @@ async function putFixture(r: Rig, blocks: number, mime = 'video/mp4') {
   const res = await r.gateway.seeder.putBytes(data, { mime });
   if (!res.ok) throw new Error(res.error.code);
   return { data, entry: res.entry, sha: res.entry.sha256 };
+}
+
+/**
+ * Adds `/stall`, which answers with more than a connection holds: a client that does not read keeps
+ * it going. Returns those answers.
+ */
+function withStall(r: Rig): readonly http.ServerResponse[] {
+  const { blossom } = r.gateway;
+  const handle = blossom.handle.bind(blossom);
+  const stalled: http.ServerResponse[] = [];
+  vi.spyOn(blossom, 'handle').mockImplementation((req, res) => {
+    if (req.url !== '/stall') return handle(req, res);
+    stalled.push(res);
+    res.write(Buffer.alloc(64 * 1024 * 1024));
+    return Promise.resolve();
+  });
+  return stalled;
+}
+
+/** One connection of its own; `get` sends requests without waiting for their answers. */
+function connection(r: Rig): { readonly socket: net.Socket; get: (...paths: string[]) => void } {
+  const socket = net.connect(r.port, '127.0.0.1');
+  socket.on('error', () => undefined);
+  const line = (p: string): string => `GET ${p} HTTP/1.1\r\nHost: gw.test\r\n\r\n`;
+  return { socket, get: (...paths) => socket.write(paths.map(line).join('')) };
 }
 
 describe('BUD-01 GET/HEAD /<sha256>', () => {
@@ -436,7 +464,7 @@ describe('BUD-02 PUT /upload through the BlossomAuth boundary', () => {
     expect(await readdir(path.join(r.config.dataDir, UPLOAD_SPOOL_DIR))).toEqual([]);
   });
 
-  it('200 (not 201) when the blob already exists; without X-SHA-256 the auth is asked AFTER hashing the body', async () => {
+  it('200 (not 201) when the blob already exists; without X-SHA-256 the auth is asked before the body, and again with its hash', async () => {
     const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
     const r = await rig({ auth });
     const body = fixtureBytes(2, 9);
@@ -447,7 +475,10 @@ describe('BUD-02 PUT /upload through the BlossomAuth boundary', () => {
       body: Buffer.from(body),
     });
     expect(first.status).toBe(201);
-    expect(auth.calls[0]).toMatchObject({ verb: 'upload', sha256: s });
+    expect(auth.calls).toMatchObject([
+      { verb: 'upload', hashPending: true },
+      { verb: 'upload', sha256: s },
+    ]);
     const again = await request(`${r.url}/upload`, {
       method: 'PUT',
       headers: uploadHeaders(body),
@@ -632,9 +663,9 @@ describe('BUD-02 PUT /upload through the BlossomAuth boundary', () => {
     const other = startUpload(r, body, claim);
     expect((await other.answer).status).toBe(409);
     await allFree('another hash');
-    auth.queue.push({ ok: false, status: 403, reason: 'denied' });
-    expect((await put(r, body, false)).status).toBe(403);
-    await allFree('a key that may not upload');
+    auth.queue.push(auth.defaultResult, { ok: false, status: 401, reason: 'wrong-hash' });
+    expect((await put(r, body, false)).status).toBe(401);
+    await allFree('a token for another blob');
     const gone = startUpload(r, body.subarray(0, BLOCK), claim);
     await until(() => spooled(r).includes(BLOCK));
     gone.hangUp();
@@ -1242,6 +1273,61 @@ describe('T11 HTTP limits', () => {
     expect(last.headers['retry-after']).toBe('60');
   });
 
+  it('a connection that closes gives back the slots of all its requests, also of those still queued on it', async () => {
+    const r = await rig({ raw: { http: { maxConcurrentPerClient: 2 } } });
+    const { sha: s } = await putFixture(r, 200);
+    const stalled = withStall(r);
+    const reads = vi.spyOn(r.gateway.seeder, 'createBlobReadStream');
+    const status = async (): Promise<number> =>
+      (await request(`${r.url}/nothing`, { headers: { Connection: 'close' } })).status;
+
+    const first = connection(r);
+    first.socket.pause();
+    first.get('/stall', `/${s}`);
+    await until(() => reads.mock.results.length === 1);
+    expect(await status()).toBe(429);
+    first.socket.destroy();
+
+    // The blob that waited for its turn is not read any more, and a client may use both slots again.
+    const blob = reads.mock.results[0]?.value as Readable;
+    await until(() => blob.destroyed);
+    const second = connection(r);
+    second.socket.pause();
+    second.get('/stall');
+    await until(() => stalled.length === 2);
+    expect(await status()).toBe(404);
+    second.socket.destroy();
+  });
+
+  it('a reader that stalls is cut off after the idle time, on a later request of its connection too', async () => {
+    const r = await rig({ raw: { http: { socketIdleTimeoutMs: 300 } } });
+    const stalled = withStall(r);
+    for (const before of [0, 1]) {
+      const { socket, get } = connection(r);
+      if (before > 0) {
+        get('/nothing');
+        await once(socket, 'data');
+      }
+      socket.pause();
+      get('/stall');
+      await until(() => stalled.length === before + 1);
+      await until(() => stalled[before]?.destroyed === true);
+      socket.destroy();
+    }
+  });
+
+  it('an upload that takes longer to store than a connection may be idle still gets its answer', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({ auth, raw: { http: { socketIdleTimeoutMs: 300 } } });
+    const { seeder } = r.gateway;
+    const putFile = seeder.putFile.bind(seeder);
+    vi.spyOn(seeder, 'putFile').mockImplementation(async (...args) => {
+      await settle(1500);
+      return putFile(...args);
+    });
+    expect((await put(r, fixtureBytes(1, 23))).status).toBe(201);
+  });
+
   it('JSON bodies over maxJsonBodyBytes are 413', async () => {
     const r = await rig({ raw: { http: { maxJsonBodyBytes: 100 } } });
     const res = await request(`${r.url}/report`, { method: 'PUT', body: 'x'.repeat(200) });
@@ -1319,7 +1405,16 @@ describe('security review F3: bytes on the gateway origin are never a live docum
   });
 });
 
-describe('security review F15: no unauthenticated spooling of large bodies', () => {
+describe('security review F15: no unauthenticated spooling', () => {
+  it('without X-SHA-256 too, a token that is no good is refused before any of the body is taken', async () => {
+    const auth = new FakeBlossomAuth({ ok: false, status: 401, reason: 'expired' });
+    const r = await rig({ auth });
+    const { answer } = startUpload(r, new Uint8Array(1), { 'Content-Length': String(BLOCK) });
+    expect((await answer).status).toBe(401);
+    expect(auth.calls).toMatchObject([{ verb: 'upload', hashPending: true }]);
+    expect(spooled(r)).toEqual([]);
+  });
+
   it(`an upload over ${String(MAX_UNHASHED_UPLOAD_BYTES)} bytes without X-SHA-256 is refused before the body is read or the token checked`, async () => {
     const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
     const r = await rig({ auth, raw: { http: { maxUploadBytes: 64 * 1024 * 1024 } } });

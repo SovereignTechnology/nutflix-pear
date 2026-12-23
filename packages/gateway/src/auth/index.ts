@@ -17,6 +17,11 @@ export interface BlossomAuthRequest {
   readonly header: string;
   /** sha256 the request is about, when the verb targets a blob. */
   readonly sha256?: Sha256Hex;
+  /**
+   * The hash is not known yet: check everything else, and do not use the token up. It has to be
+   * verified again, with the hash, before anything is done for it.
+   */
+  readonly hashPending?: true;
   /** The request's clock, unix seconds. */
   readonly now: number;
 }
