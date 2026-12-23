@@ -698,11 +698,18 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     if (sniffImage(image.bytes) === null)
       fail('unsupported-input', 'the picture must be a JPEG, PNG or WebP image');
     return this.write(async (c, me) => {
-      const previous = await c.queryOne({ kinds: [NostrKind.Profile], authors: [me] });
-      // Without the stored profile, this would replace the name and the rest with a picture only.
-      if (previous === null && c.readsUnanswered)
-        fail('relay-down', 'the profile cannot be read now');
+      const read = async (): Promise<NostrEvent[]> => {
+        const stored = await c.queryOne({ kinds: [NostrKind.Profile], authors: [me] });
+        // Without the stored profile, this would replace the name and the rest with a picture only.
+        if (stored === null && c.readsUnanswered)
+          fail('relay-down', 'the profile cannot be read now');
+        return stored === null ? [] : [stored];
+      };
+      // Before the picture is stored, which may be for nothing, and again after that: another
+      // client may have changed the profile meanwhile.
+      const before = await read();
       const put = await this.o.worker('profile.putImage', { hex: toHex(image.bytes) });
+      const [previous = null] = [...before, ...(await read())].sort(nostr.byNewest);
       const draft = nostr.mergeProfileEvent(
         previous,
         { picture: put.url, picture_sha256: put.sha256, picture_size: put.size },
@@ -818,21 +825,12 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     return this.write(async (c) => {
       const video = await this.requireVideo(videoId);
       await nostr.react(c, DesktopNetworkAdapter.ref(video), reaction);
-      await this.mirrorLiked(c, videoId, nostr.classifyReaction(reaction) === 'like');
-    });
-  }
-
-  /**
-   * The private "liked" set mirrors our kind-7 likes for Library › Liked. The reaction is out by
-   * now, so a list that cannot be read or saved does not fail it.
-   */
-  private async mirrorLiked(
-    c: nostr.NostrClient,
-    videoId: NostrEventId,
-    on: boolean,
-  ): Promise<void> {
-    await nostr.setLiked(c, videoId, on).catch(() => {
-      this.log.warn('the private liked list was not updated');
+      // The private "liked" set mirrors our kind-7 likes for Library › Liked. The reaction is out by
+      // now, so a list that cannot be read or saved does not fail it.
+      const like = nostr.classifyReaction(reaction) === 'like';
+      await nostr.setLiked(c, videoId, like).catch(() => {
+        this.log.warn('the private liked list was not updated');
+      });
     });
   }
 
@@ -845,7 +843,9 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     return this.write(async (c, me) => {
       const ids = await ownReactionIds(c, me, videoId);
       if (ids.length > 0) await c.publish(buildUnreactDeletion(ids, c.now()));
-      await this.mirrorLiked(c, videoId, false);
+      // Not taken out of the private list, the video would stay in Library › Liked: that fails the
+      // call. Asked again, there is only this left to do.
+      await nostr.setLiked(c, videoId, false);
     });
   }
 
