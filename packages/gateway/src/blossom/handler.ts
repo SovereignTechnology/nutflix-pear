@@ -654,6 +654,7 @@ export class BlossomHandler {
             fail(res, 507, 'insufficient storage');
             return;
           case 'size-mismatch':
+          case 'hash-mismatch':
           case 'not-a-file':
             fail(res, 400, 'upload could not be stored');
             return;
