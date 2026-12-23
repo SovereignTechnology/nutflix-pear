@@ -42,7 +42,7 @@ const NOSTR_ENTITIES: readonly NostrEntity[] = ['npub', 'nprofile', 'note', 'nev
 const BECH32_RE = /^(npub|nprofile|note|nevent|naddr)1[02-9ac-hj-np-z]{6,}/;
 const HTTP_RE = /^https?:\/\//i;
 /** An address as far as its host goes, with the character after that. */
-const ORIGIN_RE = /^https?:\/\/[/\\]*[^/\\?#]*[/\\?#]?/i;
+const ORIGIN_RE = /^https?:\/\/[/\\\s]*[^/\\?#]*[/\\?#]?/i;
 /** The characters a bare address stops at. */
 const URL_STOP_RE = /[\s<>()[\]{}"'`]/;
 const TRAILING_PUNCT = '.,;:!?\'"’)';
