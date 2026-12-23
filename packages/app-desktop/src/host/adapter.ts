@@ -697,12 +697,12 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     // The type is whatever the bytes are, not what the renderer said.
     if (sniffImage(image.bytes) === null)
       fail('unsupported-input', 'the picture must be a JPEG, PNG or WebP image');
-    const put = await this.o.worker('profile.putImage', { hex: toHex(image.bytes) });
     return this.write(async (c, me) => {
       const previous = await c.queryOne({ kinds: [NostrKind.Profile], authors: [me] });
       // Without the stored profile, this would replace the name and the rest with a picture only.
       if (previous === null && c.readsUnanswered)
         fail('relay-down', 'the profile cannot be read now');
+      const put = await this.o.worker('profile.putImage', { hex: toHex(image.bytes) });
       const draft = nostr.mergeProfileEvent(
         previous,
         { picture: put.url, picture_sha256: put.sha256, picture_size: put.size },
