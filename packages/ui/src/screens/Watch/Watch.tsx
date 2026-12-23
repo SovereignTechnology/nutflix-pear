@@ -73,6 +73,7 @@ import {
   shortPubkey,
   mintHost,
   peerSpendRows,
+  safePlaceholder,
   reactionStateOf,
   reactionStep,
   statRows,

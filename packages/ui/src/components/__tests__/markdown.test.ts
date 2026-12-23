@@ -206,7 +206,7 @@ describe('Markdown renderer — raw HTML never renders', () => {
     ['openers of one underscore', '_a '.repeat(12_000)],
     ['openers of two underscores', '__a '.repeat(12_000)],
     ['openers whose closer is lines away', `${'*a\n'.repeat(12_000)}x*`],
-    ['brackets sharing one bad target', `${'['.repeat(40_000)}](${'a'.repeat(40_000)} b)`],
+    ['brackets sharing one bad target', `${'['.repeat(100_000)}](${'a'.repeat(100_000)} b)`],
     ['bad URLs before a run of dots', `${'http://%/'.repeat(50)}${'.'.repeat(10_000)}x`],
   ])('parses a hostile text in time: %s', (_name, src) => {
     const start = performance.now();
