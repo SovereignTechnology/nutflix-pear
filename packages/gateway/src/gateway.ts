@@ -243,7 +243,7 @@ export class Gateway {
     );
     this.server = createServer({
       // Slow-loris: headers must arrive quickly; bodies are bounded by their own idle
-      // timeout in http/body.ts (a multi-GB upload legitimately outlives any fixed cap).
+      // timeout and pace in http/body.ts (a multi-GB upload may take hours).
       headersTimeout: config.http.headersTimeoutMs,
       requestTimeout: 0,
       keepAliveTimeout: config.http.socketIdleTimeoutMs,

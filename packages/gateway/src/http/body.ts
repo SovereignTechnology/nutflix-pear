@@ -1,8 +1,8 @@
 /**
  * Bounded request-body readers (SECURITY.md T11). Every read has a byte cap and an idle
  * timeout between chunks (slow-loris on the body phase — Node's `requestTimeout` is
- * disabled on the server so multi-GB uploads can take as long as they legitimately need
- * while an idle sender still gets cut).
+ * disabled on the server so multi-GB uploads can take hours, while a sender that is idle, or
+ * far behind the pace it was given, still gets cut).
  *
  * `spoolToFile` streams a body to disk while hashing it with `node:crypto` (sha256 is the
  * one hash the lane brief allows the gateway to call — BUD-02 "compute the sha256 hash
@@ -17,6 +17,11 @@ import type { Readable, Writable } from 'node:stream';
 export interface BodyLimits {
   readonly maxBytes: number;
   readonly idleMs: number;
+  /**
+   * What the sender has declared, and how long it may take for all of it. One that falls behind
+   * this pace is cut like an idle one: a few bytes now and then do not keep a body going.
+   */
+  readonly pace?: { readonly bytes: number; readonly withinMs: number };
 }
 
 export type BodyFailure = 'too-large' | 'idle-timeout' | 'aborted' | 'io';
@@ -30,7 +35,8 @@ export type SpoolResult =
   | { readonly ok: false; readonly reason: BodyFailure };
 
 /**
- * Drive `req` chunk by chunk with cap + idle timeout, calling `onChunk` for each.
+ * Drive `req` chunk by chunk with cap, idle timeout and pace, calling `onChunk` for each. Time
+ * counts only while we wait for the sender, not while it waits for `onChunk` (our disk).
  * Resolves with the failure reason or `null` on a clean end. Never rejects.
  */
 function consume(
@@ -42,12 +48,16 @@ function consume(
     let size = 0;
     let done = false;
     let timer: NodeJS.Timeout | null = null;
+    // How long we have waited for the sender so far, and since when we do now (`null`: it waits).
+    let waited = 0;
+    let since: number | null = null;
     let pending: Promise<void> = Promise.resolve();
 
     const finish = (failure: BodyFailure | null): void => {
       if (done) return;
       done = true;
       if (timer) clearTimeout(timer);
+      clearInterval(paceCheck);
       req.off('data', onData);
       req.off('end', onEnd);
       req.off('error', onError);
@@ -66,25 +76,41 @@ function consume(
         },
       );
     };
-    const arm = (): void => {
-      if (timer) clearTimeout(timer);
+    const wait = (): void => {
+      since = performance.now();
       timer = setTimeout(() => {
         finish('idle-timeout');
       }, limits.idleMs);
     };
+    const stopWaiting = (): void => {
+      if (timer) clearTimeout(timer);
+      if (since !== null) waited += performance.now() - since;
+      since = null;
+    };
+    const { pace } = limits;
+    const paceCheck =
+      pace &&
+      setInterval(() => {
+        const time = waited + (since === null ? 0 : performance.now() - since);
+        // Two idle intervals are a head start: one it may be silent for, one to get going.
+        const due = (pace.bytes * (time - 2 * limits.idleMs)) / pace.withinMs;
+        if (size < due) finish('idle-timeout');
+      }, limits.idleMs);
     const onData = (chunk: Buffer): void => {
       size += chunk.byteLength;
       if (size > limits.maxBytes) {
         finish('too-large');
         return;
       }
-      arm();
+      stopWaiting();
       req.pause();
       pending = pending
         .then(() => onChunk(chunk))
         .then(
           () => {
-            if (!done) req.resume();
+            if (done) return;
+            wait();
+            req.resume();
           },
           () => {
             finish('io');
@@ -104,7 +130,7 @@ function consume(
       // 'close' before 'end' = the client went away mid-body.
       if (!done) finish('aborted');
     };
-    arm();
+    wait();
     req.on('data', onData);
     req.on('end', onEnd);
     req.on('error', onError);

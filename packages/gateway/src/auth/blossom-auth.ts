@@ -51,6 +51,11 @@ export const CLOCK_SKEW_SEC = 60;
 /** Default ceiling on a token's age, whatever its `expiration` says (nostr-tools' default life). */
 export const DEFAULT_MAX_AGE_SEC = 3600;
 export const DEFAULT_REPLAY_CAPACITY = 200_000;
+/**
+ * Keeps allow-listed pubkeys from crowding each other out. It does not protect an open gateway: a
+ * new pubkey costs nothing, and twenty of them fill the memory. There the limit is how many
+ * requests one client address may send (`http.requestsPerWindow`).
+ */
 export const DEFAULT_REPLAY_CAPACITY_PER_PUBKEY = 10_000;
 
 const HEX64 = /^[0-9a-f]{64}$/;

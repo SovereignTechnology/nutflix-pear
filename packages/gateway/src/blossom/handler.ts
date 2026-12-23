@@ -144,6 +144,13 @@ export function servedAs(mime: string | undefined): {
  */
 export const MAX_UNHASHED_UPLOAD_BYTES = 8 * 1024 * 1024;
 
+/**
+ * How long `PUT /upload` may take for the body it declared. The sender has to keep that pace all
+ * along (about 100 KB/s for 2 GiB): the bytes it declared are held from the start, and nobody else
+ * can have them meanwhile.
+ */
+export const MAX_UPLOAD_TIME_MS = 6 * 60 * 60 * 1000;
+
 function fail(
   res: Res,
   status: number,
@@ -625,12 +632,13 @@ export class BlossomHandler {
       readonly release: () => void;
     },
   ): Promise<void> {
-    const { declared, claimed, mime, release } = o;
-    let pubkey = o.pubkey;
+    const { declared, claimed, mime } = o;
+    let { pubkey, release } = o;
     const tmp = this.spoolPath();
     const spooled = await spoolToFile(req, tmp, {
       maxBytes: this.limits.maxUploadBytes,
       idleMs: this.limits.bodyIdleTimeoutMs,
+      pace: { bytes: declared, withinMs: MAX_UPLOAD_TIME_MS },
     });
     if (!spooled.ok) {
       const { status, reason } = bodyFailureStatus(spooled.reason);
@@ -667,10 +675,16 @@ export class BlossomHandler {
         this.answerExisting(res, pubkey, existing);
         return;
       }
-      if (this.seeder.diskCap.freeBytes < spooled.size) {
+      // With a claimed hash it has been held from its start: that must not count against itself.
+      const room =
+        claimed === undefined
+          ? this.hasRoom(spooled.size)
+          : this.seeder.diskCap.freeBytes >= spooled.size;
+      if (!room) {
         fail(res, 507, 'insufficient storage');
         return;
       }
+      if (claimed === undefined) release = this.reserve(pubkey, spooled.size);
       const r = await this.seeder.putFile(tmp, { mime });
       if (!r.ok) {
         switch (r.error.code) {
@@ -707,6 +721,7 @@ export class BlossomHandler {
       });
       json(res, r.deduplicated ? 200 : 201, this.descriptor(r.entry));
     } finally {
+      release();
       await unlink(tmp).catch(() => undefined);
     }
   }
@@ -815,7 +830,8 @@ export class BlossomHandler {
       readonly release: () => void;
     },
   ): Promise<void> {
-    const { origin, sha, mime, pubkey, target, release } = o;
+    const { origin, sha, mime, pubkey, target } = o;
+    let { release } = o;
     const tmp = this.spoolPath();
     const spooled = await spoolIterableToFile(origin.body, tmp, this.limits.maxUploadBytes);
     if (!spooled.ok) {
@@ -828,14 +844,20 @@ export class BlossomHandler {
         fail(res, 409, 'mirrored blob hash does not match url');
         return;
       }
-      if (origin.contentLength === null && this.overQuota(pubkey, sha, spooled.size)) {
+      const undeclared = origin.contentLength === null;
+      if (undeclared && this.overQuota(pubkey, sha, spooled.size)) {
         fail(res, 413, QUOTA_REASON);
         return;
       }
-      if (this.seeder.diskCap.freeBytes < spooled.size) {
+      // A declared length has been held from the start: that must not count against itself.
+      const room = undeclared
+        ? this.hasRoom(spooled.size)
+        : this.seeder.diskCap.freeBytes >= spooled.size;
+      if (!room) {
         fail(res, 507, 'insufficient storage');
         return;
       }
+      if (undeclared) release = this.reserve(pubkey, spooled.size);
       const r = await this.seeder.putFile(tmp, { mime });
       if (!r.ok) {
         fail(res, r.error.code === 'disk-cap' ? 507 : 500, 'storage error');
@@ -851,6 +873,7 @@ export class BlossomHandler {
       });
       json(res, r.deduplicated ? 200 : 201, this.descriptor(r.entry));
     } finally {
+      release();
       await unlink(tmp).catch(() => undefined);
     }
   }

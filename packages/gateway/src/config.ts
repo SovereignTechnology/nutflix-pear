@@ -35,7 +35,7 @@ export interface HttpLimits {
   readonly maxJsonBodyBytes: number;
   /** Time allowed for a client to send its request headers (slow-loris). */
   readonly headersTimeoutMs: number;
-  /** Max silence between body chunks before the upload is aborted. */
+  /** Max silence between body chunks before the upload is aborted; its pace is checked as often. */
   readonly bodyIdleTimeoutMs: number;
   /** Idle timeout on a plain HTTP socket (keep-alive, slow readers). */
   readonly socketIdleTimeoutMs: number;

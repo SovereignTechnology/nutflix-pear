@@ -11,7 +11,7 @@ import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { spoolIterableToFile, spoolToFile } from '../http/body.js';
-import { tmpDir } from './helpers.js';
+import { settle, tmpDir } from './helpers.js';
 
 vi.mock('node:fs', async (importOriginal) => {
   const real = await importOriginal<typeof Fs>();
@@ -81,6 +81,19 @@ describe('a body spooled to a disk that fails', () => {
   it('a slow disk does not end the upload: its sender is not idle, it waits for us', async () => {
     const file = path.join(dir, 'up.slow');
     const r = await spoolToFile(Readable.from(CHUNKS), file, { maxBytes: 100, idleMs: 100 });
+    expect(r).toMatchObject({ ok: true, size: 30 });
+  });
+
+  it('neither a late start nor our slow disk counts against the pace of the sender', async () => {
+    async function* late(): AsyncGenerator<Buffer> {
+      await settle(200);
+      yield* CHUNKS;
+    }
+    const r = await spoolToFile(Readable.from(late()), path.join(dir, 'up.slow'), {
+      maxBytes: 100,
+      idleMs: 300,
+      pace: { bytes: 30, withinMs: 150 }, // it takes 200 ms to start, and our disk 900
+    });
     expect(r).toMatchObject({ ok: true, size: 30 });
   });
 
