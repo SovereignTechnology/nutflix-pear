@@ -185,6 +185,13 @@ describe.skipIf(!hasFfmpeg)('studio.upload with the system ffmpeg', () => {
     'publishes a second video, stored after the first in the same core',
     { timeout: 120_000 },
     async () => {
+      await w.call('studio.upload', {
+        uploadId: randomBytes(16).toString('hex') as StudioUploadArgs['uploadId'],
+        path: source,
+        name: 'clip.mp4',
+        meta,
+      });
+
       const path = `${source}.second.mp4`;
       await makeClip(path, 'testsrc2');
       const video = await w.call('studio.upload', {
