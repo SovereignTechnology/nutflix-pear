@@ -19,7 +19,7 @@ import type * as NodeHttp from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import type { Duplex as NodeDuplex } from 'node:stream';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import path from 'node:path';
 
 import type {
@@ -48,7 +48,7 @@ import type {
 import { RateLimiter, Seeder, fromHex, nodeAdapters, silentLogger } from '@sovit/seeder';
 
 import type { BlossomAuth } from './auth/index.js';
-import { BlossomHandler, UPLOAD_SPOOL_DIR } from './blossom/handler.js';
+import { BlossomHandler, UPLOAD_SPOOL_DIR, clearSpool } from './blossom/handler.js';
 import type { MirrorFetch } from './blossom/handler.js';
 import { OwnerIndex, ReportStore } from './blossom/store.js';
 import type { GatewayConfig } from './config.js';
@@ -153,6 +153,8 @@ export class Gateway {
   readonly reports: ReportStore;
   private readonly server: Server;
   private readonly httpLimiter: RateLimiter;
+  /** The responses of each connection that are not closed yet. */
+  private readonly responses = new WeakMap<Socket, Set<ServerResponse>>();
   private readonly deps: GatewayDeps;
   private readonly detachers = new Map<string, () => void>();
   private readonly coreDetachers = new Map<string, () => void>();
@@ -243,15 +245,25 @@ export class Gateway {
     );
     this.server = createServer({
       // Slow-loris: headers must arrive quickly; bodies are bounded by their own idle
-      // timeout in http/body.ts (a multi-GB upload legitimately outlives any fixed cap).
+      // timeout and pace in http/body.ts (a multi-GB upload may take hours).
       headersTimeout: config.http.headersTimeoutMs,
       requestTimeout: 0,
       keepAliveTimeout: config.http.socketIdleTimeoutMs,
       maxHeaderSize: 16 * 1024,
     });
+    // Not a timer set on the socket by hand: Node replaces that one after the first response.
+    this.server.timeout = config.http.socketIdleTimeoutMs;
     this.server.on('connection', (socket) => {
-      socket.setTimeout(config.http.socketIdleTimeoutMs, () => {
-        socket.destroy();
+      const responses = new Set<ServerResponse>();
+      this.responses.set(socket, responses);
+      socket.once('close', () => {
+        // Node closes only the response it was sending. Without this, those queued behind it would
+        // keep their slots, and the blobs they have open.
+        for (const res of responses) {
+          if (res.socket !== null) continue;
+          res.destroy();
+          res.emit('close');
+        }
       });
     });
     this.server.on('request', (req, res) => {
@@ -298,7 +310,9 @@ export class Gateway {
       },
     );
     await seeder.openCore('blobs');
-    await mkdir(path.join(config.dataDir, UPLOAD_SPOOL_DIR), { recursive: true, mode: 0o700 });
+    const spoolDir = path.join(config.dataDir, UPLOAD_SPOOL_DIR);
+    await mkdir(spoolDir, { recursive: true, mode: 0o700 });
+    await clearSpool(spoolDir, logger);
     const owners = new OwnerIndex(config.dataDir, logger);
     const reports = new ReportStore(config.dataDir, logger);
     await Promise.all([owners.load(), reports.load()]);
@@ -620,7 +634,12 @@ export class Gateway {
       res.end();
       return;
     }
-    res.once('close', admitted.release);
+    const responses = this.responses.get(req.socket);
+    responses?.add(res);
+    res.once('close', () => {
+      responses?.delete(res);
+      admitted.release();
+    });
     this.blossom.handle(req, res).catch((err: unknown) => {
       this.log.error('request handler threw', { error: err });
       if (!res.headersSent) {

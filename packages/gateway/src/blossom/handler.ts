@@ -15,7 +15,7 @@
  * range parser drops suffix ranges. Its range/416 semantics are reproduced in `range.ts`.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { unlink } from 'node:fs/promises';
+import { readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { NostrPubkey, Sha256Hex } from '@sovit/core';
@@ -23,12 +23,14 @@ import type { CasEntry, Logger, Seeder } from '@sovit/seeder';
 
 import type { BlossomAuth, BlossomVerb } from '../auth/index.js';
 import type { BlossomConfig, HttpLimits } from '../config.js';
-import { readTextBody, spoolIterableToFile, spoolToFile } from '../http/body.js';
+import { drained, readTextBody, spoolIterableToFile, spoolToFile } from '../http/body.js';
 import type { BodyFailure } from '../http/body.js';
 import { resolveRange } from './range.js';
 import type { OwnerIndex, ReportStore, StoredReport } from './store.js';
 
 export const UPLOAD_SPOOL_DIR = 'upload-spool' as const;
+/** What `spoolPath` names the files in there. */
+const SPOOL_FILE = /^up-.*\.part$/;
 /** F15: what a pubkey over `blossom.maxBytesPerPubkey` is told. */
 export const QUOTA_REASON = 'upload quota exceeded for this pubkey';
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -137,12 +139,19 @@ export function servedAs(mime: string | undefined): {
 }
 
 /**
- * Largest body `PUT /upload` spools BEFORE the token is checked, i.e. when the client sent no
- * `X-SHA-256` (the token then has to be checked against the hash of the body). Bigger bodies must
- * name their hash up front, so an unauthenticated client cannot make the gateway write gigabytes
- * to disk (F15). nostr-tools' Blossom client always sends the header.
+ * Largest body `PUT /upload` spools before it knows that the token is for that body, i.e. when the
+ * client sent no `X-SHA-256`: everything else about the token is checked first. Bigger bodies must
+ * name their hash up front, so that a token for one blob cannot make the gateway write gigabytes of
+ * another to disk (F15). nostr-tools' Blossom client always sends the header.
  */
 export const MAX_UNHASHED_UPLOAD_BYTES = 8 * 1024 * 1024;
+
+/**
+ * How long `PUT /upload` may take for the body it declared. The sender has to keep that pace all
+ * along (about 100 KB/s for 2 GiB): what has arrived of it stays on the disk meanwhile, and nobody
+ * else can have that room.
+ */
+export const MAX_UPLOAD_TIME_MS = 6 * 60 * 60 * 1000;
 
 function fail(
   res: Res,
@@ -179,6 +188,8 @@ function bodyFailureStatus(f: BodyFailure): { status: number; reason: string } {
   switch (f) {
     case 'too-large':
       return { status: 413, reason: 'body exceeds size limit' };
+    case 'no-room':
+      return { status: 507, reason: 'insufficient storage' };
     case 'idle-timeout':
       return { status: 408, reason: 'body idle timeout' };
     case 'aborted':
@@ -201,6 +212,41 @@ function mimeOf(raw: string | undefined, allowed: readonly string[] | null): str
   const mime = m === '' ? OCTET : m;
   if (allowed !== null && !allowed.includes(mime)) return null;
   return mime;
+}
+
+/**
+ * Delete the spool files that an earlier run left in `dir`: it was killed during an upload, or
+ * stopped while it hashed one. For the start, when no upload is under way yet.
+ */
+export async function clearSpool(dir: string, log: Logger): Promise<void> {
+  const files = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
+    log.warn('could not look for old upload spool files', { error });
+    return [];
+  });
+  for (const file of files) {
+    if (!file.isFile() || !SPOOL_FILE.test(file.name)) continue;
+    await unlink(path.join(dir, file.name)).catch((error: unknown) => {
+      log.warn('could not delete an old upload spool file', { file: file.name, error });
+    });
+  }
+}
+
+/**
+ * What one upload or mirror holds while it is under way: of its key's quota all that it declared,
+ * which takes nothing from anybody else, and of the disk only what has arrived.
+ */
+interface Held {
+  /** Hold `bytes` of the quota of `pubkey`: once, as soon as it is known how many. */
+  readonly quota: (pubkey: NostrPubkey, bytes: number) => void;
+  /**
+   * Hold room on the disk for `bytes` that have just arrived. `false`: there is none, and what this
+   * upload had is given back.
+   */
+  readonly disk: (bytes: number) => boolean;
+  /** The store has reserved room for its copy: what has arrived counts there from now on. */
+  readonly inStore: () => void;
+  /** Give back what is still held. A second call finds nothing. */
+  readonly release: () => void;
 }
 
 export class BlossomHandler {
@@ -391,11 +437,7 @@ export class BlossomHandler {
       for await (const chunk of rs) {
         if (res.destroyed) break;
         sent += chunk.byteLength;
-        if (!res.write(chunk))
-          await new Promise<void>((resolve) => {
-            res.once('drain', resolve);
-            res.once('close', resolve);
-          });
+        if (!res.write(chunk)) await drained(res);
       }
       if (!res.destroyed) {
         if (sent === length) res.end();
@@ -415,7 +457,8 @@ export class BlossomHandler {
     req: IncomingMessage,
     res: Res,
     verb: BlossomVerb,
-    sha256: Sha256Hex | null,
+    /** 'pending': only the body will tell, and then the token has to be authorised again. */
+    sha256: Sha256Hex | 'pending' | null,
     headerOverride?: string,
   ): Promise<NostrPubkey | null> {
     if (this.auth === null) {
@@ -428,9 +471,12 @@ export class BlossomHandler {
       return null;
     }
     const now = Math.floor(this.now() / 1000);
-    const r = await this.auth.verify(
-      sha256 === null ? { verb, header: h, now } : { verb, header: h, sha256, now },
-    );
+    const r = await this.auth.verify({
+      verb,
+      header: h,
+      now,
+      ...(sha256 === 'pending' ? { hashPending: true } : sha256 === null ? {} : { sha256 }),
+    });
     if (!r.ok) {
       this.log.info('blossom auth rejected', { verb, reason: r.reason, status: r.status });
       fail(res, r.status, `unauthorized: ${r.reason}`);
@@ -460,6 +506,54 @@ export class BlossomHandler {
     if (quota === null) return false;
     if (sha !== null && this.owners.owns(pubkey, sha)) return false;
     return this.usage(pubkey) + bytes > quota;
+  }
+
+  /**
+   * Bytes that have arrived in spool files and that the store does not count yet. With what it
+   * counts they stay within the disk cap. What was only declared is not in here: a few keys that
+   * declare a lot and send next to nothing would keep the whole disk from everybody else.
+   */
+  private inSpool = 0;
+
+  /**
+   * Is there disk for an upload of `bytes`, next to what has arrived of those in flight? One that is
+   * being stored counts twice, which it is: its spool file is still there.
+   */
+  private hasRoom(bytes: number): boolean {
+    const { freeBytes, pendingBytes } = this.seeder.diskCap;
+    return freeBytes - pendingBytes - this.inSpool >= bytes;
+  }
+
+  private hold(): Held {
+    let freeQuota: () => void = () => undefined;
+    let arrived = 0;
+    const leaveSpool = (): void => {
+      this.inSpool -= arrived;
+      arrived = 0;
+    };
+    return {
+      quota: (pubkey, bytes) => {
+        freeQuota = this.reserve(pubkey, bytes);
+      },
+      // Here each upload counts once. One that is being stored is on the disk twice for a moment,
+      // but that is no reason to end another one halfway that fits next to it.
+      disk: (bytes) => {
+        if (this.seeder.diskCap.freeBytes - this.inSpool < bytes) {
+          // Not only when its file is gone: another upload may have come to the same point just now,
+          // and one of the two can still be stored.
+          leaveSpool();
+          return false;
+        }
+        arrived += bytes;
+        this.inSpool += bytes;
+        return true;
+      },
+      inStore: leaveSpool,
+      release: () => {
+        freeQuota();
+        leaveSpool();
+      },
+    };
   }
 
   /** Hold `bytes` of `pubkey`'s quota while an upload runs; the returned function frees them. */
@@ -515,7 +609,7 @@ export class BlossomHandler {
         return;
       }
     }
-    if (!this.seeder.hasBlob(sha) && this.seeder.diskCap.freeBytes < len) {
+    if (!this.seeder.hasBlob(sha) && !this.hasRoom(len)) {
       fail(res, 507, 'insufficient storage');
       return;
     }
@@ -561,28 +655,54 @@ export class BlossomHandler {
       fail(res, 415, 'blob type not accepted');
       return;
     }
-    // With a claimed hash the token is checked BEFORE any body byte is accepted.
+    // The token is checked BEFORE any body byte is accepted.
     let pubkey: NostrPubkey | null = null;
-    let release: () => void = () => undefined;
-    if (claimed !== undefined) {
+    if (claimed === undefined) {
+      // All but its hash, which only the body will tell: that and the quota follow in `storeUpload`.
+      if ((await this.authorize(req, res, 'upload', 'pending')) === null) return;
+    } else {
       pubkey = await this.authorize(req, res, 'upload', claimed as Sha256Hex);
       if (pubkey === null) return;
-      // F15: the quota is checked, and the bytes held, before any body byte is accepted.
+      // F15: the quota is checked, and held, before any body byte is accepted.
       if (this.overQuota(pubkey, claimed, declared)) {
         fail(res, 413, QUOTA_REASON);
         return;
       }
-      if (this.seeder.diskCap.freeBytes < declared && !this.seeder.hasBlob(claimed)) {
-        fail(res, 507, 'insufficient storage');
+      const existing = this.seeder.blob(claimed);
+      if (existing) {
+        // The answer is known without the body, which Node reads and drops.
+        if (existing.size !== declared) fail(res, 409, 'X-SHA-256 does not match body');
+        else this.answerExisting(res, pubkey, existing);
         return;
       }
-      release = this.reserve(pubkey, declared);
     }
+    if (!this.hasRoom(declared)) {
+      fail(res, 507, 'insufficient storage');
+      return;
+    }
+    const held = this.hold();
+    if (pubkey !== null) held.quota(pubkey, declared);
+    // Storing may take longer than a connection may be idle, and the client has nothing to send
+    // meanwhile. While its body comes in, the limits of `spoolToFile` hold.
+    req.socket.setTimeout(0);
     try {
-      await this.storeUpload(req, res, { declared, claimed, mime, pubkey });
+      await this.storeUpload(req, res, { declared, claimed, mime, pubkey, held });
     } finally {
-      release();
+      req.socket.setTimeout(this.limits.socketIdleTimeoutMs);
+      held.release();
     }
+  }
+
+  /** 200 for a blob that is stored already; `pubkey` owns it too from now on. */
+  private answerExisting(res: Res, pubkey: NostrPubkey, existing: CasEntry): void {
+    this.owners.add(pubkey, existing.sha256);
+    this.log.info('blob uploaded', {
+      sha256: existing.sha256,
+      size: existing.size,
+      pubkey,
+      deduplicated: true,
+    });
+    json(res, 200, this.descriptor(existing));
   }
 
   private async storeUpload(
@@ -593,14 +713,17 @@ export class BlossomHandler {
       readonly claimed: string | undefined;
       readonly mime: string;
       readonly pubkey: NostrPubkey | null;
+      readonly held: Held;
     },
   ): Promise<void> {
-    const { declared, claimed, mime } = o;
-    let pubkey = o.pubkey;
+    const { declared, claimed, mime, held } = o;
+    let { pubkey } = o;
     const tmp = this.spoolPath();
     const spooled = await spoolToFile(req, tmp, {
       maxBytes: this.limits.maxUploadBytes,
       idleMs: this.limits.bodyIdleTimeoutMs,
+      pace: { bytes: declared, withinMs: MAX_UPLOAD_TIME_MS },
+      room: held.disk,
     });
     if (!spooled.ok) {
       const { status, reason } = bodyFailureStatus(spooled.reason);
@@ -619,35 +742,24 @@ export class BlossomHandler {
       }
       const sha = spooled.sha256 as Sha256Hex;
       if (pubkey === null) {
-        // A small upload without X-SHA-256: authorised (and its quota checked) now.
+        // A small upload without X-SHA-256: authorised for this hash (and its quota checked) now.
         pubkey = await this.authorize(req, res, 'upload', sha);
         if (pubkey === null) return;
         if (this.overQuota(pubkey, sha, spooled.size)) {
           fail(res, 413, QUOTA_REASON);
           return;
         }
+        held.quota(pubkey, spooled.size);
       }
 
-      // Dedupe / cap are decided HERE, before `putFile`: the seeder's `putStream` opens
-      // its second read stream eagerly and never consumes it on those two early returns,
-      // so the spool file must outlive an open it would otherwise race (docs/archive/lanes/L3.md).
+      // `putFile` would find that out too, but only once it has hashed the file again.
       const existing = this.seeder.blob(sha);
       if (existing) {
-        this.owners.add(pubkey, sha);
-        this.log.info('blob uploaded', {
-          sha256: sha,
-          size: existing.size,
-          pubkey,
-          deduplicated: true,
-        });
-        json(res, 200, this.descriptor(existing));
+        held.release();
+        this.answerExisting(res, pubkey, existing);
         return;
       }
-      if (this.seeder.diskCap.freeBytes < spooled.size) {
-        fail(res, 507, 'insufficient storage');
-        return;
-      }
-      const r = await this.seeder.putFile(tmp, { mime });
+      const r = await this.seeder.putFile(tmp, { mime, onReserved: held.inStore });
       if (!r.ok) {
         switch (r.error.code) {
           case 'disk-cap':
@@ -672,6 +784,9 @@ export class BlossomHandler {
         return;
       }
       this.owners.add(pubkey, sha);
+      // Counted as stored from here on. Freed before the answer: with it, the client may send its
+      // next upload at once.
+      held.release();
       this.log.info('blob uploaded', {
         sha256: sha,
         size: r.entry.size,
@@ -680,6 +795,7 @@ export class BlossomHandler {
       });
       json(res, r.deduplicated ? 200 : 201, this.descriptor(r.entry));
     } finally {
+      held.release();
       await unlink(tmp).catch(() => undefined);
     }
   }
@@ -760,16 +876,21 @@ export class BlossomHandler {
       return;
     }
     // F15: a declared length is checked and held before fetching; an undeclared one after.
-    const hold = origin.contentLength ?? 0;
-    if (this.overQuota(pubkey, sha, hold)) {
+    const declared = origin.contentLength;
+    if (this.overQuota(pubkey, sha, declared ?? 0)) {
       fail(res, 413, QUOTA_REASON);
       return;
     }
-    const release = this.reserve(pubkey, hold);
+    if (!this.hasRoom(declared ?? 0)) {
+      fail(res, 507, 'insufficient storage');
+      return;
+    }
+    const held = this.hold();
+    if (declared !== null) held.quota(pubkey, declared);
     try {
-      await this.storeMirror(res, { origin, sha, mime, pubkey, target });
+      await this.storeMirror(res, { origin, sha, mime, pubkey, target, held });
     } finally {
-      release();
+      held.release();
     }
   }
 
@@ -781,11 +902,17 @@ export class BlossomHandler {
       readonly mime: string;
       readonly pubkey: NostrPubkey;
       readonly target: URL;
+      readonly held: Held;
     },
   ): Promise<void> {
-    const { origin, sha, mime, pubkey, target } = o;
+    const { origin, sha, mime, pubkey, target, held } = o;
     const tmp = this.spoolPath();
-    const spooled = await spoolIterableToFile(origin.body, tmp, this.limits.maxUploadBytes);
+    const spooled = await spoolIterableToFile(
+      origin.body,
+      tmp,
+      this.limits.maxUploadBytes,
+      held.disk,
+    );
     if (!spooled.ok) {
       const { status, reason } = bodyFailureStatus(spooled.reason);
       fail(res, spooled.reason === 'too-large' ? 413 : status === 500 ? 502 : status, reason);
@@ -796,20 +923,20 @@ export class BlossomHandler {
         fail(res, 409, 'mirrored blob hash does not match url');
         return;
       }
-      if (origin.contentLength === null && this.overQuota(pubkey, sha, spooled.size)) {
-        fail(res, 413, QUOTA_REASON);
-        return;
+      if (origin.contentLength === null) {
+        if (this.overQuota(pubkey, sha, spooled.size)) {
+          fail(res, 413, QUOTA_REASON);
+          return;
+        }
+        held.quota(pubkey, spooled.size);
       }
-      if (this.seeder.diskCap.freeBytes < spooled.size) {
-        fail(res, 507, 'insufficient storage');
-        return;
-      }
-      const r = await this.seeder.putFile(tmp, { mime });
+      const r = await this.seeder.putFile(tmp, { mime, onReserved: held.inStore });
       if (!r.ok) {
         fail(res, r.error.code === 'disk-cap' ? 507 : 500, 'storage error');
         return;
       }
       this.owners.add(pubkey, sha);
+      held.release();
       this.log.info('blob mirrored', {
         sha256: sha,
         size: r.entry.size,
@@ -818,6 +945,7 @@ export class BlossomHandler {
       });
       json(res, r.deduplicated ? 200 : 201, this.descriptor(r.entry));
     } finally {
+      held.release();
       await unlink(tmp).catch(() => undefined);
     }
   }

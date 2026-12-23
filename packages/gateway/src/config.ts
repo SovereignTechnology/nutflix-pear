@@ -35,7 +35,7 @@ export interface HttpLimits {
   readonly maxJsonBodyBytes: number;
   /** Time allowed for a client to send its request headers (slow-loris). */
   readonly headersTimeoutMs: number;
-  /** Max silence between body chunks before the upload is aborted. */
+  /** Max silence between body chunks before the upload is aborted; its pace is checked as often. */
   readonly bodyIdleTimeoutMs: number;
   /** Idle timeout on a plain HTTP socket (keep-alive, slow readers). */
   readonly socketIdleTimeoutMs: number;
@@ -492,6 +492,8 @@ export function validateConfig(raw: unknown, opts: ValidateOptions = {}): Config
     };
   }
   const markupPercent = int(e, raw, 'markupPercent', P, 0, 0);
+  if (!Number.isSafeInteger(scaledPrice(pol, markupPercent)))
+    e.add(`${P}.markupPercent`, 'the price with the markup is too large');
   const acceptedMints = strList(e, raw, 'acceptedMints', P, pol.mints, isMintUrl) as MintUrl[];
 
   let swarm: SwarmConfig | null = null;
@@ -777,15 +779,19 @@ export function parseConfigText(
   return validateConfig(applyEnvOverrides(raw, env), opts);
 }
 
+/** The marked-up price in hundredths of a sat. */
+function scaledPrice(policy: PricePolicy, markupPercent: number): number {
+  return policy.satsPerBlock * (100 + markupPercent);
+}
+
 /**
  * The seeder's price with the gateway markup applied — what `HELLO` discloses (ADR 0005 Q4):
  * `ceil(satsPerBlock × (100 + markupPercent) / 100)`, integer arithmetic, rounded UP so the
- * gateway never undercharges itself. Throws if the product is not a safe integer (a config
- * that validated cannot reach that in practice; the guard keeps the price exact, SECURITY.md
- * invariant 2).
+ * gateway never undercharges itself. Throws if the product is not a safe integer: `validateConfig`
+ * refuses such a config, and the guard keeps the price exact (SECURITY.md invariant 2).
  */
 export function gatewayPrice(c: Pick<GatewayConfig, 'policy' | 'markupPercent'>): Sats {
-  const scaled = c.policy.satsPerBlock * (100 + c.markupPercent);
+  const scaled = scaledPrice(c.policy, c.markupPercent);
   if (!Number.isSafeInteger(scaled)) throw new RangeError('gateway price is not a safe integer');
   return Math.ceil(scaled / 100) as Sats;
 }

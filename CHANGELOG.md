@@ -69,6 +69,10 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 - **Publishing works for every video, not only the first one stored.** In every earlier release a
   video whose file was not the first in the app's store, or that had a second quality, failed at
   the publish step: its `hyper://` address left out where the file starts.
+- **An upload that fails while the app is running leaves nothing behind.** Its half-written data is
+  cleared from the disk, a write error ends the upload instead of leaving it waiting, and a video
+  counts as stored only once the app can find it again after a restart. An upload cut short by
+  quitting the app, or by a crash, can still leave data on the disk.
 
 ### Security
 

@@ -57,4 +57,27 @@ describe('RateLimiter', () => {
     rl.prune();
     expect(rl.admit('k').ok).toBe(true);
   });
+
+  it('forgets the keys it has not seen for a window by itself', () => {
+    let t = 1_000_000;
+    const rl = new RateLimiter(
+      { maxStreams: 10, maxStreamsPerKey: 1, connectsPerWindow: 3, windowMs: 1000 },
+      () => t,
+    );
+    const visit = (key: string): void => {
+      const r = rl.admit(key);
+      if (r.ok) r.release();
+    };
+    for (let i = 0; i < 500; i++) visit(`once-${String(i)}`);
+    expect(rl.rememberedKeys).toBe(500);
+    t += 1001;
+    visit('later');
+    expect(rl.rememberedKeys).toBe(1);
+    // A clock that was set back does not stop it.
+    t -= 500_000;
+    for (let i = 0; i < 500; i++) visit(`again-${String(i)}`);
+    t += 1001;
+    visit('last');
+    expect(rl.rememberedKeys).toBeLessThan(5);
+  });
 });

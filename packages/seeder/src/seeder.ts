@@ -405,11 +405,13 @@ export class Seeder {
   }
 
   hasBlob(sha256: string): boolean {
-    return this.index.has(sha256);
+    return this.blob(sha256) !== undefined;
   }
 
+  /** A blob counts once the index that names it is saved: a put that cannot save it removes it. */
   blob(sha256: string): CasEntry | undefined {
-    return this.index.get(sha256);
+    const e = this.index.get(sha256);
+    return e !== undefined && this.index.isSaved(e) ? e : undefined;
   }
 
   listBlobs(): readonly CasEntry[] {
