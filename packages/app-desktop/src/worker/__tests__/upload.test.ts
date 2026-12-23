@@ -36,23 +36,12 @@ const meta: StudioUploadArgs['meta'] = {
   split: { seeder: 50, creator: 50 },
 };
 
-/** What the host would do after building + signing the NIP-71 event (here: unsigned). */
+/** What the host does (`HostAdapter.publishUpload`), with the NIP-71 event built but not signed. */
 function manifestFrom(d: PublishDraft): VideoManifest {
   const author = 'cd'.repeat(32) as NostrPubkey;
   const id = randomBytes(32).toString('hex') as NostrEventId;
-  const event: NostrEvent = {
-    id,
-    pubkey: author,
+  const input: manifest.VideoManifestInput = {
     kind: 21,
-    created_at: mocks.FIXTURE_NOW,
-    tags: [['title', d.meta.title]],
-    content: d.meta.description,
-    sig: '0'.repeat(128),
-  };
-  return {
-    id,
-    kind: 21,
-    author,
     title: d.meta.title,
     description: d.meta.description,
     publishedAt: mocks.FIXTURE_NOW,
@@ -67,8 +56,36 @@ function manifestFrom(d: PublishDraft): VideoManifest {
       creatorP2pk: mocks.asP2pk('creator'),
     },
     blossomServers: [],
-    event,
   };
+  const event: NostrEvent = {
+    ...manifest.buildVideoEvent(input),
+    id,
+    pubkey: author,
+    sig: '0'.repeat(128),
+  };
+  return { ...input, id, author, event };
+}
+
+/** A two-second lavfi clip. */
+async function makeClip(path: string, pattern: string): Promise<void> {
+  const made = await nodeProcessRunner().run('ffmpeg', [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    `${pattern}=duration=2:size=320x240:rate=25`,
+    '-c:v',
+    'libx264',
+    '-preset',
+    'ultrafast',
+    '-pix_fmt',
+    'yuv420p',
+    '-y',
+    path,
+  ]);
+  expect(made.exitCode).toBe(0);
 }
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -88,24 +105,7 @@ describe.skipIf(!hasFfmpeg)('studio.upload with the system ffmpeg', () => {
     const d = await tempDir('nf-l6c-upload-');
     cleanups.push(() => d.rm());
     source = join(d.dir, 'source clip $(id).mp4');
-    const made = await nodeProcessRunner().run('ffmpeg', [
-      '-hide_banner',
-      '-loglevel',
-      'error',
-      '-f',
-      'lavfi',
-      '-i',
-      'testsrc=duration=2:size=320x240:rate=25',
-      '-c:v',
-      'libx264',
-      '-preset',
-      'ultrafast',
-      '-pix_fmt',
-      'yuv420p',
-      '-y',
-      source,
-    ]);
-    expect(made.exitCode).toBe(0);
+    await makeClip(source, 'testsrc');
     w = startWorker({
       logLevel: 'warn',
       uploadPreset: 'ultrafast',
@@ -178,6 +178,28 @@ describe.skipIf(!hasFfmpeg)('studio.upload with the system ffmpeg', () => {
       expect(stages.at(-1)).toBe('done');
       expect(w.invalid).toEqual([]);
       expect(w.rpc.stats().droppedEvents).toBe(0);
+    },
+  );
+
+  it(
+    'publishes a second video, stored after the first in the same core',
+    { timeout: 120_000 },
+    async () => {
+      const path = `${source}.second.mp4`;
+      await makeClip(path, 'testsrc2');
+      const video = await w.call('studio.upload', {
+        uploadId: randomBytes(16).toString('hex') as StudioUploadArgs['uploadId'],
+        path,
+        name: 'second.mp4',
+        meta: { ...meta, title: 'Second upload' },
+      });
+      expect(video.renditions.length).toBeGreaterThan(0);
+      for (const r of video.renditions) {
+        expect(r.hyper.blob.byteOffset).toBeGreaterThan(0);
+        expect(manifest.decodeHyperUrl(r.hyperUrl, r.size)).toEqual(r.hyper);
+        expect(w.host.internals.seeder!.blob(r.sha256)?.blob).toEqual(r.hyper.blob);
+      }
+      expect(w.invalid).toEqual([]);
     },
   );
 
