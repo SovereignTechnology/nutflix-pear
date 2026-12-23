@@ -67,9 +67,11 @@ export class NostrCatalog implements CatalogSource {
         return nostr.videoPage(c, { authors: pubkeys, kinds: [21] }, opts);
       }
       case 'trending': {
-        const page = await nostr.trendingFeed(c, opts);
-        const items = page.items.filter((v) => v.kind === 21);
-        return page.next === undefined ? { items } : { items, next: page.next };
+        const { items, next } = await nostr.trendingFeed(c, {
+          ...opts,
+          keep: (v) => v.kind === 21,
+        });
+        return next === undefined ? { items } : { items, next };
       }
       case 'tags':
         return nostr.tagsFeed(c, q.tags ?? [], opts);
