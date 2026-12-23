@@ -48,7 +48,7 @@ import type {
 import { RateLimiter, Seeder, fromHex, nodeAdapters, silentLogger } from '@sovit/seeder';
 
 import type { BlossomAuth } from './auth/index.js';
-import { BlossomHandler, UPLOAD_SPOOL_DIR } from './blossom/handler.js';
+import { BlossomHandler, UPLOAD_SPOOL_DIR, clearSpool } from './blossom/handler.js';
 import type { MirrorFetch } from './blossom/handler.js';
 import { OwnerIndex, ReportStore } from './blossom/store.js';
 import type { GatewayConfig } from './config.js';
@@ -298,7 +298,9 @@ export class Gateway {
       },
     );
     await seeder.openCore('blobs');
-    await mkdir(path.join(config.dataDir, UPLOAD_SPOOL_DIR), { recursive: true, mode: 0o700 });
+    const spoolDir = path.join(config.dataDir, UPLOAD_SPOOL_DIR);
+    await mkdir(spoolDir, { recursive: true, mode: 0o700 });
+    await clearSpool(spoolDir, logger);
     const owners = new OwnerIndex(config.dataDir, logger);
     const reports = new ReportStore(config.dataDir, logger);
     await Promise.all([owners.load(), reports.load()]);

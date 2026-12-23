@@ -22,9 +22,11 @@ export interface BodyLimits {
    * this pace is cut like an idle one: a few bytes now and then do not keep a body going.
    */
   readonly pace?: { readonly bytes: number; readonly withinMs: number };
+  /** Asked for every chunk before it is written; `false` ends the body. */
+  readonly room?: (bytes: number) => boolean;
 }
 
-export type BodyFailure = 'too-large' | 'idle-timeout' | 'aborted' | 'io';
+export type BodyFailure = 'too-large' | 'no-room' | 'idle-timeout' | 'aborted' | 'io';
 
 export type TextBodyResult =
   | { readonly ok: true; readonly text: string; readonly size: number }
@@ -35,7 +37,7 @@ export type SpoolResult =
   | { readonly ok: false; readonly reason: BodyFailure };
 
 /**
- * Drive `req` chunk by chunk with cap, idle timeout and pace, calling `onChunk` for each. Time
+ * Drive `req` chunk by chunk with cap, room, idle timeout and pace, calling `onChunk` for each. Time
  * counts only while we wait for the sender, not while it waits for `onChunk` (our disk).
  * Resolves with the failure reason or `null` on a clean end. Never rejects.
  */
@@ -102,6 +104,10 @@ function consume(
         finish('too-large');
         return;
       }
+      if (limits.room?.(chunk.byteLength) === false) {
+        finish('no-room');
+        return;
+      }
       stopWaiting();
       req.pause();
       pending = pending
@@ -150,7 +156,7 @@ export async function readTextBody(req: Readable, limits: BodyLimits): Promise<T
 }
 
 /** Until `out` takes more, or never will again: a stream that failed closes and does not drain. */
-function drained(out: Writable): Promise<void> {
+export function drained(out: Writable): Promise<void> {
   return new Promise((resolve) => {
     if (out.destroyed) {
       resolve();
@@ -216,6 +222,7 @@ export async function spoolIterableToFile(
   source: AsyncIterable<Uint8Array>,
   path: string,
   maxBytes: number,
+  room?: BodyLimits['room'],
 ): Promise<SpoolResult> {
   const hash = createHash('sha256');
   const out = createWriteStream(path, { flags: 'wx', mode: 0o600 });
@@ -230,6 +237,10 @@ export async function spoolIterableToFile(
       size += buf.byteLength;
       if (size > maxBytes) {
         st.failure = 'too-large';
+        break;
+      }
+      if (room?.(buf.byteLength) === false) {
+        st.failure = 'no-room';
         break;
       }
       hash.update(buf);

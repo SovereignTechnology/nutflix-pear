@@ -136,6 +136,11 @@ const writeFailed = (err: unknown): PutResult => ({
 export interface PutOptions {
   readonly core?: string;
   readonly mime?: string;
+  /**
+   * Called when the disk cap has reserved room for the bytes, before the first of them is written.
+   * Not for bytes that are stored already, or that do not fit.
+   */
+  readonly onReserved?: () => void;
 }
 
 /** Options of one `openCore` call. */
@@ -517,6 +522,7 @@ export class BlobStore {
 
     let entry: CasEntry | null = null;
     try {
+      opts.onReserved?.();
       this.assertOpen();
       const sc = await this.openCore(opts.core ?? DEFAULT_CORE_NAME);
       this.assertOpen();

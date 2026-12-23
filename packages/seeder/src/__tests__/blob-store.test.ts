@@ -105,6 +105,20 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
     expect(zero.ok).toBe(true); // an empty blob costs nothing
   });
 
+  it('says once the cap has reserved room for a new blob; not for one it has, or cannot take', async () => {
+    const reserved: number[] = [];
+    const put = (blocks: number) =>
+      store.putBytes(new Uint8Array(BLOCK * blocks).fill(blocks), {
+        onReserved: () => {
+          reserved.push(cap.pendingBytes);
+        },
+      });
+    expect(await put(6)).toMatchObject({ ok: true, deduplicated: false });
+    expect(await put(6)).toMatchObject({ ok: true, deduplicated: true });
+    expect(await put(5)).toMatchObject({ ok: false, error: { code: 'disk-cap' } });
+    expect(reserved).toEqual([6 * BLOCK]);
+  });
+
   it('puts a file by streaming it (hash pass + write pass) with odd chunk boundaries', async () => {
     const data = new Uint8Array(BLOCK * 2 + 500).map((_, i) => (i * 7) % 256);
     const file = path.join(dir, 'clip.bin');
