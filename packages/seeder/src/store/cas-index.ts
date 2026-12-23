@@ -145,6 +145,12 @@ export class CasIndex {
     return this.writeChain;
   }
 
+  /** Like `flushed`, but rejects when the file could not be written: it lacks the last changes. */
+  async saved(): Promise<void> {
+    await this.writeChain;
+    if (this.lastPersistError !== null) throw this.lastPersistError;
+  }
+
   private assertLoaded(): void {
     if (!this.loaded) throw new Error('CasIndex: call load() before mutating');
   }
@@ -153,6 +159,9 @@ export class CasIndex {
     const snapshot: CasFile = { version: 1, entries: this.entries() };
     this.writeChain = this.writeChain
       .then(() => this.store.save(snapshot))
+      .then(() => {
+        this.lastPersistError = null;
+      })
       .catch((err: unknown) => {
         this.lastPersistError = err instanceof Error ? err : new Error(String(err));
       });

@@ -64,6 +64,12 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   nor to what you published.
 - **History off records nothing,** for paid videos too; it deletes nothing.
 
+### Fixed
+
+- **An upload that fails leaves nothing behind.** Its half-written data is cleared from the disk,
+  a write error ends the upload instead of leaving it waiting, and a video counts as stored only
+  once the app can find it again after a restart.
+
 ### Security
 
 - **Free videos (NFX) no longer tell a peer this machine's local addresses over HyperDHT**
