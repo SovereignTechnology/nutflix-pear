@@ -344,10 +344,11 @@ describe('trendingFeed against the fake relay', () => {
     for (let i = 0; i < 3; i++) await add({ ...short, title: `Short ${String(i)}` }, 1000 - i);
     const first = await add(normal[0]!, 20);
     const second = await add(normal[1]!, 10);
-    const keep = (v: VideoManifest): boolean => v.kind === 21;
-    const page = await trendingFeed(r.client, { limit: 1, keep });
+    const normalOnly = { limit: 1, keep: (v: VideoManifest): boolean => v.kind === 21 };
+    const page = await trendingFeed(r.client, normalOnly);
     expect(page.items.map((v) => v.id)).toEqual([first.id]);
-    const page2 = await trendingFeed(r.client, { limit: 1, keep, cursor: page.next });
+    const next = { ...normalOnly, cursor: page.next };
+    const page2 = await trendingFeed(r.client, next);
     expect(page2.items.map((v) => v.id)).toEqual([second.id]);
     expect(page2.next).toBeUndefined();
   });
