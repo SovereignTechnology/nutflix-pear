@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { unlink } from 'node:fs/promises';
-import type { Readable } from 'node:stream';
+import type { Readable, Writable } from 'node:stream';
 
 export interface BodyLimits {
   readonly maxBytes: number;
@@ -123,6 +123,23 @@ export async function readTextBody(req: Readable, limits: BodyLimits): Promise<T
   return { ok: true, text: Buffer.concat(parts).toString('utf8'), size: r.size };
 }
 
+/** Until `out` takes more, or never will again: a stream that failed closes and does not drain. */
+function drained(out: Writable): Promise<void> {
+  return new Promise((resolve) => {
+    if (out.destroyed) {
+      resolve();
+      return;
+    }
+    const done = (): void => {
+      out.off('drain', done);
+      out.off('close', done);
+      resolve();
+    };
+    out.once('drain', done);
+    out.once('close', done);
+  });
+}
+
 /**
  * Stream a body to `path` while hashing. On any failure the partial file is removed.
  * `expectedSize` (from `Content-Length`) is enforced as an upper bound only — the actual
@@ -149,16 +166,11 @@ export async function spoolToFile(
   });
   if (!(await opened)) return { ok: false, reason: 'io' };
 
-  const write = (chunk: Buffer): Promise<void> =>
-    new Promise((resolve, reject) => {
-      if (st.ioError) {
-        reject(new Error('spool write failed'));
-        return;
-      }
-      hash.update(chunk);
-      if (out.write(chunk)) resolve();
-      else out.once('drain', resolve);
-    });
+  const write = async (chunk: Buffer): Promise<void> => {
+    if (st.ioError) throw new Error('spool write failed');
+    hash.update(chunk);
+    if (!out.write(chunk)) await drained(out);
+  };
   const r = await consume(req, limits, write);
   const closed = new Promise<void>((resolve) => {
     out.end(() => {
@@ -195,10 +207,7 @@ export async function spoolIterableToFile(
         break;
       }
       hash.update(buf);
-      if (!out.write(buf))
-        await new Promise<void>((resolve) => {
-          out.once('drain', resolve);
-        });
+      if (!out.write(buf)) await drained(out);
       if (st.failure !== null) break;
     }
   } catch {

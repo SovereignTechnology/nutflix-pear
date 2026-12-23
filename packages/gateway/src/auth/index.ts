@@ -32,6 +32,8 @@ export type BlossomAuthReason =
   | 'wrong-server'
   | 'replayed'
   | 'denied'
+  /** This pubkey has used up its share of the replay memory; retry later (429). */
+  | 'too-many'
   /** Replay memory is full of live tokens; retry later (503). */
   | 'busy';
 
@@ -39,7 +41,7 @@ export type BlossomAuthResult =
   | { readonly ok: true; readonly pubkey: NostrPubkey; readonly event: NostrEvent }
   | {
       readonly ok: false;
-      readonly status: 401 | 403 | 503;
+      readonly status: 401 | 403 | 429 | 503;
       readonly reason: BlossomAuthReason;
     };
 

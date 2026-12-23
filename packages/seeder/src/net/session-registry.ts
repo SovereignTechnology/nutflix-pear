@@ -102,7 +102,8 @@ export class SessionRegistry {
 
   /**
    * Admit a connection whose Noise handshake has completed. Refuses (destroys) when the
-   * Noise key is banned or a rate limit / cap is hit. Returns the session or `null`.
+   * Noise key is banned or a rate limit / cap is hit, and ignores a stream that has closed
+   * already. Returns the session or `null`.
    */
   admit(stream: ReplicationStream, peerInfo: PeerInfo | null = null): PeerSession | null {
     const noiseKey = stream.remotePublicKey;
@@ -113,6 +114,8 @@ export class SessionRegistry {
     const hex = toHex(noiseKey);
     const existing = this.byNoise.get(hex);
     if (existing?.stream === stream) return existing;
+    // Its `close` has been: a slot taken now would never be given back.
+    if (stream.destroyed) return null;
 
     if (this.banList.isNoiseBanned(hex)) {
       this.log.info('refused banned noise key', { noiseKey: hex });

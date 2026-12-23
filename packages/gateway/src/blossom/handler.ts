@@ -462,6 +462,13 @@ export class BlossomHandler {
     return this.usage(pubkey) + bytes > quota;
   }
 
+  /** Is there disk for `bytes` more, next to the uploads in flight? */
+  private hasRoom(bytes: number): boolean {
+    let inFlight = 0;
+    for (const n of this.reserved.values()) inFlight += n;
+    return this.seeder.diskCap.freeBytes - inFlight >= bytes;
+  }
+
   /** Hold `bytes` of `pubkey`'s quota while an upload runs; the returned function frees them. */
   private reserve(pubkey: NostrPubkey, bytes: number): () => void {
     this.reserved.set(pubkey, (this.reserved.get(pubkey) ?? 0) + bytes);
@@ -515,7 +522,7 @@ export class BlossomHandler {
         return;
       }
     }
-    if (!this.seeder.hasBlob(sha) && this.seeder.diskCap.freeBytes < len) {
+    if (!this.seeder.hasBlob(sha) && !this.hasRoom(len)) {
       fail(res, 507, 'insufficient storage');
       return;
     }
@@ -572,7 +579,14 @@ export class BlossomHandler {
         fail(res, 413, QUOTA_REASON);
         return;
       }
-      if (this.seeder.diskCap.freeBytes < declared && !this.seeder.hasBlob(claimed)) {
+      const existing = this.seeder.blob(claimed);
+      if (existing) {
+        // The answer is known without the body, which Node reads and drops.
+        if (existing.size !== declared) fail(res, 409, 'X-SHA-256 does not match body');
+        else this.answerExisting(res, pubkey, existing);
+        return;
+      }
+      if (!this.hasRoom(declared)) {
         fail(res, 507, 'insufficient storage');
         return;
       }
@@ -583,6 +597,18 @@ export class BlossomHandler {
     } finally {
       release();
     }
+  }
+
+  /** 200 for a blob that is stored already; `pubkey` owns it too from now on. */
+  private answerExisting(res: Res, pubkey: NostrPubkey, existing: CasEntry): void {
+    this.owners.add(pubkey, existing.sha256);
+    this.log.info('blob uploaded', {
+      sha256: existing.sha256,
+      size: existing.size,
+      pubkey,
+      deduplicated: true,
+    });
+    json(res, 200, this.descriptor(existing));
   }
 
   private async storeUpload(
@@ -633,14 +659,7 @@ export class BlossomHandler {
       // so the spool file must outlive an open it would otherwise race (docs/archive/lanes/L3.md).
       const existing = this.seeder.blob(sha);
       if (existing) {
-        this.owners.add(pubkey, sha);
-        this.log.info('blob uploaded', {
-          sha256: sha,
-          size: existing.size,
-          pubkey,
-          deduplicated: true,
-        });
-        json(res, 200, this.descriptor(existing));
+        this.answerExisting(res, pubkey, existing);
         return;
       }
       if (this.seeder.diskCap.freeBytes < spooled.size) {
