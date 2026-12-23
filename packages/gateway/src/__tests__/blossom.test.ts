@@ -1305,7 +1305,8 @@ describe('T11 HTTP limits', () => {
     for (const before of [0, 1]) {
       const { socket, get } = connection(r);
       if (before > 0) {
-        get('/nothing');
+        // An answer that leaves the connection open; a refusal would close it.
+        socket.write('OPTIONS / HTTP/1.1\r\nHost: gw.test\r\n\r\n');
         await once(socket, 'data');
       }
       socket.pause();
