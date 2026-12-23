@@ -700,6 +700,9 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     const put = await this.o.worker('profile.putImage', { hex: toHex(image.bytes) });
     return this.write(async (c, me) => {
       const previous = await c.queryOne({ kinds: [NostrKind.Profile], authors: [me] });
+      // Without the stored profile, this would replace the name and the rest with a picture only.
+      if (previous === null && c.readsUnanswered)
+        fail('relay-down', 'the profile cannot be read now');
       const draft = nostr.mergeProfileEvent(
         previous,
         { picture: put.url, picture_sha256: put.sha256, picture_size: put.size },
@@ -815,8 +818,21 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     return this.write(async (c) => {
       const video = await this.requireVideo(videoId);
       await nostr.react(c, DesktopNetworkAdapter.ref(video), reaction);
-      // The private "liked" set mirrors our kind-7 likes for Library › Liked.
-      await nostr.setLiked(c, videoId, nostr.classifyReaction(reaction) === 'like');
+      await this.mirrorLiked(c, videoId, nostr.classifyReaction(reaction) === 'like');
+    });
+  }
+
+  /**
+   * The private "liked" set mirrors our kind-7 likes for Library › Liked. The reaction is out by
+   * now, so a list that cannot be read or saved does not fail it.
+   */
+  private async mirrorLiked(
+    c: nostr.NostrClient,
+    videoId: NostrEventId,
+    on: boolean,
+  ): Promise<void> {
+    await nostr.setLiked(c, videoId, on).catch(() => {
+      this.log.warn('the private liked list was not updated');
     });
   }
 
@@ -829,7 +845,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     return this.write(async (c, me) => {
       const ids = await ownReactionIds(c, me, videoId);
       if (ids.length > 0) await c.publish(buildUnreactDeletion(ids, c.now()));
-      await nostr.setLiked(c, videoId, false);
+      await this.mirrorLiked(c, videoId, false);
     });
   }
 

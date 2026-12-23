@@ -85,6 +85,15 @@ export class NostrClient {
     return this.#signer ? this.#signer.getPublicKey() : null;
   }
 
+  /**
+   * No read relay could be reached at its last attempt (or none is set): an empty read then does
+   * not mean there is nothing, so never replace a stored event because of one.
+   */
+  get readsUnanswered(): boolean {
+    const down = this.pool.unreachable?.(this.readRelays) ?? [];
+    return down.length === this.readRelays.length;
+  }
+
   /** The verification boundary for a batch of raw objects. Drops are reported, never returned. */
   verifyAll(raws: readonly unknown[]): NostrEvent[] {
     const out: NostrEvent[] = [];

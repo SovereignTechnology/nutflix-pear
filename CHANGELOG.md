@@ -64,6 +64,15 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   nor to what you published.
 - **History off records nothing,** for paid videos too; it deletes nothing.
 
+### Fixed
+
+- **A list the app could not read is no longer saved over.** Watch later, liked videos and
+  subscriptions were replaced by a list of one when no relay answered or the signer could not
+  decrypt the stored list; the watch history and the profile (on a new picture) when no relay
+  answered. The app now refuses the change and keeps what is stored. A like still counts when
+  only the private liked list cannot be read.
+- **A subscription kept private stays private** when another channel is added or removed.
+
 ### Security
 
 - **Free videos (NFX) no longer tell a peer this machine's local addresses over HyperDHT**
