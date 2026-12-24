@@ -104,3 +104,4 @@ export {
   renditionRatePerMin,
   shortPubkey,
 } from './shared/format.js';
+export { safePlaceholder } from './shared/placeholder.js';
