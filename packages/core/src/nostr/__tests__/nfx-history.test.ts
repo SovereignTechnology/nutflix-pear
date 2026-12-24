@@ -19,7 +19,7 @@ import {
   withoutNfxHistory,
   type NfxHistoryEntry,
 } from '../nfx-history.js';
-import { rig } from './helpers.js';
+import { cutReads, rig } from './helpers.js';
 
 const author = 'ab'.repeat(32);
 const addr = (id: string): NfxAddress => `38504:${author}:nfx:testnet:1:${id}` as NfxAddress;
@@ -153,5 +153,14 @@ describe('NFX history (ADR 0027)', () => {
       state: 'none',
       entries: [],
     });
+  });
+
+  it('no relay answered: `unreadable`, never `none`', async () => {
+    const r = rig();
+    await publishNfxHistory(r.client, [entry(A, 3, 3)]);
+    const up = cutReads(r.pool);
+    expect(await fetchNfxHistory(r.client)).toEqual({ state: 'unreadable', entries: [] });
+    up();
+    expect((await fetchNfxHistory(r.client)).state).toBe('ok');
   });
 });

@@ -129,7 +129,12 @@ import type { DesktopConfig, SettingsStore } from './settings/settings.js';
 import { autoTopUpDue } from './settings/settings.js';
 import type { OpeningSession, WorkerCall } from './sessions.js';
 import { HostPlaySession, SessionRegistry } from './sessions.js';
-import { buildUnreactDeletion, fetchReactionSummary, ownReactionIds } from './social/reactions.js';
+import {
+  buildUnreactDeletion,
+  fetchReactionSummary,
+  ownReactionIds,
+  ownReactions,
+} from './social/reactions.js';
 import type { MoneyPlane } from './money.js';
 import { sessionBudgetBlocks } from './money.js';
 import type { AutoTopUp, TopUpOutcome } from './topup/auto-topup.js';
@@ -697,9 +702,19 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     // The type is whatever the bytes are, not what the renderer said.
     if (sniffImage(image.bytes) === null)
       fail('unsupported-input', 'the picture must be a JPEG, PNG or WebP image');
-    const put = await this.o.worker('profile.putImage', { hex: toHex(image.bytes) });
     return this.write(async (c, me) => {
-      const previous = await c.queryOne({ kinds: [NostrKind.Profile], authors: [me] });
+      const read = async (): Promise<NostrEvent[]> => {
+        const stored = await c.queryOne({ kinds: [NostrKind.Profile], authors: [me] });
+        // Without the stored profile, this would replace the name and the rest with a picture only.
+        if (stored === null && c.readsUnanswered)
+          fail('relay-down', 'the profile cannot be read now');
+        return stored === null ? [] : [stored];
+      };
+      // Before the picture is stored, which may be for nothing, and again after that: another
+      // client may have changed the profile meanwhile.
+      const before = await read();
+      const put = await this.o.worker('profile.putImage', { hex: toHex(image.bytes) });
+      const [previous = null] = [...before, ...(await read())].sort(nostr.byNewest);
       const draft = nostr.mergeProfileEvent(
         previous,
         { picture: put.url, picture_sha256: put.sha256, picture_size: put.size },
@@ -812,11 +827,22 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
   }
 
   react(videoId: NostrEventId, reaction: string): Promise<void> {
-    return this.write(async (c) => {
+    return this.write(async (c, me) => {
       const video = await this.requireVideo(videoId);
+      const like = nostr.classifyReaction(reaction) === 'like';
+      // Whether the video may be in Library › Liked. A like that was withdrawn counts too: its unlike
+      // may have left the video there. When no relay answers, nobody can say.
+      const mayBeListed =
+        !like &&
+        ((await ownReactions(c, me, videoId)).some((r) => r.kind === 'like') || c.readsUnanswered);
       await nostr.react(c, DesktopNetworkAdapter.ref(video), reaction);
-      // The private "liked" set mirrors our kind-7 likes for Library › Liked.
-      await nostr.setLiked(c, videoId, nostr.classifyReaction(reaction) === 'like');
+      // The private "liked" set mirrors our kind-7 likes for Library › Liked. The reaction is out by
+      // now, so a list that cannot be read or saved does not fail it, unless the video may have to
+      // leave the list: it would stay there. The call can be made again.
+      await nostr.setLiked(c, videoId, like).catch((err: unknown) => {
+        if (mayBeListed) throw err;
+        this.log.warn('the private liked list was not updated');
+      });
     });
   }
 
@@ -829,6 +855,8 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     return this.write(async (c, me) => {
       const ids = await ownReactionIds(c, me, videoId);
       if (ids.length > 0) await c.publish(buildUnreactDeletion(ids, c.now()));
+      // Not taken out of the private list, the video would stay in Library › Liked: that fails the
+      // call, which can be made again.
       await nostr.setLiked(c, videoId, false);
     });
   }
