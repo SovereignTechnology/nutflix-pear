@@ -241,16 +241,6 @@ export function paidThroughSec(
   return duration !== undefined && duration > 0 ? Math.min(sec, duration) : sec;
 }
 
-/**
- * The manifest's inline blur-up placeholder, only when it really is an inline image
- * (`data:image/…`, as `Rendition.placeholder` is documented). Anything else — a remote URL
- * that would bypass the T16 hash check, or another scheme — is ignored.
- */
-export function safePlaceholder(video: VideoManifest): string | undefined {
-  const p = video.renditions.find((r) => r.placeholder !== undefined)?.placeholder;
-  return p !== undefined && /^data:image\/[a-z0-9.+-]+[;,]/i.test(p) ? p : undefined;
-}
-
 /** Idle chrome state for a video (or the empty stage while loading). */
 export function idlePlayerState(video: VideoManifest | undefined, theater: boolean): PlayerState {
   const hasCaptions = video?.renditions.some((r) => (r.captions?.length ?? 0) > 0) ?? false;

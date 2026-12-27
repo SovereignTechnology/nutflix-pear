@@ -13,6 +13,7 @@ import {
   formatRelativeTime,
   formatSats,
 } from '../shared/format.js';
+import { safePlaceholder } from '../shared/placeholder.js';
 
 export type VideoCardLayout = 'grid' | 'list';
 
@@ -70,7 +71,7 @@ export function VideoCard<V extends CatalogVideo>({
   const shown: CatalogVideo = video;
   // An NFX video has no renditions and no price: its files are fetched over NFX (slice 5).
   const nfx = isNfxVideo(shown);
-  const placeholder = isNfxVideo(shown) ? undefined : shown.renditions[0]?.placeholder;
+  const placeholder = isNfxVideo(shown) ? undefined : safePlaceholder(shown);
   const price = isNfxVideo(shown) ? undefined : defaultRenditionSats(shown.renditions, shown.price);
   const channelName = channel?.displayName ?? channel?.name ?? '';
   const isShort = video.kind === 22;
