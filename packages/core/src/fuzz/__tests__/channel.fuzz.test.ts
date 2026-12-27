@@ -4,8 +4,9 @@
  *
  * One end of a channel sees, in any order: its own HELLO going out, valid HELLOs (the same one
  * again, one with other terms, one naming another pubkey), every well-formed message, damaged
- * frames, raw bytes, a cut, and the other side closing. After every step the state, the peer and
- * all events so far must be the model's: nothing is lost, repeated or delivered after the close.
+ * frames, raw bytes, a cut, and the other side closing. After every step the state, the peer, the
+ * frames sent and all events so far must be the model's: nothing is lost, repeated or delivered
+ * after the close.
  */
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -48,6 +49,7 @@ async function helloFrame(signer: TestSigner, terms = TERMS): Promise<Uint8Array
 
 const peer = new TestSigner();
 const ourHello = await buildHello(new TestSigner(), here, TERMS);
+const ours = payCodec.encode({ type: 'HELLO', ...ourHello });
 const theirs = await helloFrame(peer);
 const dearer = await helloFrame(peer, { ...TERMS, satsPerBlock: 2000 as Sats });
 const stranger = await helloFrame(new TestSigner());
@@ -73,13 +75,17 @@ class Model {
   /** The first valid HELLO: the other side keeps the terms it opened with. */
   first: Uint8Array | null = null;
   readonly events: Event[] = [];
+  readonly sent: Uint8Array[] = [];
 
   take(step: Step): void {
     if (this.state === 'closed') return;
     if (step === 'cut') this.close('window-exceeded');
     else if (step === 'remote close') this.close('remote');
     else if (step !== 'hello') this.receive(step);
-    else if (this.state === 'idle') this.state = 'hello-sent';
+    else {
+      this.sent.push(ours);
+      if (this.state === 'idle') this.state = 'hello-sent';
+    }
     if (this.state === 'hello-sent' && this.first !== null) {
       this.state = 'open';
       this.events.push(['open', payCodec.decode(this.first)]);
@@ -110,13 +116,14 @@ class Model {
 function play(steps: readonly Step[]): void {
   let deliver: (frame: Uint8Array) => void = () => undefined;
   let closed: () => void = () => undefined;
+  const sent: Uint8Array[] = [];
   const mux = {
     createChannel(o: { onclose: () => void }) {
       closed = o.onclose;
       return {
         addMessage(m: { onmessage: (frame: Uint8Array) => void }) {
           deliver = m.onmessage;
-          return { send: () => true };
+          return { send: (frame: Uint8Array) => sent.push(frame) > 0 };
         },
         open: () => undefined,
         // protomux tells the end that closes as well.
@@ -142,6 +149,7 @@ function play(steps: readonly Step[]): void {
     model.take(step);
     expect(channel.state).toBe(model.state);
     expect(channel.peer).toEqual(model.first === null ? null : payCodec.decode(model.first));
+    expect(sent).toEqual(model.sent);
     expect(events).toEqual(model.events);
   }
 }
