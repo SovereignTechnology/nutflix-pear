@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { MediaPipeline, TranscodeProgress } from '../../contracts/media.js';
+import { renditionToImeta } from '../../manifest/build.js';
+import { decodeHyperUrl } from '../../manifest/hyper-url.js';
 import { MediaError, ProcessRunnerError } from '../errors.js';
 import { nodeSha256 } from '../node/sha256.js';
 import { createMediaPipeline } from '../pipeline.js';
@@ -312,6 +314,26 @@ describe('MediaPipeline.publish', () => {
     expect(pub.size).toBe(r.size);
     expect(pub.hyper.blob.blockLength).toBe(Math.ceil(r.size / 1024));
     expect(pub.hyperUrl).toBe(`hyper://${'b'.repeat(64)}/0-${pub.hyper.blob.blockLength}`);
+  });
+
+  it('gives every blob in a shared core a url the video event accepts', async () => {
+    const fs = new MemoryFs();
+    fs.set(INPUT, syntheticMp4({ faststart: true }));
+    const p = build(fs, fakeTools(fs), { chunkSize: 1024 });
+    const plan = p.plan(await p.probe(INPUT), { sizes: 'all' });
+    const out = await p.transcode(INPUT, plan, () => undefined);
+    expect(out.renditions.length).toBeGreaterThan(1);
+    const sink = new MemorySink();
+    let offset = 0;
+    for (const r of out.renditions) {
+      const pub = await p.publish(r, sink);
+      expect(pub.hyper.blob.byteOffset).toBe(offset);
+      expect(decodeHyperUrl(pub.hyperUrl, pub.size)).toEqual(pub.hyper);
+      expect(
+        renditionToImeta({ ...pub, label: r.spec.label, mime: 'video/mp4', fallbacks: [] }),
+      ).toContain(`url ${pub.hyperUrl}`);
+      offset += pub.size;
+    }
   });
 
   it('uses the injected hyperUrl formatter', async () => {
