@@ -93,16 +93,6 @@ export class OwnerIndex {
     if (changed) this.persist();
   }
 
-  /** Forget the blobs that are not `stored`: the last run stopped before it heard of a removal. */
-  keepOnly(stored: (sha256: string) => boolean): void {
-    let changed = false;
-    for (const [pk, set] of this.map) {
-      for (const sha of set) if (!stored(sha)) changed = set.delete(sha);
-      if (set.size === 0) this.map.delete(pk);
-    }
-    if (changed) this.persist();
-  }
-
   owns(pubkey: NostrPubkey, sha256: string): boolean {
     return this.map.get(pubkey)?.has(sha256) === true;
   }

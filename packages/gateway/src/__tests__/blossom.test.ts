@@ -491,7 +491,7 @@ describe('F15: a per-pubkey upload quota', () => {
     expect((await put(r, fixtureBytes(4, 15))).status).toBe(201);
   });
 
-  it('a start forgets who owned a blob that is gone, but not when the index of the blobs was lost', async () => {
+  it('a blob stored anew does not come back to who owned it before; owners of a lost blob stay', async () => {
     const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
     const first = await quotaRig(auth);
     const kept = fixtureBytes(1, 25);
@@ -504,16 +504,21 @@ describe('F15: a per-pubkey upload quota', () => {
     await first.gateway.close();
 
     const { dataDir } = first.config;
-    const second = await rig({ auth: new FakeBlossomAuth({ ok: true, pubkey: OTHER }), dataDir });
+    const other = new FakeBlossomAuth({ ok: true, pubkey: OTHER });
+    const second = await rig({ auth: other, dataDir });
     expect((await put(second, gone)).status).toBe(201);
     expect(second.gateway.owners.list(OTHER)).toEqual([sha(gone)]);
     expect(second.gateway.owners.list(UPLOADER)).toEqual([sha(kept)]);
     await second.gateway.close();
 
+    // The index is lost, and the next upload writes one that can be read again.
     await writeFile(path.join(dataDir, CAS_INDEX_FILE), 'not an index');
-    const third = await rig({ auth, dataDir });
+    const third = await rig({ auth: other, dataDir });
     expect(third.gateway.seeder.hasBlob(sha(kept))).toBe(false);
-    expect(third.gateway.owners.list(UPLOADER)).toEqual([sha(kept)]);
+    expect((await put(third, fixtureBytes(1, 27))).status).toBe(201);
+    await third.gateway.close();
+    const fourth = await rig({ auth, dataDir });
+    expect(fourth.gateway.owners.list(UPLOADER)).toEqual([sha(kept)]);
   });
 
   it('`null` lifts the quota; the default is 2 GiB', async () => {
