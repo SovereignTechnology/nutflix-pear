@@ -27,7 +27,7 @@ export interface MediaPipelineDeps {
   readonly binaries: FfmpegPaths;
   /** Chunk size for streaming reads (hash + Hyperblobs). Default 64 KiB = one Hyperblobs block. */
   readonly chunkSize?: number;
-  /** Formats the imeta `url` for a Hyperblobs reference. Default: `hyper://<core>/<blockOffset>-<blockLength>`. */
+  /** Formats the imeta `url` for a Hyperblobs reference. Default: `manifest.encodeHyperUrl`. */
   readonly hyperUrl?: (ref: HyperblobRef) => string;
   /** x264/x265 preset. Default `medium`; tests use `ultrafast`. */
   readonly preset?: string;

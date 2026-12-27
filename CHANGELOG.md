@@ -64,8 +64,18 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   nor to what you published.
 - **History off records nothing,** for paid videos too; it deletes nothing.
 
+### Fixed
+
+- **Publishing works for every video, not only the first one stored.** In every earlier release a
+  video whose file was not the first in the app's store, or that had a second quality, failed at
+  the publish step: its `hyper://` address left out where the file starts.
+
 ### Security
 
+- **A crafted comment, title or description can no longer freeze the page.** Some texts made the
+  formatting of bold, italic and links take seconds to minutes, in the app and on the web client.
+- **A video's blurred placeholder is shown only when it is an inline raster image,** on the cards
+  as on the watch page: never an SVG, never a remote address.
 - **Free videos (NFX) no longer tell a peer this machine's local addresses over HyperDHT**
   (NFX-18 §4). By hyperdht's default, every play's dial and the free-video listener's handshake
   replies named each local IPv4 address: LAN, VPN and container bridges. Now neither does, on the
