@@ -1062,7 +1062,8 @@ describe('BUD-04 PUT /mirror', () => {
     const inTheWay = path.join(r.config.dataDir, CAS_INDEX_FILE);
     await mkdir(inTheWay);
     expect((await seeder.putBytes(blob)).ok).toBe(false);
-    expect(seeder.hasBlob(blobSha)).toBe(true);
+    expect(seeder.listBlobs().map((e) => e.sha256)).toEqual([blobSha]);
+    expect(seeder.hasBlob(blobSha)).toBe(false);
     const upload = () =>
       request(`${r.url}/upload`, {
         method: 'PUT',
