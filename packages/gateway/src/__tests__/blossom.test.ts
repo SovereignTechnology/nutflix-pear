@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { readdirSync, statSync } from 'node:fs';
-import { mkdir, readFile, readdir, rmdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rmdir } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
@@ -376,6 +376,78 @@ describe('F15: a per-pubkey upload quota', () => {
       expect((await again).status).toBe(200);
     },
   );
+
+  // With X-SHA-256 sent it is answered from the stored blob, before its body.
+  it('a blob that is removed while its owner uploads it again takes the quota of that upload', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await quotaRig(auth);
+    const { seeder } = r.gateway;
+    const a = fixtureBytes(4, 20);
+    expect((await put(r, a)).status).toBe(201);
+    const stored = seeder.storedBlob.bind(seeder);
+    let looks = 0;
+    let waiting = false;
+    let goOn: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      goOn = resolve;
+    });
+    // The last look for the stored blob, right before the bytes would be written.
+    seeder.storedBlob = async (hash) => {
+      if (hash === sha(a) && ++looks === 1) {
+        waiting = true;
+        await held;
+      }
+      return stored(hash);
+    };
+    const again = put(r, a, false);
+    await vi.waitFor(() => {
+      expect(waiting).toBe(true);
+    });
+    expect(await seeder.removeBlob(sha(a))).toBe(true);
+    expect((await put(r, fixtureBytes(6, 21))).status).toBe(413); // 4 on their way, 6 more
+    expect((await put(r, fixtureBytes(2, 22))).status).toBe(201); // 4 + 2 = 6: fits
+    goOn();
+    expect((await again).status).toBe(201);
+  });
+
+  it('a blob whose failed removal could not be written down is charged once', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({
+      auth,
+      raw: {
+        blossom: { publicUrl: 'http://gw.test', maxBytesPerPubkey: QUOTA, authHeadUpload: true },
+      },
+    });
+    const { seeder } = r.gateway;
+    const a = fixtureBytes(4, 23);
+    expect((await put(r, a)).status).toBe(201);
+    const { blobs } = await seeder.openCore();
+    const clear = blobs.clear.bind(blobs);
+    const index = path.join(r.config.dataDir, CAS_INDEX_FILE);
+    // The file without the blob is written; then neither its blocks go, nor can it be named again.
+    blobs.clear = async () => {
+      await rename(index, `${index}.old`);
+      await mkdir(index);
+      throw new Error('no space');
+    };
+    await expect(seeder.removeBlob(sha(a))).rejects.toThrow('no space');
+    expect(await seeder.storedBlob(sha(a))).toBeUndefined();
+    await rmdir(index);
+    blobs.clear = clear;
+    const preflight = await request(`${r.url}/upload`, {
+      method: 'HEAD',
+      headers: {
+        Authorization: 'Nostr x',
+        'X-SHA-256': sha(a),
+        'X-Content-Length': String(a.byteLength),
+        'X-Content-Type': 'video/mp4',
+      },
+    });
+    expect(preflight.status).toBe(200);
+    expect((await put(r, a, false)).status).toBe(200);
+    expect(seeder.hasBlob(sha(a))).toBe(true);
+    expect((await put(r, fixtureBytes(3, 24))).status).toBe(413); // 4 + 3 > 6
+  });
 
   it('a blob that is gone costs its former owner the quota again', async () => {
     const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });

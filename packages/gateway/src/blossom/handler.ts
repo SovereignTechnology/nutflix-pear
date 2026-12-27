@@ -249,6 +249,12 @@ interface Held {
   readonly release: () => void;
 }
 
+/** An upload whose pubkey is known, and what it will take of that pubkey's quota. */
+interface InFlight {
+  readonly sha: string;
+  readonly bytes: number;
+}
+
 export class BlossomHandler {
   private readonly seeder: Seeder;
   private readonly auth: BlossomAuth | null;
@@ -487,22 +493,26 @@ export class BlossomHandler {
 
   // ------------------------------------------------------------------ BUD-02 / BUD-06
 
-  /** F15: bytes of uploads in flight, per pubkey (two at once cannot both slip under the quota). */
-  private readonly reserved = new Map<string, number>();
+  /** F15: uploads in flight, per pubkey (two at once cannot both slip under the quota). */
+  private readonly inFlight = new Map<string, Set<InFlight>>();
 
-  /** Bytes `pubkey` owns now (blobs still on the disk) plus its uploads in flight. */
+  /**
+   * Bytes `pubkey` owns now (blobs still on the disk) plus its uploads in flight. One whose blob
+   * counts already adds nothing, but takes its place if that blob is removed meanwhile.
+   */
   private usage(pubkey: NostrPubkey): number {
-    let n = this.reserved.get(pubkey) ?? 0;
+    let n = 0;
     for (const sha of this.owners.list(pubkey)) n += this.seeder.blobBytes(sha);
+    for (const u of this.inFlight.get(pubkey) ?? []) if (!this.counts(pubkey, u.sha)) n += u.bytes;
     return n;
   }
 
   /**
-   * Does `sha` count for `pubkey` already? Only a blob that it owns and that is stored: the owner
+   * Does `sha` count for `pubkey` already? Only a blob that it owns and that takes room: the owner
    * index can still name one that is gone, after a stop before the gateway heard of its removal.
    */
   private counts(pubkey: NostrPubkey, sha: string): boolean {
-    return this.owners.owns(pubkey, sha) && this.seeder.hasBlob(sha);
+    return this.owners.owns(pubkey, sha) && this.seeder.blobBytes(sha) > 0;
   }
 
   /**
@@ -564,20 +574,15 @@ export class BlossomHandler {
     };
   }
 
-  /**
-   * Hold `bytes` of `pubkey`'s quota while an upload of `sha` runs, none if it counts already; the
-   * returned function frees them.
-   */
+  /** Hold `bytes` of `pubkey`'s quota while an upload of `sha` runs; the returned function frees them. */
   private reserve(pubkey: NostrPubkey, sha: string, bytes: number): () => void {
-    if (this.counts(pubkey, sha)) return () => undefined;
-    this.reserved.set(pubkey, (this.reserved.get(pubkey) ?? 0) + bytes);
-    let done = false;
+    const uploads = this.inFlight.get(pubkey) ?? new Set<InFlight>();
+    this.inFlight.set(pubkey, uploads);
+    const upload: InFlight = { sha, bytes };
+    uploads.add(upload);
     return () => {
-      if (done) return;
-      done = true;
-      const left = (this.reserved.get(pubkey) ?? 0) - bytes;
-      if (left > 0) this.reserved.set(pubkey, left);
-      else this.reserved.delete(pubkey);
+      uploads.delete(upload);
+      if (uploads.size === 0 && this.inFlight.get(pubkey) === uploads) this.inFlight.delete(pubkey);
     };
   }
 
