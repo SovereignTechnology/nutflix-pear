@@ -175,6 +175,8 @@ export class BlobStore {
   private readonly opening = new Map<string, Promise<SeedCore>>();
   /** Puts and removals under way, by sha256. */
   private readonly busy = new Map<string, Promise<unknown>>();
+  /** Blobs that are off the index, but not off the disk yet. */
+  private readonly leaving = new Map<string, CasEntry>();
   /** The streams that the puts under way write to. */
   private readonly writing = new Set<BlobWriteStream>();
   private readonly log: Logger;
@@ -363,12 +365,26 @@ export class BlobStore {
 
   /**
    * The entry of a blob that is stored for good: one that the index file names. Waits for a put or
-   * a removal of it. `entry` also finds one whose put may still fail, which clears its blocks.
+   * a removal of it, and saves an entry that one of those left unsaved. `entry` also finds one whose
+   * put may still fail, which clears its blocks.
    */
   async stored(sha256: string): Promise<CasEntry | undefined> {
-    await this.idle(sha256.toLowerCase());
-    const e = this.opts.index.get(sha256);
-    return e !== undefined && this.opts.index.isSaved(e) ? e : undefined;
+    return this.inTurn(sha256.toLowerCase(), async () => {
+      const e = this.opts.index.get(sha256);
+      if (e === undefined) return undefined;
+      try {
+        await this.saveLeftBehind(e);
+        return e;
+      } catch {
+        return undefined;
+      }
+    });
+  }
+
+  /** What a blob takes of the disk cap: 0 once its removal is done, not while it is under way. */
+  bytesOf(sha256: string): number {
+    const e = this.opts.index.get(sha256) ?? this.leaving.get(sha256.toLowerCase());
+    return e?.size ?? 0;
   }
 
   /** Read a whole blob by sha256 (null if unknown or not locally available). */
@@ -419,6 +435,7 @@ export class BlobStore {
    */
   private async drop(e: CasEntry): Promise<void> {
     const { index } = this.opts;
+    this.leaving.set(e.sha256, e);
     index.remove(e.sha256);
     try {
       // Named in the file without its blocks, the blob would be unreadable after a restart, and a
@@ -429,10 +446,23 @@ export class BlobStore {
         throw index.lastPersistError ?? new Error('the index file still names the blob');
       await this.clearBlocks(e);
     } catch (err) {
-      this.opts.index.restore(e);
+      index.restore(e);
       throw err;
+    } finally {
+      this.leaving.delete(e.sha256);
     }
     this.opts.diskCap.free(e.size);
+  }
+
+  /**
+   * An entry that is not in the index file: a put or a removal of it failed half-way, and its blocks
+   * could not be cleared. Saving it is all that is left to do, and takes no more room.
+   */
+  private async saveLeftBehind(e: CasEntry): Promise<void> {
+    if (this.opts.index.isSaved(e)) return;
+    this.assertOpen();
+    this.opts.index.restore(e);
+    await this.opts.index.saved();
   }
 
   /** Rejects only if the blocks are still there. */
@@ -512,15 +542,10 @@ export class BlobStore {
       if (this.closed) return writeFailed(new Error(CLOSED));
       const dup = this.opts.index.get(sha);
       if (!dup) return this.writeNew(sha, size, open, opts);
-      // Here, but not in the index file: a put or a removal of it failed half-way, and its blocks
-      // could not be cleared. Saving it is all that is left to do.
-      if (!this.opts.index.isSaved(dup)) {
-        this.opts.index.restore(dup);
-        try {
-          await this.opts.index.saved();
-        } catch (err) {
-          return writeFailed(err);
-        }
+      try {
+        await this.saveLeftBehind(dup);
+      } catch (err) {
+        return writeFailed(err);
       }
       return { ok: true, entry: dup, deduplicated: true };
     });
@@ -631,8 +656,9 @@ export class BlobStore {
     const blockSize = this.opts.blockSize;
 
     const write = async (from: Uint8Array): Promise<void> => {
-      // The stream keeps the block until it is appended, and `source` may use its buffer again.
-      const block = from.slice();
+      // The stream keeps the block until it is appended, and `source` may use its buffer again. Not
+      // `slice`: of a Buffer that is no copy.
+      const block = new Uint8Array(from);
       hash.update(block);
       // Until it drains, or closes: a stream that failed never drains.
       if (!ws.write(block) && !at.closed)
@@ -658,7 +684,7 @@ export class BlobStore {
           await write(buf.subarray(off, off + blockSize));
           off += blockSize;
         }
-        if (off < buf.byteLength) pending = buf.slice(off);
+        if (off < buf.byteLength) pending = new Uint8Array(buf.subarray(off));
       }
       if (pending !== null) await write(pending);
       ws.end();

@@ -405,11 +405,18 @@ export class Seeder {
   }
 
   hasBlob(sha256: string): boolean {
-    return this.index.has(sha256);
+    return this.blob(sha256) !== undefined;
   }
 
+  /** A blob counts once the index that names it is saved: a put that cannot save it removes it. */
   blob(sha256: string): CasEntry | undefined {
-    return this.index.get(sha256);
+    const e = this.index.get(sha256);
+    return e !== undefined && this.index.isSaved(e) ? e : undefined;
+  }
+
+  /** What a blob takes of the disk, also while it is being put or removed (`BlobStore.bytesOf`). */
+  blobBytes(sha256: string): number {
+    return this.blobs.bytesOf(sha256);
   }
 
   /** Like `blob`, but only one that is stored for good; waits for a put of it (`BlobStore.stored`). */

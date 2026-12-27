@@ -444,10 +444,10 @@ export class BlossomHandler {
   /** F15: bytes of uploads in flight, per pubkey (two at once cannot both slip under the quota). */
   private readonly reserved = new Map<string, number>();
 
-  /** Bytes `pubkey` owns now (blobs still stored) plus its uploads in flight. */
+  /** Bytes `pubkey` owns now (blobs still on the disk) plus its uploads in flight. */
   private usage(pubkey: NostrPubkey): number {
     let n = this.reserved.get(pubkey) ?? 0;
-    for (const sha of this.owners.list(pubkey)) n += this.seeder.blob(sha)?.size ?? 0;
+    for (const sha of this.owners.list(pubkey)) n += this.seeder.blobBytes(sha);
     return n;
   }
 
@@ -567,12 +567,14 @@ export class BlossomHandler {
     if (claimed !== undefined) {
       pubkey = await this.authorize(req, res, 'upload', claimed as Sha256Hex);
       if (pubkey === null) return;
-      // F15: the quota is checked, and the bytes held, before any body byte is accepted.
+      const existing = await this.seeder.storedBlob(claimed);
+      // F15: the quota is checked, and the bytes held, before any body byte is accepted. Nothing
+      // waits between the two, or uploads that come together would all pass the check.
       if (this.overQuota(pubkey, claimed, declared)) {
         fail(res, 413, QUOTA_REASON);
         return;
       }
-      if (this.seeder.diskCap.freeBytes < declared && !this.seeder.hasBlob(claimed)) {
+      if (!existing && this.seeder.diskCap.freeBytes < declared) {
         fail(res, 507, 'insufficient storage');
         return;
       }
@@ -597,6 +599,7 @@ export class BlossomHandler {
   ): Promise<void> {
     const { declared, claimed, mime } = o;
     let pubkey = o.pubkey;
+    let release: () => void = () => undefined;
     const tmp = this.spoolPath();
     const spooled = await spoolToFile(req, tmp, {
       maxBytes: this.limits.maxUploadBytes,
@@ -626,6 +629,7 @@ export class BlossomHandler {
           fail(res, 413, QUOTA_REASON);
           return;
         }
+        release = this.reserve(pubkey, spooled.size);
       }
 
       // Dedupe / cap are decided HERE, before `putFile`: the seeder's `putStream` opens
@@ -681,6 +685,7 @@ export class BlossomHandler {
       });
       json(res, r.deduplicated ? 200 : 201, this.descriptor(r.entry));
     } finally {
+      release();
       await unlink(tmp).catch(() => undefined);
     }
   }
