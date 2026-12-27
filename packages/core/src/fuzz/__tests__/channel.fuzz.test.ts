@@ -2,7 +2,7 @@
  * Fuzz: the `pay/1` state machine (`PayChannel`) against a small model of what `channel.ts`
  * promises.
  *
- * One end of a channel sees, in any order: its own HELLO going out, valid HELLOs (the same one
+ * One end of a channel sees, in any order: its own messages going out, valid HELLOs (the same one
  * again, one with other terms, one naming another pubkey), every well-formed message, damaged
  * frames, raw bytes, a cut, and the other side closing. After every step the state, the peer, the
  * frames sent and all events so far must be the model's: nothing is lost, repeated or delivered
@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 
 import type {
   CashuP2pkPubkey,
+  HelloMessage,
   MintUrl,
   MuxLike,
   PayProtocolMessage,
@@ -30,7 +31,7 @@ const TERMS = {
   acceptedMints: ['https://mint.example'] as MintUrl[],
   satsPerBlock: 2 as Sats,
   split: { seeder: 50, creator: 50 },
-  p2pk: ('02' + 'ab'.repeat(32)) as CashuP2pkPubkey,
+  p2pk: `02${new TestSigner().pubkey}` as CashuP2pkPubkey,
   windowBlocks: 4,
 };
 
@@ -54,13 +55,16 @@ const theirs = await helloFrame(peer);
 const dearer = await helloFrame(peer, { ...TERMS, satsPerBlock: 2000 as Sats });
 const stranger = await helloFrame(new TestSigner());
 
-/** Our HELLO goes out, we cut, the other side closes, or a frame arrives from it. */
-type Step = 'hello' | 'cut' | 'remote close' | Uint8Array;
+/** What we send besides the HELLO. */
+type Outgoing = Exclude<PayProtocolMessage, HelloMessage>;
+/** Our HELLO or another message goes out, we cut, the other side closes, or its frame arrives. */
+type Step = 'hello' | 'cut' | 'remote close' | Outgoing | Uint8Array;
 
 const stepArb: fc.Arbitrary<Step> = fc.oneof(
   { weight: 4, arbitrary: fc.constantFrom<Step>('hello', theirs) },
   { weight: 2, arbitrary: fc.constantFrom<Step>(dearer, stranger) },
   { weight: 6, arbitrary: messageArb.map((m) => payCodec.encode(m)) },
+  { weight: 3, arbitrary: messageArb.filter((m): m is Outgoing => m.type !== 'HELLO') },
   { weight: 1, arbitrary: mutatedBytes(theirs) },
   { weight: 1, arbitrary: messageArb.chain((m) => mutatedBytes(payCodec.encode(m))) },
   { weight: 1, arbitrary: fc.uint8Array({ maxLength: 160 }) },
@@ -77,19 +81,22 @@ class Model {
   readonly events: Event[] = [];
   readonly sent: Uint8Array[] = [];
 
-  take(step: Step): void {
-    if (this.state === 'closed') return;
+  /** Whether the channel must refuse the step: our OWED before both HELLOs are done. */
+  take(step: Step): boolean {
+    if (this.state === 'closed') return false;
     if (step === 'cut') this.close('window-exceeded');
     else if (step === 'remote close') this.close('remote');
-    else if (step !== 'hello') this.receive(step);
-    else {
+    else if (step === 'hello') {
       this.sent.push(ours);
       if (this.state === 'idle') this.state = 'hello-sent';
-    }
+    } else if (step instanceof Uint8Array) this.receive(step);
+    else if (step.type === 'OWED' && this.state !== 'open') return true;
+    else this.sent.push(payCodec.encode(step));
     if (this.state === 'hello-sent' && this.first !== null) {
       this.state = 'open';
       this.events.push(['open', payCodec.decode(this.first)]);
     }
+    return false;
   }
 
   private receive(frame: Uint8Array): void {
@@ -110,6 +117,13 @@ class Model {
     this.state = 'closed';
     this.events.push(['close', reason]);
   }
+}
+
+function send(channel: PayChannel, m: Outgoing): void {
+  if (m.type === 'PAY') channel.sendPay(m.payload);
+  else if (m.type === 'ACK') channel.sendAck(m);
+  else if (m.type === 'PRICE') channel.sendPrice(m);
+  else channel.sendOwed(m);
 }
 
 /** Plays `steps` on a real channel over an in-memory mux and compares it with the model. */
@@ -142,11 +156,15 @@ function play(steps: readonly Step[]): void {
 
   const model = new Model();
   for (const step of steps) {
-    if (step === 'hello') channel.sendHello(ourHello);
-    else if (step === 'cut') channel.cut('window-exceeded');
-    else if (step === 'remote close') closed();
-    else deliver(step);
-    model.take(step);
+    const act = (): void => {
+      if (step === 'hello') channel.sendHello(ourHello);
+      else if (step === 'cut') channel.cut('window-exceeded');
+      else if (step === 'remote close') closed();
+      else if (step instanceof Uint8Array) deliver(step);
+      else send(channel, step);
+    };
+    if (model.take(step)) expect(act).toThrow('OWED');
+    else act();
     expect(channel.state).toBe(model.state);
     expect(channel.peer).toEqual(model.first === null ? null : payCodec.decode(model.first));
     expect(sent).toEqual(model.sent);
