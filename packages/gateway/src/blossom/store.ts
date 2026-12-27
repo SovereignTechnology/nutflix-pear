@@ -91,7 +91,7 @@ export class OwnerIndex {
     if (changed) this.persist();
   }
 
-  /** Forget the blobs that are not `stored`: an earlier run stopped before it heard of their removal. */
+  /** Forget the blobs that are not `stored`: the last run stopped before it heard of a removal. */
   keepOnly(stored: (sha256: string) => boolean): void {
     let changed = false;
     for (const [pk, set] of this.map) {
