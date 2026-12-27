@@ -718,11 +718,14 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
     });
     expect(await store.stored(sha256(data))).toBeUndefined();
     expect((await failing).ok).toBe(false);
+    expect(await store.stored(sha256(data))).toBeUndefined();
+    // Its bytes are all here: as soon as the index can be saved, so is the entry.
     mend();
     disk.full = false;
-    const r = await store.putBytes(data);
-    if (!r.ok) throw new Error('put failed');
-    expect(await store.stored(sha256(data).toUpperCase())).toEqual(r.entry);
+    const e = await store.stored(sha256(data).toUpperCase());
+    expect(e).toEqual(index.get(sha256(data)));
+    expect(index.isSaved(e!)).toBe(true);
+    expect(cap.usedBytes).toBe(data.byteLength);
   });
 
   it('a source that uses one buffer for all it yields is stored as it was hashed', async () => {
@@ -739,6 +742,26 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
     expect(r).toMatchObject({ ok: true, entry: { sha256: sha256(data) } });
     expect(Buffer.from((await store.get(sha256(data)))!)).toEqual(Buffer.from(data));
   });
+
+  // What `slice` returns of a Buffer is not a copy.
+  it.each([BLOCK, BLOCK - 300])(
+    'a source that uses one Buffer of %i bytes for all it yields is stored as it was hashed',
+    async (size) => {
+      await reopened();
+      const data = pattern(5, 7);
+      const source = async function* (): AsyncIterable<Uint8Array> {
+        const buffer = Buffer.alloc(size);
+        for (let at = 0; at < data.byteLength; at += size) {
+          const part = data.subarray(at, at + size);
+          buffer.set(part);
+          yield await Promise.resolve(buffer.subarray(0, part.byteLength));
+        }
+      };
+      const r = await store.putStream(source, data.byteLength);
+      expect(r).toMatchObject({ ok: true, entry: { sha256: sha256(data) } });
+      expect(Buffer.from((await store.get(sha256(data)))!)).toEqual(Buffer.from(data));
+    },
+  );
 
   it('a put whose bytes are read only after the store has closed fails, also when they are here', async () => {
     const data = pattern(3, 7);

@@ -323,6 +323,55 @@ describe('F15: a per-pubkey upload quota', () => {
     expect([a.status, b.status].sort()).toEqual([201, 413]);
   });
 
+  it('two uploads without X-SHA-256 that are authorised at once cannot both slip under the quota', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await quotaRig(auth);
+    const bodies = [fixtureBytes(4, 12), fixtureBytes(4, 13)];
+    for (const body of bodies) expect((await r.gateway.seeder.putBytes(body)).ok).toBe(true);
+    const verify = auth.verify.bind(auth);
+    let goOn: () => void = () => undefined;
+    const both = new Promise<void>((resolve) => {
+      goOn = resolve;
+    });
+    auth.verify = async (req) => {
+      const result = await verify(req);
+      if (auth.calls.length === 2) goOn();
+      await both;
+      return result;
+    };
+    const answers = await Promise.all(bodies.map((body) => put(r, body, false)));
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 413]);
+  });
+
+  it('a blob counts toward the quota until its removal is done', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await quotaRig(auth);
+    const { seeder } = r.gateway;
+    const a = fixtureBytes(4, 14);
+    expect((await put(r, a)).status).toBe(201);
+    const { blobs } = await seeder.openCore();
+    const clear = blobs.clear.bind(blobs);
+    let clearing = false;
+    let fail: () => void = () => undefined;
+    blobs.clear = () =>
+      new Promise((_, reject) => {
+        clearing = true;
+        fail = () => {
+          reject(new Error('no space'));
+        };
+      });
+    const removal = seeder.removeBlob(sha(a));
+    await vi.waitFor(() => {
+      expect(clearing).toBe(true);
+    });
+    expect((await put(r, fixtureBytes(4, 15))).status).toBe(413); // 4 + 4 > 6
+    fail();
+    await expect(removal).rejects.toThrow('no space');
+    blobs.clear = clear;
+    expect(await seeder.removeBlob(sha(a))).toBe(true);
+    expect((await put(r, fixtureBytes(4, 15))).status).toBe(201);
+  });
+
   it('`null` lifts the quota; the default is 2 GiB', async () => {
     const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
     const off = await rig({
@@ -1047,6 +1096,7 @@ describe('BUD-04 PUT /mirror', () => {
       auth,
       deps: { mirrorFetch: fetchOk },
       raw: {
+        diskCapBytes: blob.byteLength,
         blossom: {
           publicUrl: 'http://gw.test',
           allowMirror: true,
@@ -1064,6 +1114,8 @@ describe('BUD-04 PUT /mirror', () => {
     expect((await seeder.putBytes(blob)).ok).toBe(false);
     expect(seeder.listBlobs().map((e) => e.sha256)).toEqual([blobSha]);
     expect(seeder.hasBlob(blobSha)).toBe(false);
+    const head = () => request(`${r.url}/${blobSha}`, { method: 'HEAD' });
+    expect((await head()).status).toBe(404);
     const upload = () =>
       request(`${r.url}/upload`, {
         method: 'PUT',
@@ -1076,11 +1128,12 @@ describe('BUD-04 PUT /mirror', () => {
         headers: { Authorization: 'Nostr x' },
         body: JSON.stringify({ url: `https://cdn.example/${blobSha}.mp4` }),
       });
-    expect([(await upload()).status, (await mirror()).status]).toEqual([500, 500]);
-    // Once the index can be saved again, so are they.
+    expect([(await upload()).status, (await mirror()).status]).toEqual([507, 507]);
+    // Once the index can be saved again, so are they: that takes no more room.
     await rmdir(inTheWay);
     blobs.clear = clear;
     expect([(await mirror()).status, (await upload()).status]).toEqual([200, 200]);
+    expect((await head()).status).toBe(200);
   });
 
   it('disabled by default (403); enabled + allowed host + accepted auth → 201 with the hash verified', async () => {

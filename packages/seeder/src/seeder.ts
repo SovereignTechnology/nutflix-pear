@@ -414,6 +414,11 @@ export class Seeder {
     return e !== undefined && this.index.isSaved(e) ? e : undefined;
   }
 
+  /** What a blob takes of the disk, also while it is being put or removed (`BlobStore.bytesOf`). */
+  blobBytes(sha256: string): number {
+    return this.blobs.bytesOf(sha256);
+  }
+
   /** Like `blob`, but only one that is stored for good; waits for a put of it (`BlobStore.stored`). */
   storedBlob(sha256: string): Promise<CasEntry | undefined> {
     return this.blobs.stored(sha256);

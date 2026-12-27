@@ -490,10 +490,10 @@ export class BlossomHandler {
   /** F15: bytes of uploads in flight, per pubkey (two at once cannot both slip under the quota). */
   private readonly reserved = new Map<string, number>();
 
-  /** Bytes `pubkey` owns now (blobs still stored) plus its uploads in flight. */
+  /** Bytes `pubkey` owns now (blobs still on the disk) plus its uploads in flight. */
   private usage(pubkey: NostrPubkey): number {
     let n = this.reserved.get(pubkey) ?? 0;
-    for (const sha of this.owners.list(pubkey)) n += this.seeder.blob(sha)?.size ?? 0;
+    for (const sha of this.owners.list(pubkey)) n += this.seeder.blobBytes(sha);
     return n;
   }
 
