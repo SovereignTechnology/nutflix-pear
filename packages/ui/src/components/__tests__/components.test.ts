@@ -189,6 +189,19 @@ describe('VideoCard', () => {
     r.unmount();
   });
 
+  it('shows only an inline raster image as the placeholder', () => {
+    const shown = (placeholder: string): string | null => {
+      const renditions = video.renditions.map((x) => ({ ...x, placeholder }));
+      const r = render(createElement(VideoCard, { video: { ...video, renditions } }));
+      const src = r.container.querySelector('.nf-card__placeholder')?.getAttribute('src') ?? null;
+      r.unmount();
+      return src;
+    };
+    expect(shown('data:image/jpeg;base64,/9g=')).toBe('data:image/jpeg;base64,/9g=');
+    expect(shown('https://evil.example/pixel.png')).toBeNull();
+    expect(shown('data:image/svg+xml;utf8,<svg/>')).toBeNull();
+  });
+
   it('names the thumbnail button with the title AND the price (the badge inside is hidden by it)', () => {
     const r = render(el());
     const sats = defaultRenditionSats(video.renditions, video.price) ?? -1;

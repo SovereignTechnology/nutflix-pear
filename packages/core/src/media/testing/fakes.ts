@@ -175,9 +175,14 @@ export function probeJson(o: {
   });
 }
 
-/** A BlobSink that drains the chunks into memory and returns a fixed core key. */
+/**
+ * A BlobSink that drains the chunks into memory and returns a fixed core key. Like the seeder's
+ * shared core, it appends: every blob after the first starts where the one before it ended.
+ */
 export class MemorySink implements BlobSink {
   readonly puts: { bytes: Uint8Array; blockSize?: number }[] = [];
+  private bytesUsed = 0;
+  private blocksUsed = 0;
   constructor(private readonly core: string = 'a'.repeat(64)) {}
   async put(
     chunks: AsyncIterable<Uint8Array>,
@@ -190,16 +195,15 @@ export class MemorySink implements BlobSink {
       bytes,
       ...(opts?.blockSize !== undefined ? { blockSize: opts.blockSize } : {}),
     });
-    const blockSize = opts?.blockSize ?? 65_536;
-    return {
-      core: this.core as CoreKeyHex,
-      blob: {
-        byteOffset: 0,
-        blockOffset: 0,
-        blockLength: Math.ceil(bytes.length / blockSize),
-        byteLength: bytes.length,
-      },
+    const blob = {
+      byteOffset: this.bytesUsed,
+      blockOffset: this.blocksUsed,
+      blockLength: Math.ceil(bytes.length / (opts?.blockSize ?? 65_536)),
+      byteLength: bytes.length,
     };
+    this.bytesUsed += blob.byteLength;
+    this.blocksUsed += blob.blockLength;
+    return { core: this.core as CoreKeyHex, blob };
   }
 }
 

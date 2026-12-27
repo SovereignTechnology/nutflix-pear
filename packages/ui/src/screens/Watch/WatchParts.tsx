@@ -24,9 +24,10 @@ import {
   estimateMintFeeSats,
   formatInteger,
   renditionPriceSats,
+  safePlaceholder,
   type IconName,
 } from '../../components/index.js';
-import { safePlaceholder, type RenditionQuote } from './model.js';
+import type { RenditionQuote } from './model.js';
 
 function priceLabel(quote: RenditionQuote): string {
   return `${formatInteger(quote.sats)} sats at ${quote.label}`;
