@@ -228,6 +228,51 @@ describe('F15: a per-pubkey upload quota', () => {
     expect(answers.map((a) => a.status).sort()).toEqual([200, 413]);
   });
 
+  it.each([false, true])(
+    'a blob that its owner uploads again holds no quota while that runs (X-SHA-256 sent: %s)',
+    async (hashed) => {
+      const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+      const r = await quotaRig(auth);
+      const { seeder } = r.gateway;
+      const a = fixtureBytes(4, 16);
+      expect((await put(r, a)).status).toBe(201);
+      // The second upload waits at its last look for the stored blob: its quota is decided by then.
+      const stored = seeder.storedBlob.bind(seeder);
+      let looks = 0;
+      let waiting = false;
+      let goOn: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        goOn = resolve;
+      });
+      seeder.storedBlob = async (hash) => {
+        if (hash === sha(a) && ++looks === (hashed ? 2 : 1)) {
+          waiting = true;
+          await held;
+        }
+        return stored(hash);
+      };
+      const again = put(r, a, hashed);
+      await vi.waitFor(() => {
+        expect(waiting).toBe(true);
+      });
+      expect((await put(r, fixtureBytes(2, 17))).status).toBe(201); // 4 + 2 = 6: fits
+      goOn();
+      expect((await again).status).toBe(200);
+    },
+  );
+
+  it('a blob that is gone costs its former owner the quota again', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await quotaRig(auth);
+    const gone = fixtureBytes(4, 18);
+    // As after a stop before the gateway heard of a removal: the owner index still names the blob.
+    r.gateway.owners.add(UPLOADER, sha(gone));
+    expect((await put(r, fixtureBytes(3, 19))).status).toBe(201);
+    expect((await put(r, gone)).status).toBe(413); // 3 + 4 > 6
+    expect((await put(r, gone, false)).status).toBe(413);
+    expect(r.gateway.seeder.hasBlob(sha(gone))).toBe(false);
+  });
+
   it('a blob counts toward the quota until its removal is done', async () => {
     const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
     const r = await quotaRig(auth);
@@ -647,6 +692,16 @@ describe('BUD-04 PUT /mirror', () => {
     // Once the index can be saved again, so are they: that takes no more room.
     await rmdir(inTheWay);
     blobs.clear = clear;
+    const preflight = await request(`${r.url}/upload`, {
+      method: 'HEAD',
+      headers: {
+        Authorization: 'Nostr x',
+        'X-SHA-256': blobSha,
+        'X-Content-Length': String(blob.byteLength),
+        'X-Content-Type': 'video/mp4',
+      },
+    });
+    expect(preflight.status).toBe(200);
     expect([(await mirror()).status, (await upload()).status]).toEqual([200, 200]);
     expect((await head()).status).toBe(200);
   });
