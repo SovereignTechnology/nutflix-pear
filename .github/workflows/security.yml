@@ -1,0 +1,52 @@
+# Secret scan for every push to main, pull request and manual run.
+# The other gates have their own homes: ci.yml (lint, types, build, tests, coverage, e2e),
+# spike-iroh.yml (the iroh helper), zizmor.yml (these workflows), and CodeQL through GitHub's
+# default setup.
+name: security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks 8.30.1 (pinned, checksummed)
+        run: |
+          set -euo pipefail
+          curl --retry 5 --retry-all-errors -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+      # Both scans are needed. The files show what is there now. The commits show a secret that was
+      # added and then removed again: it is public all the same. First-parent diffs, because git log
+      # shows nothing of a merge commit by itself.
+      - name: every file
+        run: '"$RUNNER_TEMP/gitleaks" dir --redact --no-banner .'
+      - name: every commit
+        # Also after a finding in the files, so that one run shows both.
+        if: ${{ !cancelled() }}
+        env:
+          # A pull request: its own commits. Everything else: the whole history.
+          RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || 'HEAD' }}
+        # gitleaks says "no leaks found" when git cannot read the range. The first line fails instead.
+        run: |
+          git rev-list --count "$RANGE"
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts="--diff-merges=first-parent $RANGE" .
