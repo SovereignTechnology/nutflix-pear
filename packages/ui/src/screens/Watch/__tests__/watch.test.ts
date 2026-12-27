@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { mocks } from '@sovit/core';
 import type { NetworkAdapter, NostrEventId, PlaySession, VideoManifest } from '@sovit/core';
 import { click, fire, keydown, render, type Rendered } from '../../../components/testing/render.js';
-import { formatInteger, renditionPriceSats } from '../../../components/index.js';
+import { formatInteger, renditionPriceSats, safePlaceholder } from '../../../components/index.js';
 import type { Route } from '../../shared/route.js';
 import { Watch, type WatchProps } from '../Watch.js';
 import {
@@ -18,7 +18,6 @@ import {
   describeWatchError as describeError,
   playErrorKind,
   resumePositionSec,
-  safePlaceholder,
 } from '../model.js';
 import { estimateMintFeeSats } from '../../../components/index.js';
 
@@ -955,6 +954,7 @@ describe('Watch — pure helpers', () => {
     expect(safePlaceholder(withP('data:image/webp;base64,AAAA'))).toBe(
       'data:image/webp;base64,AAAA',
     );
+    expect(safePlaceholder(withP('data:image/svg+xml;utf8,<svg/>'))).toBeUndefined();
     expect(safePlaceholder(withP('https://evil.example/pixel.png'))).toBeUndefined();
     expect(safePlaceholder(withP('javascript:alert(1)'))).toBeUndefined();
     expect(safePlaceholder(withP('data:text/html,<b>x</b>'))).toBeUndefined();
