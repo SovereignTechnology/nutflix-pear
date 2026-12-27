@@ -150,6 +150,8 @@ export interface RigOptions {
   readonly payProtocol?: boolean;
   readonly deps?: Partial<GatewayDeps>;
   readonly listen?: boolean;
+  /** The data of an earlier rig, as after a restart; that one must be closed. */
+  readonly dataDir?: string;
 }
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -161,7 +163,7 @@ export async function cleanupRigs(): Promise<void> {
 
 export async function rig(o: RigOptions = {}): Promise<Rig> {
   const t = await tmpDir();
-  const config = testConfig(t.dir, o.raw);
+  const config = testConfig(o.dataDir ?? t.dir, o.raw);
   const engine = new mocks.MockPaymentEngine({
     mode: 'honest',
     config: {
