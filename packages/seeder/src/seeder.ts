@@ -414,11 +414,6 @@ export class Seeder {
     return e !== undefined && this.index.isSaved(e) ? e : undefined;
   }
 
-  /** The index file was unreadable at the start: a blob that it does not name may be one it lost. */
-  get blobIndexLost(): boolean {
-    return this.index.corruptOnLoad;
-  }
-
   /** What a blob takes of the disk, also while it is being put or removed (`BlobStore.bytesOf`). */
   blobBytes(sha256: string): number {
     return this.blobs.bytesOf(sha256);
