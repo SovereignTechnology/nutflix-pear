@@ -809,6 +809,7 @@ export class BlossomHandler {
     },
   ): Promise<void> {
     const { origin, sha, mime, pubkey, target } = o;
+    let release: () => void = () => undefined;
     const tmp = this.spoolPath();
     const spooled = await spoolIterableToFile(origin.body, tmp, this.limits.maxUploadBytes);
     if (!spooled.ok) {
@@ -821,9 +822,12 @@ export class BlossomHandler {
         fail(res, 409, 'mirrored blob hash does not match url');
         return;
       }
-      if (origin.contentLength === null && this.overQuota(pubkey, sha, spooled.size)) {
-        fail(res, 413, QUOTA_REASON);
-        return;
+      if (origin.contentLength === null) {
+        if (this.overQuota(pubkey, sha, spooled.size)) {
+          fail(res, 413, QUOTA_REASON);
+          return;
+        }
+        release = this.reserve(pubkey, sha, spooled.size);
       }
       if (this.seeder.diskCap.freeBytes < spooled.size) {
         fail(res, 507, 'insufficient storage');
@@ -843,6 +847,7 @@ export class BlossomHandler {
       });
       json(res, r.deduplicated ? 200 : 201, this.descriptor(r.entry));
     } finally {
+      release();
       await unlink(tmp).catch(() => undefined);
     }
   }

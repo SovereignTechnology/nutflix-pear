@@ -302,6 +302,8 @@ export class Gateway {
     const owners = new OwnerIndex(config.dataDir, logger);
     const reports = new ReportStore(config.dataDir, logger);
     await Promise.all([owners.load(), reports.load()]);
+    // Or whoever uploads such a blob next would bring it back to its former owner's list and quota.
+    if (!seeder.blobIndexLost) owners.keepOnly((sha) => seeder.hasBlob(sha));
     if (deps.auth) {
       for (const pk of config.blossom.allowPubkeys) deps.auth.allow(pk);
       for (const pk of config.blossom.denyPubkeys) deps.auth.deny(pk);
