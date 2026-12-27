@@ -631,7 +631,8 @@ export class BlossomHandler {
       // Dedupe / cap are decided HERE, before `putFile`: the seeder's `putStream` opens
       // its second read stream eagerly and never consumes it on those two early returns,
       // so the spool file must outlive an open it would otherwise race (docs/archive/lanes/L3.md).
-      const existing = this.seeder.blob(sha);
+      // Only a blob that is stored for good: the put of these bytes by somebody else may still fail.
+      const existing = await this.seeder.storedBlob(sha);
       if (existing) {
         this.owners.add(pubkey, sha);
         this.log.info('blob uploaded', {
@@ -729,7 +730,7 @@ export class BlossomHandler {
     const pubkey = await this.authorize(req, res, 'mirror', sha);
     if (pubkey === null) return;
 
-    const existing = this.seeder.blob(sha);
+    const existing = await this.seeder.storedBlob(sha);
     if (existing) {
       if (this.overQuota(pubkey, sha, existing.size)) {
         fail(res, 413, QUOTA_REASON);

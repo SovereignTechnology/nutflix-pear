@@ -412,6 +412,11 @@ export class Seeder {
     return this.index.get(sha256);
   }
 
+  /** Like `blob`, but only one that is stored for good; waits for a put of it (`BlobStore.stored`). */
+  storedBlob(sha256: string): Promise<CasEntry | undefined> {
+    return this.blobs.stored(sha256);
+  }
+
   listBlobs(): readonly CasEntry[] {
     return this.index.entries();
   }
