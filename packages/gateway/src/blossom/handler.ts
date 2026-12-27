@@ -236,8 +236,8 @@ export async function clearSpool(dir: string, log: Logger): Promise<void> {
  * which takes nothing from anybody else, and of the disk only what has arrived.
  */
 interface Held {
-  /** Hold `bytes` of the quota of `pubkey`: once, as soon as it is known how many. */
-  readonly quota: (pubkey: NostrPubkey, bytes: number) => void;
+  /** Hold `bytes` of the quota of `pubkey` for `sha`: once, as soon as it is known how many. */
+  readonly quota: (pubkey: NostrPubkey, sha: string, bytes: number) => void;
   /**
    * Hold room on the disk for `bytes` that have just arrived. `false`: there is none, and what this
    * upload had is given back.
@@ -498,13 +498,21 @@ export class BlossomHandler {
   }
 
   /**
-   * Would `bytes` more (for `sha`, `null` = not known yet) take `pubkey` over its quota? A blob it
-   * already owns costs nothing.
+   * Does `sha` count for `pubkey` already? Only a blob that it owns and that is stored: the owner
+   * index can still name one that is gone, after a stop before the gateway heard of its removal.
+   */
+  private counts(pubkey: NostrPubkey, sha: string): boolean {
+    return this.owners.owns(pubkey, sha) && this.seeder.hasBlob(sha);
+  }
+
+  /**
+   * Would `bytes` more (for `sha`, `null` = not known yet) take `pubkey` over its quota? A blob that
+   * counts already costs nothing.
    */
   private overQuota(pubkey: NostrPubkey, sha: string | null, bytes: number): boolean {
     const quota = this.cfg.maxBytesPerPubkey;
     if (quota === null) return false;
-    if (sha !== null && this.owners.owns(pubkey, sha)) return false;
+    if (sha !== null && this.counts(pubkey, sha)) return false;
     return this.usage(pubkey) + bytes > quota;
   }
 
@@ -532,8 +540,8 @@ export class BlossomHandler {
       arrived = 0;
     };
     return {
-      quota: (pubkey, bytes) => {
-        freeQuota = this.reserve(pubkey, bytes);
+      quota: (pubkey, sha, bytes) => {
+        freeQuota = this.reserve(pubkey, sha, bytes);
       },
       // Here each upload counts once. One that is being stored is on the disk twice for a moment,
       // but that is no reason to end another one halfway that fits next to it.
@@ -556,8 +564,12 @@ export class BlossomHandler {
     };
   }
 
-  /** Hold `bytes` of `pubkey`'s quota while an upload runs; the returned function frees them. */
-  private reserve(pubkey: NostrPubkey, bytes: number): () => void {
+  /**
+   * Hold `bytes` of `pubkey`'s quota while an upload of `sha` runs, none if it counts already; the
+   * returned function frees them.
+   */
+  private reserve(pubkey: NostrPubkey, sha: string, bytes: number): () => void {
+    if (this.counts(pubkey, sha)) return () => undefined;
     this.reserved.set(pubkey, (this.reserved.get(pubkey) ?? 0) + bytes);
     let done = false;
     return () => {
@@ -609,7 +621,9 @@ export class BlossomHandler {
         return;
       }
     }
-    if (!this.seeder.hasBlob(sha) && !this.hasRoom(len)) {
+    // Bytes that are on the disk need no more room, also those of a put that could not save its entry:
+    // the upload saves it, if that works again.
+    if (this.seeder.blobBytes(sha) === 0 && !this.hasRoom(len)) {
       fail(res, 507, 'insufficient storage');
       return;
     }
@@ -683,7 +697,7 @@ export class BlossomHandler {
       return;
     }
     const held = this.hold();
-    if (pubkey !== null) held.quota(pubkey, declared);
+    if (pubkey !== null && claimed !== undefined) held.quota(pubkey, claimed, declared);
     // Storing may take longer than a connection may be idle, and the client has nothing to send
     // meanwhile. While its body comes in, the limits of `spoolToFile` hold.
     req.socket.setTimeout(0);
@@ -751,7 +765,7 @@ export class BlossomHandler {
           fail(res, 413, QUOTA_REASON);
           return;
         }
-        held.quota(pubkey, spooled.size);
+        held.quota(pubkey, sha, spooled.size);
       }
 
       // `putFile` would find that out too, but only once it has hashed the file again.
@@ -889,7 +903,7 @@ export class BlossomHandler {
       return;
     }
     const held = this.hold();
-    if (declared !== null) held.quota(pubkey, declared);
+    if (declared !== null) held.quota(pubkey, sha, declared);
     try {
       await this.storeMirror(res, { origin, sha, mime, pubkey, target, held });
     } finally {
@@ -931,7 +945,7 @@ export class BlossomHandler {
           fail(res, 413, QUOTA_REASON);
           return;
         }
-        held.quota(pubkey, spooled.size);
+        held.quota(pubkey, sha, spooled.size);
       }
       const r = await this.seeder.putFile(tmp, { mime, onReserved: held.inStore });
       if (!r.ok) {
