@@ -3,7 +3,7 @@ import { unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import Corestore from 'corestore';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BlobStore } from '../blobs/blob-store.js';
 import type { BlobStoreOptions } from '../blobs/blob-store.js';
@@ -643,6 +643,103 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
     mend();
     expect(await store.remove(r.entry.sha256)).toBe(true);
     await nothingStored();
+  });
+
+  it('a failed put keeps its blocks when a later save of another put names it all the same', async () => {
+    // The index saves that wait for the test. Each gets its answer from there.
+    const saves: ((ok: boolean) => void)[] = [];
+    let held = false;
+    await reopened({
+      fs: {
+        ...adapters.fs,
+        writeFile: async (to, bytes) => {
+          const ok = !held || (await new Promise<boolean>((resolve) => saves.push(resolve)));
+          if (!ok) throw new Error('disk full');
+          await adapters.fs.writeFile(to, bytes);
+        },
+      },
+    });
+    held = true;
+    const [first, second] = [pattern(3, 7), pattern(2, 5)];
+    const answer = async (n: number, ok: boolean): Promise<void> => {
+      await vi.waitFor(() => {
+        expect(saves).toHaveLength(n);
+      });
+      saves[n - 1]!(ok);
+    };
+    const failing = store.putBytes(first);
+    await vi.waitFor(() => {
+      expect(saves).toHaveLength(1);
+    });
+    // Its snapshot of the index names both, and is saved after the first one has failed.
+    const good = store.putBytes(second);
+    await vi.waitFor(() => {
+      expect(index.has(sha256(second))).toBe(true);
+    });
+    await answer(1, false);
+    await answer(2, true);
+    // The one without the first put.
+    await answer(3, false);
+    held = false;
+    expect(await failing).toMatchObject({ ok: false, error: { code: 'write-failed' } });
+    expect((await good).ok).toBe(true);
+
+    // After a restart every blob that the file names can be read.
+    await reopened();
+    expect(index.has(sha256(second))).toBe(true);
+    await store.openCore();
+    for (const e of index.entries()) expect(await store.get(e.sha256)).not.toBeNull();
+    expect((await store.putBytes(first)).ok).toBe(true);
+    expect(Buffer.from((await store.get(sha256(first)))!)).toEqual(Buffer.from(first));
+  });
+
+  it('a blob that only a failed put left behind is not one that is stored', async () => {
+    const disk = await reopenedOnDisk();
+    const data = pattern(3, 7);
+    const mend = await failClear();
+    disk.full = true;
+    const failing = store.putBytes(data);
+    await vi.waitFor(() => {
+      expect(index.has(sha256(data))).toBe(true);
+    });
+    expect(await store.stored(sha256(data))).toBeUndefined();
+    expect((await failing).ok).toBe(false);
+    mend();
+    disk.full = false;
+    const r = await store.putBytes(data);
+    if (!r.ok) throw new Error('put failed');
+    expect(await store.stored(sha256(data).toUpperCase())).toEqual(r.entry);
+  });
+
+  it('a source that uses one buffer for all it yields is stored as it was hashed', async () => {
+    await reopened();
+    const data = pattern(5, 7);
+    const source = async function* (): AsyncIterable<Uint8Array> {
+      const buffer = new Uint8Array(BLOCK);
+      for await (const block of inBlocks(data)) {
+        buffer.set(block);
+        yield buffer;
+      }
+    };
+    const r = await store.putStream(source, data.byteLength);
+    expect(r).toMatchObject({ ok: true, entry: { sha256: sha256(data) } });
+    expect(Buffer.from((await store.get(sha256(data)))!)).toEqual(Buffer.from(data));
+  });
+
+  it('a put whose bytes are read only after the store has closed fails, also when they are here', async () => {
+    const data = pattern(3, 7);
+    expect((await store.putBytes(data)).ok).toBe(true);
+    let goOn: () => void = () => undefined;
+    const wait = new Promise<void>((resolve) => {
+      goOn = resolve;
+    });
+    const late = store.putStream(async function* () {
+      yield data;
+      await wait;
+    }, data.byteLength);
+    await store.close();
+    goOn();
+    expect(await late).toMatchObject({ ok: false, error: { code: 'write-failed' } });
   });
 
   it('a blob whose blocks are gone is removed, even if clearing them ended in an error', async () => {
