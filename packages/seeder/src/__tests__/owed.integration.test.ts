@@ -256,17 +256,15 @@ async function rig(windowBlocks: number, real?: MintUrl) {
     );
     if (o.seederHelloLast === true) {
       viewerChan.sendHello(viewerHello);
-      await settle(60);
-      expect(seederChan.peer?.pubkey).toBe(viewerPubkey); // received, verified…
+      await until(() => seederChan.peer?.pubkey === viewerPubkey, 3000); // received, verified…
       expect(seederChan.state).toBe('idle'); // …but not open: our HELLO is not out yet
       seederChan.sendHello(seederHello);
     } else {
       seederChan.sendHello(seederHello);
       viewerChan.sendHello(viewerHello);
     }
-    await settle(80);
-    expect(seederChan.state).toBe('open');
-    expect(viewerChan.state).toBe('open');
+    await until(() => seederChan.state === 'open' && viewerChan.state === 'open', 3000);
+    await settle(80); // what follows the opening: the prices, and what is owed
     expect(session.pubkey).toBe(viewerPubkey);
     const drop = async (): Promise<void> => {
       sa.destroy();

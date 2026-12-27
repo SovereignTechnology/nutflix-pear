@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { readdirSync, statSync } from 'node:fs';
-import { readFile, readdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rmdir } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
@@ -1040,6 +1040,47 @@ describe('BUD-04 PUT /mirror', () => {
             body: iter(new Uint8Array(0)),
           },
     );
+
+  it('an upload or a mirror of bytes that a failed put left behind is not answered as stored', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({
+      auth,
+      deps: { mirrorFetch: fetchOk },
+      raw: {
+        blossom: {
+          publicUrl: 'http://gw.test',
+          allowMirror: true,
+          mirrorAllowedHosts: ['cdn.example'],
+        },
+      },
+    });
+    const { seeder } = r.gateway;
+    const { blobs } = await seeder.openCore();
+    const clear = blobs.clear.bind(blobs);
+    // The index cannot be saved, and the blocks cannot be cleared: the entry stays in memory only.
+    blobs.clear = () => Promise.reject(new Error('no space'));
+    const inTheWay = path.join(r.config.dataDir, CAS_INDEX_FILE);
+    await mkdir(inTheWay);
+    expect((await seeder.putBytes(blob)).ok).toBe(false);
+    expect(seeder.hasBlob(blobSha)).toBe(true);
+    const upload = () =>
+      request(`${r.url}/upload`, {
+        method: 'PUT',
+        headers: uploadHeaders(blob, { 'X-SHA-256': blobSha }),
+        body: Buffer.from(blob),
+      });
+    const mirror = () =>
+      request(`${r.url}/mirror`, {
+        method: 'PUT',
+        headers: { Authorization: 'Nostr x' },
+        body: JSON.stringify({ url: `https://cdn.example/${blobSha}.mp4` }),
+      });
+    expect([(await upload()).status, (await mirror()).status]).toEqual([500, 500]);
+    // Once the index can be saved again, so are they.
+    await rmdir(inTheWay);
+    blobs.clear = clear;
+    expect([(await mirror()).status, (await upload()).status]).toEqual([200, 200]);
+  });
 
   it('disabled by default (403); enabled + allowed host + accepted auth → 201 with the hash verified', async () => {
     const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });

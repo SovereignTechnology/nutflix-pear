@@ -69,13 +69,17 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 - **Publishing works for every video, not only the first one stored.** In every earlier release a
   video whose file was not the first in the app's store, or that had a second quality, failed at
   the publish step: its `hyper://` address left out where the file starts.
-- **An upload that fails while the app is running leaves nothing behind.** Its half-written data is
-  cleared from the disk, a write error ends the upload instead of leaving it waiting, and a video
-  counts as stored only once the app can find it again after a restart. An upload cut short by
-  quitting the app, or by a crash, can still leave data on the disk.
+- **An upload that fails no longer leaves its data behind.** What was written of it is cleared from
+  the disk, a write error ends the upload instead of leaving it waiting, and a video counts as
+  stored only once the app can find it again after a restart. Data can still stay on the disk when
+  it cannot be cleared, or when quitting the app or a crash cuts the upload short.
 
 ### Security
 
+- **A crafted comment, title or description can no longer freeze the page.** Some texts made the
+  formatting of bold, italic and links take seconds to minutes, in the app and on the web client.
+- **A video's blurred placeholder is shown only when it is an inline raster image,** on the cards
+  as on the watch page: never an SVG, never a remote address.
 - **Free videos (NFX) no longer tell a peer this machine's local addresses over HyperDHT**
   (NFX-18 §4). By hyperdht's default, every play's dial and the free-video listener's handshake
   replies named each local IPv4 address: LAN, VPN and container bridges. Now neither does, on the

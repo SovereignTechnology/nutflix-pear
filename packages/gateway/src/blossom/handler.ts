@@ -663,12 +663,14 @@ export class BlossomHandler {
     } else {
       pubkey = await this.authorize(req, res, 'upload', claimed as Sha256Hex);
       if (pubkey === null) return;
-      // F15: the quota is checked, and held, before any body byte is accepted.
+      // Only a blob that is stored for good: the put of these bytes by somebody else may still fail.
+      const existing = await this.seeder.storedBlob(claimed);
+      // F15: the quota is checked, and held, before any body byte is accepted. Nothing waits between
+      // the two, or uploads that come together would all pass the check.
       if (this.overQuota(pubkey, claimed, declared)) {
         fail(res, 413, QUOTA_REASON);
         return;
       }
-      const existing = this.seeder.blob(claimed);
       if (existing) {
         // The answer is known without the body, which Node reads and drops.
         if (existing.size !== declared) fail(res, 409, 'X-SHA-256 does not match body');
@@ -753,7 +755,8 @@ export class BlossomHandler {
       }
 
       // `putFile` would find that out too, but only once it has hashed the file again.
-      const existing = this.seeder.blob(sha);
+      // Only a blob that is stored for good: the put of these bytes by somebody else may still fail.
+      const existing = await this.seeder.storedBlob(sha);
       if (existing) {
         held.release();
         this.answerExisting(res, pubkey, existing);
@@ -845,7 +848,7 @@ export class BlossomHandler {
     const pubkey = await this.authorize(req, res, 'mirror', sha);
     if (pubkey === null) return;
 
-    const existing = this.seeder.blob(sha);
+    const existing = await this.seeder.storedBlob(sha);
     if (existing) {
       if (this.overQuota(pubkey, sha, existing.size)) {
         fail(res, 413, QUOTA_REASON);
