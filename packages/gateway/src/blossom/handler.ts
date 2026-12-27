@@ -452,18 +452,30 @@ export class BlossomHandler {
   }
 
   /**
-   * Would `bytes` more (for `sha`, `null` = not known yet) take `pubkey` over its quota? A blob it
-   * already owns costs nothing.
+   * Does `sha` count for `pubkey` already? Only a blob that it owns and that is stored: the owner
+   * index can still name one that is gone, after a stop before the gateway heard of its removal.
+   */
+  private counts(pubkey: NostrPubkey, sha: string): boolean {
+    return this.owners.owns(pubkey, sha) && this.seeder.hasBlob(sha);
+  }
+
+  /**
+   * Would `bytes` more (for `sha`, `null` = not known yet) take `pubkey` over its quota? A blob that
+   * counts already costs nothing.
    */
   private overQuota(pubkey: NostrPubkey, sha: string | null, bytes: number): boolean {
     const quota = this.cfg.maxBytesPerPubkey;
     if (quota === null) return false;
-    if (sha !== null && this.owners.owns(pubkey, sha)) return false;
+    if (sha !== null && this.counts(pubkey, sha)) return false;
     return this.usage(pubkey) + bytes > quota;
   }
 
-  /** Hold `bytes` of `pubkey`'s quota while an upload runs; the returned function frees them. */
-  private reserve(pubkey: NostrPubkey, bytes: number): () => void {
+  /**
+   * Hold `bytes` of `pubkey`'s quota while an upload of `sha` runs, none if it counts already; the
+   * returned function frees them.
+   */
+  private reserve(pubkey: NostrPubkey, sha: string, bytes: number): () => void {
+    if (this.counts(pubkey, sha)) return () => undefined;
     this.reserved.set(pubkey, (this.reserved.get(pubkey) ?? 0) + bytes);
     let done = false;
     return () => {
@@ -515,7 +527,9 @@ export class BlossomHandler {
         return;
       }
     }
-    if (!this.seeder.hasBlob(sha) && this.seeder.diskCap.freeBytes < len) {
+    // Bytes that are on the disk need no more room, also those of a put that could not save its entry:
+    // the upload saves it, if that works again.
+    if (this.seeder.blobBytes(sha) === 0 && this.seeder.diskCap.freeBytes < len) {
       fail(res, 507, 'insufficient storage');
       return;
     }
@@ -578,7 +592,7 @@ export class BlossomHandler {
         fail(res, 507, 'insufficient storage');
         return;
       }
-      release = this.reserve(pubkey, declared);
+      release = this.reserve(pubkey, claimed, declared);
     }
     try {
       await this.storeUpload(req, res, { declared, claimed, mime, pubkey });
@@ -629,7 +643,7 @@ export class BlossomHandler {
           fail(res, 413, QUOTA_REASON);
           return;
         }
-        release = this.reserve(pubkey, spooled.size);
+        release = this.reserve(pubkey, sha, spooled.size);
       }
 
       // Dedupe / cap are decided HERE, before `putFile`: the seeder's `putStream` opens
@@ -771,7 +785,7 @@ export class BlossomHandler {
       fail(res, 413, QUOTA_REASON);
       return;
     }
-    const release = this.reserve(pubkey, hold);
+    const release = this.reserve(pubkey, sha, hold);
     try {
       await this.storeMirror(res, { origin, sha, mime, pubkey, target });
     } finally {
