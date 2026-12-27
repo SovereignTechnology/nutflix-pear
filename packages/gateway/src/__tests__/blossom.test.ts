@@ -1236,7 +1236,9 @@ describe('BUD-04 PUT /mirror', () => {
 
   it('F15: two mirrors at once of unknown length cannot both slip under the quota', async () => {
     const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
-    const blobs = new Map([31, 32].map((seed) => fixtureBytes(3, seed)).map((b) => [sha(b), b]));
+    const blobs = new Map<string, Uint8Array>(
+      [31, 32].map((seed) => fixtureBytes(3, seed)).map((b) => [sha(b), b]),
+    );
     const r = await rig({
       auth,
       deps: {
