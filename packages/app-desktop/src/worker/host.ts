@@ -946,6 +946,11 @@ export class WorkerHost {
       this.coresAttached.add(core);
     }
     net.node.join(sc.core.discoveryKey, { server: this.seeding.enabled, client: true });
+    const range = {
+      core,
+      fromBlock: hyper.blob.blockOffset,
+      toBlock: hyper.blob.blockOffset + hyper.blob.blockLength - 1,
+    };
     const gate = new PlaybackGate({
       core: sc.core,
       blob: hyper.blob,
@@ -957,6 +962,12 @@ export class WorkerHost {
       }),
       prefetchSeconds: a.prefetchSeconds,
       credit: net.credit,
+      wire: {
+        expected: (quietMs) => net.payer.expected(range, quietMs),
+        abandon: (blocks, release) => {
+          net.payer.abandon(core, blocks, release);
+        },
+      },
       logger: live.log,
       ...(this.o.clock ? { clock: this.o.clock } : {}),
     });
@@ -964,8 +975,8 @@ export class WorkerHost {
     const s: Session = {
       sid: a.sid,
       core,
-      first: hyper.blob.blockOffset,
-      last: hyper.blob.blockOffset + hyper.blob.blockLength - 1,
+      first: range.fromBlock,
+      last: range.toBlock,
       gate,
       openedAt: this.now(),
       total: 0,

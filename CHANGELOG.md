@@ -80,6 +80,11 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   only the private liked list cannot be read; an unlike, or a dislike in its place, then says
   that it is not done.
 - **A subscription kept private stays private** when another channel is added or removed.
+- **A few videos that nobody delivers no longer block every paid video.** The app gives itself
+  credit for a few blocks before it pays for them. A block that was asked for and never came kept
+  its share, so after some dead videos, or some seeking within one, no paid video started until a
+  restart. Blocks nobody reads any more now give it back, and a seeder that stays silent with them
+  is asked last.
 
 ### Security
 
