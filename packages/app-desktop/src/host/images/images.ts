@@ -22,8 +22,8 @@
  *
  * Studio's thumbnail candidates are worker files: `registerFile` maps a path (which must live
  * under the worker's storage directory) to an id; it is read, capped and sniffed when served.
- * Links are followed first: the real file must be in there when it is registered, and again when
- * it is open to be served.
+ * The path is checked when it is registered, the real file once it is open to be served: a link
+ * may lead out of the storage.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
@@ -229,14 +229,10 @@ export class ImageService {
     const abs = resolvePath(path);
     const root = this.fileRoot;
     if (root === undefined) fail('forbidden', 'no image file root configured');
-    let inside = false;
-    try {
-      // Real paths: a link in the storage may lead out of it, and the storage may be behind one.
-      inside = isBelow(realpathSync(root), realpathSync(abs));
-    } catch {
-      // Not there (any more), so there is nothing to serve.
-    }
-    if (!inside) fail('forbidden', 'image file is outside the worker storage');
+    // By its path alone: a frame that cannot be served keeps its place in Studio's list, where the
+    // worker's choice is a place in the same list. `readImageFile` checks the file itself.
+    if (!isBelow(root, abs) && !isReallyBelow(root, abs))
+      fail('forbidden', 'image file is outside the worker storage');
     const id = this.newId();
     this.entries.set(id, { kind: 'file', path: abs, root });
     return `${NF_IMG_PREFIX}${id}`;
@@ -363,10 +359,19 @@ async function readCapped(body: AsyncIterable<Uint8Array>, max: number): Promise
   return out;
 }
 
-/** Whether `file` lies below `root`; both are real paths. */
+/** Whether `file` lies below `root`, by the two absolute paths alone. */
 function isBelow(root: string, file: string): boolean {
   const rel = relative(root, file);
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+/** As `isBelow` for paths as given, links followed: the storage may be reached through one. */
+function isReallyBelow(root: string, file: string): boolean {
+  try {
+    return isBelow(realpathSync(root), realpathSync(file));
+  } catch {
+    return false; // Not there.
+  }
 }
 
 /**

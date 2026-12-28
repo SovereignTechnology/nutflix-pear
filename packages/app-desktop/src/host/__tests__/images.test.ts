@@ -33,7 +33,12 @@ vi.mock('node:fs/promises', async (original) => {
     open: async (...args: Parameters<typeof fs.open>) => {
       await disk.beforeOpen?.();
       const fh = await fs.open(...args);
-      await disk.afterOpen?.();
+      try {
+        await disk.afterOpen?.();
+      } catch (e) {
+        await fh.close();
+        throw e;
+      }
       return fh;
     },
     readlink: (path: string) =>
@@ -543,13 +548,14 @@ describe('ImageService.registerFile (Studio thumbnail candidates)', () => {
     return { storage, outside };
   }
 
-  it('refuses a link in the storage that leads out of it, and a file that is not there', async () => {
+  it('serves nothing for a link that leads out of the storage, or a file that is not there', async () => {
     const { storage, outside } = await storageAndOutside();
     await symlink(join(outside, 'tmp', 'up', 'thumb.jpg'), join(storage, 'file.jpg'));
     await symlink(outside, join(storage, 'folder'));
     const s = service(fakeTransport({}), storage);
+    // Each still gets an id: Studio's list keeps its order, which the worker's choice goes by.
     for (const p of ['file.jpg', join('folder', 'tmp', 'up', 'thumb.jpg'), 'missing.jpg'])
-      expect(() => s.registerFile(join(storage, p)), p).toThrow(/forbidden/);
+      expect(await s.serve(s.registerFile(join(storage, p)).slice(15)), p).toBeNull();
   });
 
   describe.each([
@@ -581,15 +587,20 @@ describe('ImageService.registerFile (Studio thumbnail candidates)', () => {
       const { storage, outside } = await storageAndOutside();
       const s = service(fakeTransport({}), storage);
       const id = s.registerFile(join(storage, 'tmp/up/thumb.jpg')).slice(15);
+      const done: string[] = [];
       disk.beforeOpen = async () => {
         await rename(join(storage, 'tmp'), join(storage, 'moved'));
         await symlink(join(outside, 'tmp'), join(storage, 'tmp'));
+        done.push('swapped');
       };
       disk.afterOpen = async () => {
         await unlink(join(storage, 'tmp'));
         await rename(join(storage, 'moved'), join(storage, 'tmp'));
+        done.push('put back');
       };
       expect(await s.serve(id)).toBeNull();
+      // A step that failed would serve nothing as well.
+      expect(done).toEqual(['swapped', 'put back']);
     });
 
     it('works in a storage folder reached through a link, by either name of the file', async () => {
