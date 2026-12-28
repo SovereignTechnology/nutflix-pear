@@ -77,6 +77,21 @@ class SwitchIdentity implements IdentityProvider {
 const publishedSince = (rr: Rig, n: number): NostrEvent[] =>
   rr.pool.published.slice(n).map((p) => p.event);
 
+/** From now on no relay can be reached when it is asked for one of `kinds`; the result undoes it. */
+function unansweredFor(rr: Rig, ...kinds: number[]): () => void {
+  const query = rr.pool.query.bind(rr.pool);
+  let down = false;
+  rr.pool.query = (relays, filter) => {
+    down = filter.kinds?.some((k) => kinds.includes(k)) === true;
+    return down ? Promise.resolve([]) : query(relays, filter);
+  };
+  Object.assign(rr.pool, { unreachable: (relays: readonly unknown[]) => (down ? relays : []) });
+  return () => {
+    rr.pool.query = query;
+    down = false;
+  };
+}
+
 describe('unreact (SE-5)', () => {
   it('publishes ONE kind-5 referencing only the viewer’s own kind-7 ids on that video — never a "-"', async () => {
     const { r, viewer, videos } = await signedIn();
@@ -374,6 +389,82 @@ describe('library with a signer (NIP-51, private sets)', () => {
     expect(await codeOf(asked)).toBe('no-signer');
     // Nothing was written as the other user.
     expect((await a.library.history()).items).toEqual([]);
+  });
+
+  it('an unlike that could not change the private liked list says so, and asked again it finishes', async () => {
+    const { r, videos } = await signedIn();
+    const a = r.host.adapter;
+    const v = videos[0]!.video;
+    await a.react(v.id, '+');
+    const before = r.pool.published.length;
+    const publishedKinds = (): number[] => publishedSince(r, before).map((e) => e.kind);
+
+    // Meanwhile no relay answers for that list.
+    const query = r.pool.query.bind(r.pool);
+    r.pool.query = (relays, filter) =>
+      filter.kinds?.includes(NostrKind.VideoSet) === true
+        ? Promise.resolve([])
+        : query(relays, filter);
+    Object.assign(r.pool, { unreachable: (relays: readonly unknown[]) => relays });
+    expect(await codeOf(a.unreact(v.id))).toBe('relay-down');
+    expect(publishedKinds()).toEqual([5]);
+
+    r.pool.query = query;
+    await a.unreact(v.id);
+    // This pool keeps the reaction, so its deletion is asked for again.
+    expect(publishedKinds()).toEqual([5, 5, 30005]);
+    expect(await a.library.liked()).toEqual([]);
+  });
+
+  it('a dislike that leaves the video in the private liked list says so, and asked again it finishes', async () => {
+    const { r, videos } = await signedIn();
+    const a = r.host.adapter;
+    const v = videos[0]!.video;
+    await a.react(v.id, '+');
+    const before = r.pool.published.length;
+    const publishedKinds = (): number[] => publishedSince(r, before).map((e) => e.kind);
+
+    const answerAgain = unansweredFor(r, NostrKind.VideoSet);
+    expect(await codeOf(a.react(v.id, '-'))).toBe('relay-down');
+    expect(publishedKinds()).toEqual([7]);
+    // A video that was never liked is not in the list.
+    await a.react(videos[1]!.video.id, '-');
+    expect(publishedKinds()).toEqual([7, 7]);
+
+    answerAgain();
+    await a.react(v.id, '-');
+    expect(publishedKinds()).toEqual([7, 7, 7, 30005]);
+    expect(await a.library.liked()).toEqual([]);
+  });
+
+  it('so does a dislike when no relay can say whether there was a like', async () => {
+    const { r, videos } = await signedIn();
+    const a = r.host.adapter;
+    const v = videos[0]!.video;
+    await a.react(v.id, '+');
+    const before = r.pool.published.length;
+    unansweredFor(r, NostrKind.Reaction, NostrKind.VideoSet);
+    expect(await codeOf(a.react(v.id, '-'))).toBe('relay-down');
+    expect(publishedSince(r, before).map((e) => e.kind)).toEqual([7]);
+  });
+
+  it('a like counts even when the private liked list cannot be read, and that list stays', async () => {
+    const { r, viewer, videos } = await signedIn();
+    const a = r.host.adapter;
+    const v = videos[0]!.video;
+    const list = await kit.sign(viewer, {
+      kind: 30005,
+      created_at: 1_757_000_000,
+      tags: [['d', 'liked']],
+      content: 'AAAA?iv=BBBB', // the legacy NIP-04 format, which this app does not read
+    });
+    r.pool.store(list);
+    const before = r.pool.published.length;
+    await a.react(v.id, '+');
+    expect(publishedSince(r, before).map((e) => e.kind)).toEqual([7]);
+    expect(await codeOf(a.unreact(v.id))).toBe('relay-down');
+    expect(publishedSince(r, before).map((e) => e.kind)).toEqual([7, 5]);
+    expect(r.pool.events().filter((e) => e.kind === 30005)).toEqual([list]);
   });
 
   it('watch later, history, liked and playlists round-trip through L1', async () => {
