@@ -395,6 +395,34 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
     });
     return disk;
   };
+  /** `reopened`, on a disk where each save of the index waits for its answer while `held` is set. */
+  const reopenedOnHeldDisk = async (): Promise<{
+    held: boolean;
+    answer: (n: number, ok: boolean) => Promise<void>;
+  }> => {
+    const saves: ((ok: boolean) => void)[] = [];
+    const disk = {
+      held: false,
+      /** Answer the `n`th save, once it waits. */
+      answer: async (n: number, ok: boolean): Promise<void> => {
+        await vi.waitFor(() => {
+          expect(saves).toHaveLength(n);
+        });
+        saves[n - 1]!(ok);
+      },
+    };
+    await reopened({
+      fs: {
+        ...adapters.fs,
+        writeFile: async (to, bytes) => {
+          const ok = !disk.held || (await new Promise<boolean>((resolve) => saves.push(resolve)));
+          if (!ok) throw new Error('disk full');
+          await adapters.fs.writeFile(to, bytes);
+        },
+      },
+    });
+    return disk;
+  };
   /** The default core fails to clear blocks, until the returned function is called. */
   const failClear = async (): Promise<() => void> => {
     const { blobs } = await store.openCore();
@@ -663,41 +691,23 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
   });
 
   it('a failed put keeps its blocks when a later save of another put names it all the same', async () => {
-    // The index saves that wait for the test. Each gets its answer from there.
-    const saves: ((ok: boolean) => void)[] = [];
-    let held = false;
-    await reopened({
-      fs: {
-        ...adapters.fs,
-        writeFile: async (to, bytes) => {
-          const ok = !held || (await new Promise<boolean>((resolve) => saves.push(resolve)));
-          if (!ok) throw new Error('disk full');
-          await adapters.fs.writeFile(to, bytes);
-        },
-      },
-    });
-    held = true;
+    const disk = await reopenedOnHeldDisk();
+    disk.held = true;
     const [first, second] = [pattern(3, 7), pattern(2, 5)];
-    const answer = async (n: number, ok: boolean): Promise<void> => {
-      await vi.waitFor(() => {
-        expect(saves).toHaveLength(n);
-      });
-      saves[n - 1]!(ok);
-    };
     const failing = store.putBytes(first);
     await vi.waitFor(() => {
-      expect(saves).toHaveLength(1);
+      expect(index.has(sha256(first))).toBe(true);
     });
     // Its snapshot of the index names both, and is saved after the first one has failed.
     const good = store.putBytes(second);
     await vi.waitFor(() => {
       expect(index.has(sha256(second))).toBe(true);
     });
-    await answer(1, false);
-    await answer(2, true);
+    await disk.answer(1, false);
+    await disk.answer(2, true);
     // The one without the first put.
-    await answer(3, false);
-    held = false;
+    await disk.answer(3, false);
+    disk.held = false;
     expect(await failing).toMatchObject({ ok: false, error: { code: 'write-failed' } });
     expect((await good).ok).toBe(true);
 
@@ -708,6 +718,39 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
     for (const e of index.entries()) expect(await store.get(e.sha256)).not.toBeNull();
     expect((await store.putBytes(first)).ok).toBe(true);
     expect(Buffer.from((await store.get(sha256(first)))!)).toEqual(Buffer.from(first));
+  });
+
+  it('a put that finds its blob here is not undone by a save that still waits', async () => {
+    const disk = await reopenedOnHeldDisk();
+    const [first, second] = [pattern(3, 7), pattern(2, 5)];
+    const r = await store.putBytes(first);
+    if (!r.ok) throw new Error('put failed');
+    disk.held = true;
+    const removing = store.remove(r.entry.sha256);
+    await vi.waitFor(() => {
+      expect(index.has(r.entry.sha256)).toBe(false);
+    });
+    // Its snapshot of the index lacks the first blob too.
+    const other = store.putBytes(second);
+    await vi.waitFor(() => {
+      expect(index.has(sha256(second))).toBe(true);
+    });
+    const again = store.putBytes(first);
+    // The removal fails, and the save that takes it back fails as well.
+    const undone = expect(removing).rejects.toThrow('disk full');
+    await disk.answer(1, false);
+    await disk.answer(2, true);
+    await disk.answer(3, false);
+    disk.held = false;
+    await undone;
+    expect((await other).ok).toBe(true);
+    expect(await again).toEqual({ ok: true, entry: r.entry, deduplicated: true });
+
+    // What the put said holds after a restart.
+    await reopened();
+    expect(index.has(r.entry.sha256)).toBe(true);
+    await store.openCore();
+    expect(Buffer.from((await store.get(r.entry.sha256))!)).toEqual(Buffer.from(first));
   });
 
   it('a blob that only a failed put left behind is not one that is stored', async () => {
