@@ -487,6 +487,23 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
     expect([cap.usedBytes, await held()]).toEqual([data.byteLength, 2]);
   });
 
+  it('a second removal does not take the blob that was put after the first', async () => {
+    const data = pattern(2, 9);
+    const first = await store.putBytes(data);
+    if (!first.ok) throw new Error('put failed');
+    const sha = first.entry.sha256;
+    // The put waits for the first removal, and the second removal for the put.
+    const [removed, again, removedAgain] = await Promise.all([
+      store.remove(sha),
+      store.putBytes(data),
+      store.remove(sha),
+    ]);
+    expect([removed, removedAgain]).toEqual([true, false]);
+    expect(again).toMatchObject({ ok: true, deduplicated: false });
+    expect(Buffer.from((await store.get(sha))!)).toEqual(Buffer.from(data));
+    expect([cap.usedBytes, await held()]).toEqual([data.byteLength, 2]);
+  });
+
   it('removes the blocks of a blob whose core is not open yet', async () => {
     const r = await store.putBytes(pattern(3, 3));
     if (!r.ok) throw new Error('put failed');

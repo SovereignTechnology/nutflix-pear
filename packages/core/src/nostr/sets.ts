@@ -147,6 +147,25 @@ export async function publishSet(
   return (await client.publish(draft)).event;
 }
 
+/**
+ * Our own set, read to be changed and published again; `null` when there is none. Throws when it
+ * cannot be read now (no relay answered, or its private items do not decrypt), so a list nobody
+ * read is never replaced.
+ */
+export async function fetchSetToChange(
+  client: NostrClient,
+  kind: number,
+  d: string,
+): Promise<ParsedSet | null> {
+  const set = await fetchSet(client, await client.signer().getPublicKey(), kind, d);
+  const unread =
+    set === null
+      ? client.readsUnanswered
+      : set.privateStatus !== 'decrypted' && set.privateStatus !== 'none';
+  if (unread) throw new Error(`the ${d} list cannot be read now`);
+  return set;
+}
+
 // ---- well-known sets used by the product --------------------------------------------
 
 /** NIP-51 `d` values this network uses. Single source of truth. */
@@ -247,25 +266,36 @@ export async function fetchWatchLater(client: NostrClient): Promise<NostrEventId
   return set ? setEventIds(set) : [];
 }
 
-/** Add/remove a video in the private watch-later set (read-modify-write, appends at end). */
-export async function setWatchLater(
+/** Add/remove a video in one of the private id sets (appends at end). Refuses an unread list. */
+async function setInPrivateSet(
+  client: NostrClient,
+  d: string,
+  videoId: NostrEventId,
+  on: boolean,
+): Promise<void> {
+  const set = await fetchSetToChange(client, NostrKind.VideoSet, d);
+  const current = set ? setEventIds(set) : [];
+  if (current.includes(videoId) === on) return;
+  const next = on ? [...current, videoId] : current.filter((id) => id !== videoId);
+  await publishSet(
+    client,
+    {
+      kind: NostrKind.VideoSet,
+      d,
+      publicItems: [],
+      privateItems: next.map((id) => ['e', id]),
+    },
+    set?.event.created_at,
+  );
+}
+
+/** Add/remove a video in the private watch-later set. Throws when the list cannot be read now. */
+export function setWatchLater(
   client: NostrClient,
   videoId: NostrEventId,
   on: boolean,
 ): Promise<void> {
-  const current = await fetchWatchLater(client);
-  const next = on
-    ? current.includes(videoId)
-      ? current
-      : [...current, videoId]
-    : current.filter((id) => id !== videoId);
-  if (sameIds(current, next)) return;
-  await publishSet(client, {
-    kind: NostrKind.VideoSet,
-    d: SetId.WatchLater,
-    publicItems: [],
-    privateItems: next.map((id) => ['e', id]),
-  });
+  return setInPrivateSet(client, SetId.WatchLater, videoId, on);
 }
 
 export interface HistoryEntry {
@@ -297,16 +327,13 @@ export const DEFAULT_HISTORY_CAP = 500;
 
 /**
  * The private history for a change: its entries (stored order) and the `created_at` of the event
- * they came from. Refuses (throws) when the stored set cannot be decrypted now, so an unread list
- * is never replaced.
+ * they came from. Throws when the stored set cannot be read now.
  */
 async function historyToChange(
   client: NostrClient,
 ): Promise<{ readonly entries: HistoryEntry[]; readonly at?: number }> {
-  const set = await fetchOwnSet(client, SetId.History);
+  const set = await fetchSetToChange(client, NostrKind.VideoSet, SetId.History);
   if (set === null) return { entries: [] };
-  if (set.privateStatus !== 'decrypted' && set.privateStatus !== 'none')
-    throw new Error('the history cannot be read now');
   return { entries: parseHistoryItems(set.privateItems), at: set.event.created_at };
 }
 
@@ -330,7 +357,7 @@ async function publishHistory(
 
 /**
  * Upsert a history entry (one per video, newest wins) and republish, capped. Refuses (throws) when
- * the stored set cannot be decrypted now.
+ * the stored set cannot be read now.
  */
 export async function recordProgress(
   client: NostrClient,
@@ -347,7 +374,7 @@ export async function recordProgress(
 
 /**
  * v21 (ADR 0027): remove `videoId`'s entry from the private history. Refuses (throws) when the
- * stored set cannot be decrypted now, so an unread list is never replaced; nothing to remove is
+ * stored set cannot be read now, so an unread list is never replaced; nothing to remove is
  * no write.
  */
 export async function forgetHistory(client: NostrClient, videoId: NostrEventId): Promise<void> {
@@ -367,26 +394,7 @@ export async function fetchLiked(client: NostrClient): Promise<NostrEventId[]> {
   return set ? setEventIds(set) : [];
 }
 
-export async function setLiked(
-  client: NostrClient,
-  videoId: NostrEventId,
-  on: boolean,
-): Promise<void> {
-  const current = await fetchLiked(client);
-  const next = on
-    ? current.includes(videoId)
-      ? current
-      : [...current, videoId]
-    : current.filter((id) => id !== videoId);
-  if (sameIds(current, next)) return;
-  await publishSet(client, {
-    kind: NostrKind.VideoSet,
-    d: SetId.Liked,
-    publicItems: [],
-    privateItems: next.map((id) => ['e', id]),
-  });
-}
-
-function sameIds(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((v, i) => v === b[i]);
+/** Add/remove a video in our private "liked" set. Throws when the list cannot be read now. */
+export function setLiked(client: NostrClient, videoId: NostrEventId, on: boolean): Promise<void> {
+  return setInPrivateSet(client, SetId.Liked, videoId, on);
 }
