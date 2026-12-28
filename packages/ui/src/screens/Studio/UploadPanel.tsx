@@ -1235,6 +1235,7 @@ function Published({
             adapter={adapter}
             url={image?.url}
             sha256={image?.sha256}
+            size={image?.size}
             className={cx('nf-studio__published-thumb', video.kind === 22 && 'is-short')}
           />
           <p className="nf-studio__published-title">{video.title}</p>
