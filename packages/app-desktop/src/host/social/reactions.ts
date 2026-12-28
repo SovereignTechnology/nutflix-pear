@@ -32,23 +32,29 @@ export function buildUnreactDeletion(
 }
 
 /** Every kind-7 event `viewer` signed whose target (NIP-25: the LAST `e` tag) is `videoId`. */
-export async function ownReactionIds(
+export async function ownReactions(
   client: nostr.NostrClient,
   viewer: NostrPubkey,
   videoId: NostrEventId,
-): Promise<NostrEventId[]> {
+): Promise<nostr.ParsedReaction[]> {
   const events = await client.query({
     kinds: [NostrKind.Reaction],
     authors: [viewer],
     '#e': [videoId],
   });
-  const ids: NostrEventId[] = [];
-  for (const ev of events) {
+  return events.flatMap((ev) => {
     const r = nostr.parseReaction(ev);
     // The relay filtered on `authors`, but a relay is untrusted: check the signed pubkey.
-    if (r?.target === videoId && r.author === viewer) ids.push(r.id);
-  }
-  return ids;
+    return r?.target === videoId && r.author === viewer ? [r] : [];
+  });
+}
+
+export async function ownReactionIds(
+  client: nostr.NostrClient,
+  viewer: NostrPubkey,
+  videoId: NostrEventId,
+): Promise<NostrEventId[]> {
+  return (await ownReactions(client, viewer, videoId)).map((r) => r.id);
 }
 
 /** Ids among `reactions` that their own author asked to delete (NIP-09 pubkey rule). */

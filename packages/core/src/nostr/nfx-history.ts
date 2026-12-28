@@ -100,8 +100,8 @@ function newestFirst(entries: readonly NfxHistoryEntry[]): NfxHistoryEntry[] {
 
 /**
  * What reading the history found: `none` (no event on the relays asked), `ok`, or `unreadable`
- * (an event whose private items could not be decrypted now: no signer, a signer that refused or
- * failed, or a format this build does not read). Writing after `unreadable` would replace a list
+ * (no relay answered, or an event whose private items could not be decrypted now: no signer, a
+ * signer that refused or failed, or a format this build does not read). Writing after `unreadable` would replace a list
  * nobody has read, so a writer must not.
  */
 export interface NfxHistoryRead {
@@ -116,7 +116,7 @@ export async function fetchNfxHistory(client: NostrClient): Promise<NfxHistoryRe
   const me = await client.me();
   if (me === null) return { state: 'none', entries: [] };
   const set = await fetchSet(client, me, NostrKind.AppData, NFX_HISTORY_D);
-  if (set === null) return { state: 'none', entries: [] };
+  if (set === null) return { state: client.readsUnanswered ? 'unreadable' : 'none', entries: [] };
   const at = set.event.created_at as UnixSeconds;
   if (set.privateStatus === 'none') return { state: 'ok', entries: [], at };
   if (set.privateStatus !== 'decrypted') return { state: 'unreadable', entries: [], at };
