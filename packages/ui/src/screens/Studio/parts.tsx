@@ -5,22 +5,25 @@
 import { useEffect, useId, useState, type ReactElement, type ReactNode } from 'react';
 import type { NetworkAdapter, Sha256Hex } from '@sovit/core';
 import { Button, EmptyState, ErrorState, Icon, Skeleton, cx } from '../../components/index.js';
+import { resolveImage } from '../shared/image.js';
 
 /**
  * An image resolved through `adapter.image(url, sha256)` (SECURITY.md T16): a `Skeleton`
  * while pending, the verified URL once it resolves, a plain block if it is rejected. The raw
- * `url` never reaches an `<img>`.
+ * `url` never reaches an `<img>`. A `hyper://` image needs its `size` too (ADR 0015).
  */
 export function StudioImage({
   adapter,
   url,
   sha256,
+  size,
   alt = '',
   className,
 }: {
   readonly adapter: NetworkAdapter;
   readonly url: string | undefined;
   readonly sha256?: Sha256Hex | undefined;
+  readonly size?: number | undefined;
   readonly alt?: string;
   readonly className?: string | undefined;
 }): ReactElement {
@@ -30,7 +33,7 @@ export function StudioImage({
   useEffect(() => {
     if (url === undefined) return;
     let cancelled = false;
-    adapter.image(url, sha256).then(
+    resolveImage(adapter, url, sha256, size).then(
       (src) => {
         if (!cancelled) setState({ for: url, src });
       },
@@ -41,7 +44,7 @@ export function StudioImage({
     return () => {
       cancelled = true;
     };
-  }, [adapter, url, sha256]);
+  }, [adapter, url, sha256, size]);
   const current = state !== null && state.for === url ? state : null;
   return (
     <span className={cx('nf-studio__img', className)}>

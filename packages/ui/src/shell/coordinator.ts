@@ -70,6 +70,12 @@ export interface CoordinatorOptions {
   readonly pauseScreenMedia?: () => void;
 }
 
+/**
+ * Every member of `T` by name, the optional ones too. `wrap` builds this first, so a member that
+ * the contract gains is a compile error there, not something the app silently does without.
+ */
+type Whole<T> = { readonly [K in keyof Required<T>]: T[K] };
+
 function closeQuietly(s: PlaySession): void {
   s.close().catch(() => undefined);
 }
@@ -93,10 +99,11 @@ export class PlaybackCoordinator {
   wrap(adapter: NetworkAdapter): NetworkAdapter {
     if (this.wrapped?.source === adapter) return this.wrapped.adapter;
     const a = adapter;
-    const wrapped: NetworkAdapter = {
+    const whole: Whole<NetworkAdapter> = {
       platform: a.platform,
       wallet: a.wallet,
       library: a.library,
+      kept: a.kept,
       studio: a.studio,
       seeder: a.seeder,
       signer: () => a.signer(),
@@ -125,11 +132,14 @@ export class PlaybackCoordinator {
       // Contracts v11: a free NFX session plays only on its own screen, which closes it.
       playNfx: (addr, rendition) =>
         rendition === undefined ? a.playNfx(addr) : a.playNfx(addr, rendition),
-      image: (url, sha) => (sha === undefined ? a.image(url) : a.image(url, sha)),
+      image: (...args) => a.image(...args),
       settings: () => a.settings(),
       updateSettings: (p) => a.updateSettings(p),
       notifications: (cb) => a.notifications(cb),
     };
+    // Screens ask `kept === undefined`: a shell that keeps nothing has no such member at all.
+    const { kept, ...rest } = whole;
+    const wrapped: NetworkAdapter = kept === undefined ? rest : { ...rest, kept };
     this.wrapped = { source: adapter, adapter: wrapped };
     return wrapped;
   }

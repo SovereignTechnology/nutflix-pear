@@ -11,6 +11,7 @@ import type {
   NetworkAdapter,
   Page,
   SeederStatus,
+  Sha256Hex,
   UploadInput,
   UploadProgress,
   VideoManifest,
@@ -611,8 +612,8 @@ describe('Studio — publishing', () => {
     const { r } = await withForm(a);
     click(r.get('button[type="submit"]'));
     await flush();
-    expect(image).toHaveBeenCalledWith('/tmp/w/t0.jpg', undefined);
-    expect(image).toHaveBeenCalledWith('/tmp/w/t1.jpg', undefined);
+    expect(image).toHaveBeenCalledWith('/tmp/w/t0.jpg');
+    expect(image).toHaveBeenCalledWith('/tmp/w/t1.jpg');
     const items = r.all('.nf-studio__candidate');
     expect(items[0]?.classList.contains('is-used')).toBe(true);
     expect(items[0]?.textContent).toContain('Thumbnail');
@@ -761,6 +762,24 @@ describe('Studio — web platform', () => {
 });
 
 describe('Studio — videos', () => {
+  it('asks for a thumbnail stored over Pear with its hash and size (ADR 0015)', async () => {
+    const a = adapterWith();
+    const v = (await a.studio.myVideos()).items[0]!;
+    const thumb = {
+      url: `hyper://${'d'.repeat(64)}/4-1`,
+      sha256: 'a4'.repeat(32) as Sha256Hex,
+      size: 4444,
+    };
+    vi.spyOn(a.studio, 'myVideos').mockResolvedValue({
+      items: [{ ...v, renditions: [{ ...v.renditions[0]!, image: thumb }] }],
+    });
+    const image = vi.spyOn(a, 'image').mockResolvedValue('blob:thumb');
+    const { r } = mount(a, { tab: 'videos' });
+    await flush();
+    expect(image).toHaveBeenCalledWith(thumb.url, thumb.sha256, thumb.size);
+    expect(r.get('tbody .nf-studio__img img').getAttribute('src')).toBe('blob:thumb');
+  });
+
   it('lists myVideos with verified thumbnails, stats, and price before View', async () => {
     const a = adapterWith();
     const image = vi.spyOn(a, 'image');
