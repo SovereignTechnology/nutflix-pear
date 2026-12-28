@@ -5,7 +5,12 @@
 import { describe, expect, it } from 'vitest';
 
 import type { FileEntry, HashList } from '../hashlist.js';
-import { heldEntryCount, renditionMembers } from '../hashlist.js';
+import {
+  MAX_PLAYLIST_BYTES,
+  MAX_PLAYLIST_SEGMENTS,
+  heldEntryCount,
+  renditionMembers,
+} from '../hashlist.js';
 import { locate, progressiveLayout } from '../progressive.js';
 
 const A = 'aa'.repeat(32);
@@ -66,6 +71,53 @@ describe('renditionMembers', () => {
     ])
       expect(renditionMembers(list, playlist(body)).ok, body).toBe(false);
     expect(renditionMembers(list, new Uint8Array([0xc3, 0x28])).ok).toBe(false);
+  });
+
+  it('reads a long playlist over a long list in one pass, not a search of the list per line', () => {
+    const n = 20_000;
+    const sha = (i: number): string => i.toString(16).padStart(64, '0');
+    const long: HashList = {
+      ...list,
+      files: [
+        entry('init', 'init', I, 1n),
+        ...Array.from({ length: n }, (_, i) => entry(`seg-${String(i)}`, 'segment', sha(i), 1n)),
+      ],
+    };
+    // Every line names the last file: a search per line takes well over this test's time limit.
+    const body = `#EXT-X-MAP:URI="${I}.mp4"\n${`${sha(n - 1)}.m4s\n`.repeat(n)}`;
+    const r = renditionMembers(long, playlist(body));
+    expect(r.ok && r.value.segments).toHaveLength(n);
+  });
+
+  it('a hash that is listed twice is its first entry', () => {
+    const twice: HashList = {
+      ...list,
+      files: [
+        ...list.files,
+        entry('again.m4s', 'segment', S1, 5000n),
+        entry('poster', 'thumb', I, 1n),
+      ],
+    };
+    const r = renditionMembers(twice, playlist(good));
+    expect(r.ok && [r.value.init.name, ...r.value.segments.map((s) => s.name)]).toEqual([
+      'init-720p.mp4',
+      '720p-seg_00000.m4s',
+      '720p-seg_00001.m4s',
+    ]);
+  });
+
+  it('refuses a playlist with more segments, or larger, than any player here can use', () => {
+    const of = (n: number): Uint8Array =>
+      playlist(`#EXT-X-MAP:URI="${I}.mp4"\n${`${S1}.m4s\n`.repeat(n)}`);
+    expect(renditionMembers(list, of(MAX_PLAYLIST_SEGMENTS)).ok).toBe(true);
+    expect(renditionMembers(list, of(MAX_PLAYLIST_SEGMENTS + 1)).ok).toBe(false);
+    const padded = (n: number): Uint8Array => {
+      const bytes = new Uint8Array(n).fill(0x0a);
+      bytes.set(playlist(good));
+      return bytes;
+    };
+    expect(renditionMembers(list, padded(MAX_PLAYLIST_BYTES)).ok).toBe(true);
+    expect(renditionMembers(list, padded(MAX_PLAYLIST_BYTES + 1)).ok).toBe(false);
   });
 });
 

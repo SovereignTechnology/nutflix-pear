@@ -76,6 +76,8 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   only the private liked list cannot be read; an unlike, or a dislike in its place, then says
   that it is not done.
 - **A subscription kept private stays private** when another channel is added or removed.
+- **Free videos play again after the app's local video server failed to start.** It was not tried
+  a second time, so none played until a restart.
 
 ### Security
 
@@ -89,6 +91,13 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   app's own DHT node and on the paid swarm's when free videos use it. The iroh helper already gave
   out none. The cost: two apps on one machine, or two machines behind a router without NAT
   loopback, may not reach each other over HyperDHT, and use another source.
+- **A crafted free video can no longer freeze the app.** A very long file list or playlist kept
+  the part that plays, seeds and pays busy for minutes, and some dozens of crafted announcements
+  stopped the whole app when Play was pressed.
+- **Announcements dated ahead no longer hide who seeds a free video.** A handful of them kept
+  every honest one out for 15 minutes.
+- **A free video takes at most 4 GiB of the disk while it plays,** and at most 512 MiB of it is
+  fetched ahead. One that gave false lengths was downloaded whole at once.
 
 ### CI
 

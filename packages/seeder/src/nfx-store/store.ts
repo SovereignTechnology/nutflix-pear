@@ -942,22 +942,23 @@ export class NfxStore {
       sizes.set(sha, n);
       return true;
     };
-    const meta: NfxStoredFile[] = [];
-    const own: NfxStoredFile[] = [];
+    // By hash: a search of what was added, per file, takes minutes for a list of many thousands.
+    const metaFiles = new Map<string, NfxStoredFile>();
+    const ownFiles = new Map<string, NfxStoredFile>();
     if (!add(input.root, listBytes.byteLength))
       return fail('invalid', 'the hash list is stored at another size');
-    meta.push({ sha256: input.root, size: listBytes.byteLength });
+    metaFiles.set(input.root, { sha256: input.root, size: listBytes.byteLength });
     for (const f of list.files) {
       if (f.role === 'init' || f.role === 'segment') continue;
       if (!add(f.sha256, f.size)) return fail('invalid', `${f.name} is listed at another size`);
-      if (!meta.some((m) => m.sha256 === f.sha256))
-        meta.push({ sha256: f.sha256, size: Number(f.size) });
+      metaFiles.set(f.sha256, { sha256: f.sha256, size: Number(f.size) });
     }
     for (const f of [members.value.init, ...members.value.segments]) {
       if (!add(f.sha256, f.size)) return fail('invalid', `${f.name} is listed at another size`);
-      if (!own.some((m) => m.sha256 === f.sha256))
-        own.push({ sha256: f.sha256, size: Number(f.size) });
+      ownFiles.set(f.sha256, { sha256: f.sha256, size: Number(f.size) });
     }
+    const meta = [...metaFiles.values()];
+    const own = [...ownFiles.values()];
     let newBytes = 0;
     for (const [sha, size] of sizes) newBytes += this.newCharge(sha, size);
     const reservation = this.cap === null ? null : this.cap.reserve(newBytes);

@@ -6,7 +6,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readdir, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import { join } from 'node:path';
 
@@ -391,6 +391,86 @@ describe('NfxWatchSession', () => {
     expect(fetcher.asked).not.toContain(s4);
   });
 
+  it('fetches no more bytes ahead than maxAheadBytes, however short the list says it all is', async () => {
+    const bodies = segments(12);
+    const v = testNfxVideo(bodies);
+    const size = (n: number): number => bodies.slice(0, n).reduce((sum, b) => sum + b.length, 0);
+    const fetcher = memoryFetcher(v.files);
+    // Two minutes ahead is all of its 24 s; the first five segments are as much as it may have.
+    const s = session(v, await spoolDir(), fetcher, {
+      prefetchSeconds: 120,
+      maxAheadBytes: size(5),
+    });
+    const opened = await s.open();
+    await until(() => s.readySegments === 5, 'the window');
+    await sleep(20);
+    expect(s.readySegments).toBe(5);
+    // The window moves on with the player.
+    await s.read(nfx.locate(opened.layout, v.segmentAt[2]!, 4)[0]!);
+    await until(() => s.readySegments > 5, 'the next ones');
+    // However little that is, the two segments after the one being read are fetched.
+    const least = session(v, await spoolDir(), memoryFetcher(v.files), {
+      prefetchSeconds: 120,
+      maxAheadBytes: 1,
+    });
+    await least.open();
+    await until(() => least.readySegments === 3, 'the least window');
+    await sleep(20);
+    expect(least.readySegments).toBe(3);
+  });
+
+  it('keeps at most maxSpoolBytes on the disk; what it deleted is fetched again when read', async () => {
+    const bodies = segments(20);
+    const v = testNfxVideo(bodies);
+    const dir = await spoolDir();
+    const fetcher = memoryFetcher(v.files);
+    const maxSpoolBytes = INIT.length + bodies.slice(-6).reduce((sum, b) => sum + b.length, 0);
+    const s = session(v, dir, fetcher, { prefetchSeconds: 0, maxSpoolBytes });
+    const opened = await s.open();
+    const onDisk = async (): Promise<number> => {
+      const sizes = await Promise.all(
+        (await readdir(dir)).map((f) =>
+          stat(join(dir, f)).then(
+            (x) => x.size,
+            () => 0, // deleted meanwhile
+          ),
+        ),
+      );
+      return sizes.reduce((sum, n) => sum + n, 0);
+    };
+    const play = async (i: number): Promise<void> => {
+      const at = v.segmentAt[i]!;
+      const end = v.segmentAt[i + 1] ?? v.expected.length;
+      for (const p of nfx.locate(opened.layout, at, end - at, 64)) {
+        const from = (opened.layout.parts.find((x) => x.part === p.part)?.offset ?? -1) + p.offset;
+        const want = Buffer.from(v.expected.subarray(from, from + p.length));
+        expect(Buffer.from(await s.read(p)).equals(want), `segment ${String(i)}`).toBe(true);
+      }
+    };
+    // Through to the end, back to the start, and to the middle.
+    for (const i of [...bodies.keys(), 0, 1, 2, 10, 11, 0]) {
+      await play(i);
+      // A deletion may still be under way.
+      for (let k = 0; k < 200 && (await onDisk()) > maxSpoolBytes; k++) await sleep(10);
+      expect(await onDisk(), `after segment ${String(i)}`).toBeLessThanOrEqual(maxSpoolBytes);
+    }
+    expect(s.failed).toBe(false);
+    const asked = fetcher.asked.filter((x) => x === v.segmentShas[0]);
+    expect(asked.length).toBeGreaterThan(1);
+    // A keep is handed what is still there, whole.
+    const handed: [string, boolean][] = [];
+    s.keepOnClose(async (spool) => {
+      for (const sha of spool.shas) {
+        const bytes = await spool.read(sha);
+        handed.push([sha, bytes !== null && sha256(bytes) === sha]);
+      }
+    });
+    await s.close();
+    expect(handed.length).toBeGreaterThan(3);
+    expect(handed.every(([, whole]) => whole)).toBe(true);
+    expect(existsSync(dir)).toBe(false);
+  });
+
   it('wireRenditions: highest bandwidth first; what the wire cannot carry is left out', () => {
     const r = (id: string, bandwidth: bigint, resolution?: string): nfx.Rendition => ({
       id,
@@ -468,6 +548,27 @@ describe('NfxRangeServer', () => {
 
     server.unregister(ID);
     expect((await httpGet(link)).status).toBe(404);
+  });
+
+  it('a start that failed is tried again; two at once share one', async () => {
+    let made = 0;
+    const server = new NfxRangeServer({
+      createHttpServer: (onRequest) => {
+        made += 1;
+        return made === 1 ? Promise.reject(new Error('EMFILE')) : nodeHttpServer(onRequest);
+      },
+      randomHex: (n) => randomBytes(n).toString('hex'),
+      logger: silentLogger,
+    });
+    cleanups.push(() => server.close());
+    const failed = await Promise.allSettled([server.listen(), server.listen()]);
+    expect(failed.map((x) => x.status)).toEqual(['rejected', 'rejected']);
+    expect(made).toBe(1);
+    const [port, same] = await Promise.all([server.listen(), server.listen()]);
+    expect(port).toBeGreaterThan(0);
+    expect(same).toBe(port);
+    expect(made).toBe(2);
+    expect((await httpGet(server.register(ID, source()))).status).toBe(200);
   });
 
   it('503 when the first bytes cannot be had; a cut connection when later ones cannot', async () => {

@@ -15,6 +15,10 @@
  * the player, so a mismatch — or a file no source serves — fails the session. A failed session
  * still serves what it spooled; a read of anything else is refused.
  *
+ * The disk: the durations and sizes are the creator's word, so the window ahead has a limit in
+ * bytes too (`MAX_AHEAD_BYTES`), and so has the spool (`MAX_SPOOL_BYTES`). Past it, the segments
+ * farthest from where the player reads are deleted; they are fetched again when it comes back.
+ *
  * `close` refuses every waiting read, closes the fetcher (its fetches and connections) and
  * deletes the spool.
  *
@@ -92,6 +96,10 @@ export const NFX_READ_WAIT_MS = 30_000;
 const MAX_READ_RANGES = 64;
 /** Segments past the one being read that are always fetched, whatever `prefetchSeconds` says. */
 const MIN_AHEAD_SEGMENTS = 2;
+/** The most fetched ahead, whatever `prefetchSeconds` says: two minutes at 35 Mbit/s. */
+export const MAX_AHEAD_BYTES = 512 * 1024 * 1024;
+/** The most one session keeps on the disk: over an hour of 1080p. */
+export const MAX_SPOOL_BYTES = 4 * 1024 * 1024 * 1024;
 
 export interface NfxWatchSessionOptions {
   readonly video: nfx.VideoAddr;
@@ -116,9 +124,11 @@ export interface NfxWatchSessionOptions {
   /** This session's spool directory (created on the first write, deleted by `close`). */
   readonly dir: string;
   readonly logger: Logger;
-  /** Tests: `NFX_READ_WAIT_MS`, `NFX_FETCH_CONCURRENCY`. */
+  /** Tests: `NFX_READ_WAIT_MS`, `NFX_FETCH_CONCURRENCY`, `MAX_AHEAD_BYTES`, `MAX_SPOOL_BYTES`. */
   readonly waitMs?: number;
   readonly concurrency?: number;
+  readonly maxAheadBytes?: number;
+  readonly maxSpoolBytes?: number;
 }
 
 export interface NfxWatchOpened {
@@ -183,6 +193,8 @@ export class NfxWatchSession {
   private readonly o: NfxWatchSessionOptions;
   private readonly waitMs: number;
   private readonly concurrency: number;
+  private readonly maxAheadBytes: number;
+  private readonly maxSpoolBytes: number;
   private state: 'idle' | 'opening' | 'open' | 'failed' | 'closed' = 'idle';
   private plan: media.NfxPlayPlan | null = null;
   private segments: SegmentState[] = [];
@@ -197,8 +209,12 @@ export class NfxWatchSession {
   private readonly fetching = new Map<string, Promise<Uint8Array>>();
   /** Spool writes by sha; `close` waits for them before deleting the directory. */
   private readonly spooled = new Map<string, Promise<void>>();
-  /** The spool writes that completed: the files a keep may take. */
-  private readonly written = new Set<string>();
+  /** The spool writes that completed, with their sizes: the files a keep may take. */
+  private readonly written = new Map<string, number>();
+  /** Files being deleted to make room, by sha: a new write of the same one waits for it. */
+  private readonly dropping = new Map<string, Promise<void>>();
+  /** Bytes in the spool, the writes under way included. */
+  private spoolBytes = 0;
   private dirReady: Promise<void> | null = null;
   /** NFX-18: set once `open` answered. */
   private kept: NfxWatchKeepable | null = null;
@@ -220,6 +236,8 @@ export class NfxWatchSession {
     this.o = o;
     this.waitMs = o.waitMs ?? NFX_READ_WAIT_MS;
     this.concurrency = o.concurrency ?? NFX_FETCH_CONCURRENCY;
+    this.maxAheadBytes = o.maxAheadBytes ?? MAX_AHEAD_BYTES;
+    this.maxSpoolBytes = o.maxSpoolBytes ?? MAX_SPOOL_BYTES;
   }
 
   /** A segment did not match the plan, or no source served one: what is not spooled is lost. */
@@ -428,7 +446,7 @@ export class NfxWatchSession {
       this.rejectWaiters(new Error('nfx: the session closed'));
       await this.o.fetcher.close().catch(() => undefined);
       // A write that started before the close lands first, so nothing is left behind.
-      await Promise.allSettled([...this.spooled.values()]);
+      await Promise.allSettled([...this.spooled.values(), ...this.dropping.values()]);
       await this.handSpoolOver();
       try {
         await this.o.rmTree(this.o.dir);
@@ -445,7 +463,7 @@ export class NfxWatchSession {
     this.handOver = null;
     if (take === null) return;
     try {
-      await take({ shas: [...this.written], read: (sha) => this.readSpooled(sha) });
+      await take({ shas: [...this.written.keys()], read: (sha) => this.readSpooled(sha) });
     } catch (err) {
       this.o.logger.warn('nfx: a play spool could not be handed to its keep', { error: err });
     }
@@ -548,12 +566,24 @@ export class NfxWatchSession {
   /** A segment a read waits for; else the next pending one from the cursor, within the window. */
   private nextSegment(): number | undefined {
     for (const i of this.wanted) if (this.segments[i] === 'pending') return i;
-    const n = this.segments.length;
-    const limit = (this.startsMs[this.cursor] ?? 0) + this.o.prefetchSeconds * 1000;
-    let end = Math.min(n, this.cursor + 1 + MIN_AHEAD_SEGMENTS);
-    while (end < n && (this.startsMs[end] ?? Infinity) < limit) end++;
+    const end = this.windowEnd();
     for (let i = this.cursor; i < end; i++) if (this.segments[i] === 'pending') return i;
     return undefined;
+  }
+
+  /** Where the window from the cursor ends: `prefetchSeconds` of media, `maxAheadBytes` at most. */
+  private windowEnd(): number {
+    const segments = this.plan?.segments ?? [];
+    const limit = (this.startsMs[this.cursor] ?? 0) + this.o.prefetchSeconds * 1000;
+    const always = this.cursor + 1 + MIN_AHEAD_SEGMENTS;
+    let bytes = 0;
+    let end = this.cursor;
+    for (; end < segments.length; end++) {
+      bytes += segments[end]?.size ?? 0;
+      if (end < always) continue;
+      if ((this.startsMs[end] ?? Infinity) >= limit || bytes > this.maxAheadBytes) break;
+    }
+    return end;
   }
 
   private async fetchSegment(i: number): Promise<void> {
@@ -592,15 +622,55 @@ export class NfxWatchSession {
   private spool(sha: string, bytes: Uint8Array): Promise<void> {
     let p = this.spooled.get(sha);
     if (p === undefined) {
+      this.makeRoom(bytes.byteLength);
+      this.spoolBytes += bytes.byteLength;
       this.dirReady ??= this.o.fs.mkdir(this.o.dir, { recursive: true });
-      p = this.dirReady
+      p = Promise.all([this.dirReady, this.dropping.get(sha)])
         .then(() => this.o.fs.writeFile(this.o.fs.join(this.o.dir, sha), bytes))
         .then(() => {
-          this.written.add(sha);
+          this.written.set(sha, bytes.byteLength);
         });
       this.spooled.set(sha, p);
     }
     return p;
+  }
+
+  /**
+   * Deletes segments until `bytes` more fit in the spool: the farthest from the cursor first, and
+   * none of the window from the segment before it on, which the player reads or is about to.
+   */
+  private makeRoom(bytes: number): void {
+    if (this.plan === null || this.spoolBytes + bytes <= this.maxSpoolBytes) return;
+    const segments = this.plan.segments;
+    const from = Math.max(0, this.cursor - 1);
+    const to = this.windowEnd();
+    const near = new Set(segments.slice(from, to).map((s) => s.sha256));
+    let first = 0;
+    let last = segments.length - 1;
+    while (this.spoolBytes + bytes > this.maxSpoolBytes && (first < from || last >= to)) {
+      const i = first < from && (last < to || from - first >= last - to) ? first++ : last--;
+      const sha = segments[i]?.sha256;
+      if (sha !== undefined && this.segments[i] === 'ready' && !near.has(sha)) this.drop(sha);
+    }
+  }
+
+  /** Deletes a segment's file: every segment that is this file is to be fetched again. */
+  private drop(sha: string): void {
+    const size = this.written.get(sha);
+    if (size === undefined) return;
+    this.written.delete(sha);
+    this.spooled.delete(sha);
+    this.spoolBytes -= size;
+    this.plan?.segments.forEach((s, i) => {
+      if (s.sha256 === sha && this.segments[i] === 'ready') this.segments[i] = 'pending';
+    });
+    const gone = this.o.fs
+      .unlink(this.o.fs.join(this.o.dir, sha))
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.dropping.get(sha) === gone) this.dropping.delete(sha);
+      });
+    this.dropping.set(sha, gone);
   }
 
   private fail(reason: string): void {

@@ -12,6 +12,17 @@ import { decodeUtf8, isLowerHex, rustTrim, sha256Hex, utf8 } from './util.js';
 /** Rendition id reserved for the metadata collection (NFX-03 §4, NFX-06 §2). */
 export const RESERVED_RENDITION_ID = 'meta';
 
+/*
+ * This reader's own bounds (NFX-05 has none). A hash list and its playlists are the creator's
+ * bytes, and whoever reads them (the app's media worker) has one thread for everything.
+ */
+/** Renditions in one hash list; every fetcher looks for a file in each of them. */
+export const MAX_RENDITIONS = 64;
+/** Segments in one playlist: what one `sidx` can index, 36 hours of 2 s segments. */
+export const MAX_PLAYLIST_SEGMENTS = 65_535;
+/** One playlist, in bytes: far above `MAX_PLAYLIST_SEGMENTS` lines with their tags. */
+export const MAX_PLAYLIST_BYTES = 16 * 1024 * 1024;
+
 export const ROLES = [
   'playlist-master',
   'playlist',
@@ -177,8 +188,18 @@ export function renditionMembers(
   list: HashList,
   playlistBytes: Uint8Array,
 ): NfxResult<RenditionFiles> {
+  if (playlistBytes.length > MAX_PLAYLIST_BYTES)
+    return fail('playlist', `over ${String(MAX_PLAYLIST_BYTES)} bytes`);
   const text = decodeUtf8(playlistBytes);
   if (text === undefined) return fail('playlist', 'not UTF-8');
+  // Once for the playlist, not a search of the whole list per line (`resolveContentName`), which
+  // for a long list and a long playlist takes hours. As there, a hash's first entry counts.
+  const bySha = new Map<string, FileEntry>();
+  for (const f of list.files) if (!bySha.has(f.sha256)) bySha.set(f.sha256, f);
+  const resolve = (contentName: string): FileEntry | undefined => {
+    const hash = contentHash(contentName);
+    return hash === undefined ? undefined : bySha.get(hash);
+  };
   let init: FileEntry | undefined;
   const segments: FileEntry[] = [];
   for (const line of lines(text)) {
@@ -188,16 +209,18 @@ export function renditionMembers(
       const [uri, extra] = uris.value;
       if (uri === undefined || extra !== undefined)
         return fail('playlist', '#EXT-X-MAP must carry one URI');
-      const f = resolveContentName(list, uri);
+      const f = resolve(uri);
       if (f?.role !== 'init')
         return fail('playlist', `EXT-X-MAP ${JSON.stringify(uri)} is not a listed init`);
       if (init !== undefined) return fail('playlist', 'more than one EXT-X-MAP');
       init = f;
     } else if (!line.startsWith('#') && rustTrim(line) !== '') {
       // As `checkPlaylist` and nfx-node read it: the line is the name, untrimmed.
-      const f = resolveContentName(list, line);
+      const f = resolve(line);
       if (f?.role !== 'segment')
         return fail('playlist', `${JSON.stringify(line)} is not a listed segment`);
+      if (segments.length === MAX_PLAYLIST_SEGMENTS)
+        return fail('playlist', `more than ${String(MAX_PLAYLIST_SEGMENTS)} segments`);
       segments.push(f);
     }
   }
@@ -247,6 +270,8 @@ function check(list: HashList, video: VideoAddr, segs: bigint): string | undefin
     if (f.durMs === 0n) return '`dur_ms` must be >= 1';
   }
   if (list.renditions.length === 0) return '`renditions` is empty';
+  if (list.renditions.length > MAX_RENDITIONS)
+    return `more than ${String(MAX_RENDITIONS)} renditions`;
   // Names are unique by now. A map, not a `find` per rendition: a 16 MiB list could hold
   // ~10^5 of each, and that product would stall the worker.
   const playlistFiles = new Map(
@@ -386,16 +411,18 @@ function optional<T>(
 /**
  * Rust's `str::lines` then `trim_end_matches('\r')`: split on `\n`, no final empty line. The
  * trim is a loop, not `/\r+$/`, which backtracks quadratically on a long run of `\r` that is
- * not at the end of the line (a playlist is the creator's bytes).
+ * not at the end of the line (a playlist is the creator's bytes). One line at a time: a file of
+ * newlines only is millions of them.
  */
-function lines(text: string): string[] {
-  const out = text.split('\n');
-  if (out[out.length - 1] === '') out.pop();
-  return out.map((line) => {
-    let end = line.length;
-    while (end > 0 && line.charCodeAt(end - 1) === 0x0d) end--;
-    return line.slice(0, end);
-  });
+function* lines(text: string): Generator<string, void, undefined> {
+  for (let at = 0; at < text.length;) {
+    const lf = text.indexOf('\n', at);
+    const next = lf < 0 ? text.length : lf;
+    let end = next;
+    while (end > at && text.charCodeAt(end - 1) === 0x0d) end--;
+    yield text.slice(at, end);
+    at = next + 1;
+  }
 }
 
 function pretty(open: string, items: readonly string[], close: string, indent: number): string {

@@ -15,8 +15,14 @@
  * - **A small cache:** what arrived stays for `NFX_BEACON_KEEP_S` after its `created_at` (a beacon
  *   lives at most 120 s), so a second rendition or a retry needs no new wait. Bounded: at most
  *   `MAX_BEACON_VIDEOS` videos and `MAX_BEACONS_PER_VIDEO` beacons each, the oldest dropped first.
- * - Events come verified (`NostrClient.subscribe`); a reader still parses each beacon (signature,
- *   TTL, the address) before anything is dialled.
+ * - **One beacon per seeder, its newest** (NFX-03 §2), so one key cannot take every place.
+ * - **Its age counts from its arrival when it is dated later.** NFX-03 §1 accepts dates up to
+ *   15 minutes ahead, and the sender writes them: by the date alone, one handful of beacons would
+ *   stay first, and keep every honest one out, for that long.
+ * - **Anybody can send beacons:** one over `MAX_BEACON_BYTES` (which NFX-04's own relays refuse,
+ *   and others may not) is dropped, and so is what a relay sends past `MAX_BEACONS_PER_S`. The
+ *   rest are parsed as they arrive (`parseBeacon`, which remembers what it read of an event): what
+ *   is no valid beacon takes no place, and Play does not have to read them all at once.
  * - **One subscription per relay, reopened when it closes** (ADR 0026, 2026-11-26): a relay that
  *   cannot be reached, or drops the connection, is asked again after `NFX_BEACON_RETRY_MS`,
  *   doubling up to `NFX_BEACON_RETRY_MAX_MS`, while the video is watched. Before, one subscription
@@ -34,7 +40,7 @@ import type {
   RelayUrl,
   UnixSeconds,
 } from '../contracts/index.js';
-import { beaconFilter } from '../nfx/beacon.js';
+import { beaconFilter, parseBeacon } from '../nfx/beacon.js';
 
 /** One republish interval (NFX-03 §3: TTL/2, TTL ≤ 120 s) and a little slack. */
 export const NFX_BEACON_WAIT_MS = 62_000;
@@ -44,6 +50,10 @@ export const NFX_BEACON_WARM_MS = 90_000;
 export const NFX_BEACON_KEEP_S = 120;
 export const MAX_BEACON_VIDEOS = 16;
 export const MAX_BEACONS_PER_VIDEO = 64;
+/** NFX-04 §2: the size of a beacon event. Here a bound on its content alone. */
+export const MAX_BEACON_BYTES = 16 * 1024;
+/** Beacons read per relay and second for one video; the rest are dropped unread. */
+export const MAX_BEACONS_PER_S = 10;
 /** The first wait before a closed relay's subscription is opened again; it doubles each time. */
 export const NFX_BEACON_RETRY_MS = 1_000;
 export const NFX_BEACON_RETRY_MAX_MS = 30_000;
@@ -77,9 +87,16 @@ interface Waiter {
   timer: unknown;
 }
 
+interface Heard {
+  readonly event: NostrEvent;
+  /** When its age counts from: its date, or its arrival (unix seconds) when it is dated later. */
+  readonly at: number;
+}
+
 interface Watched {
   readonly relaysKey: string;
-  readonly events: Map<string, NostrEvent>;
+  /** The newest beacon of each seeder, by its key. */
+  readonly events: Map<string, Heard>;
   readonly waiters: Set<Waiter>;
   unsubscribe: (() => void) | null;
   /** When (ms, the timers' clock) the subscription may close if nobody waits. */
@@ -106,7 +123,7 @@ export class NfxBeaconWatch {
     this.timers = d.timers ?? runtimeTimers;
   }
 
-  /** The live beacons seen for `video`, newest first. */
+  /** The live beacons seen for `video`, one per seeder, newest first. */
   seen(video: NfxVideo): NostrEvent[] {
     const w = this.videos.get(video.id);
     return w === undefined ? [] : this.live(w);
@@ -203,12 +220,19 @@ export class NfxBeaconWatch {
       let heard = false;
       // An object, not a `let`: the close may be reported before `subscribe` returns.
       const ended = { closed: false };
+      const lately = { second: 0, events: 0 };
       const un = this.d.subscribe(
         filter,
         [relay],
         (ev) => {
           heard = true;
-          this.add(w, ev);
+          const second = this.d.now();
+          if (second !== lately.second) {
+            lately.second = second;
+            lately.events = 0;
+          }
+          lately.events += 1;
+          if (lately.events <= MAX_BEACONS_PER_S) this.add(w, ev);
         },
         () => {
           if (ended.closed || stopped || this.closed) return;
@@ -244,26 +268,30 @@ export class NfxBeaconWatch {
   }
 
   private add(w: Watched, ev: NostrEvent): void {
-    if (this.closed || w.events.has(ev.id)) return;
-    w.events.set(ev.id, ev);
+    if (this.closed || ev.content.length > MAX_BEACON_BYTES) return;
+    const had = w.events.get(ev.pubkey);
+    if (had !== undefined && had.event.created_at >= ev.created_at) return;
+    const now = this.d.now();
+    if (!parseBeacon(ev, now).ok) return;
+    w.events.set(ev.pubkey, { event: ev, at: Math.min(ev.created_at, now) });
     if (w.events.size > MAX_BEACONS_PER_VIDEO) {
-      const oldest = [...w.events.values()].sort((a, b) => a.created_at - b.created_at)[0];
-      if (oldest !== undefined) w.events.delete(oldest.id);
+      const oldest = [...w.events].sort(([, a], [, b]) => a.at - b.at)[0];
+      if (oldest !== undefined) w.events.delete(oldest[0]);
     }
-    const now = this.live(w);
+    const live = this.live(w);
     for (const waiter of [...w.waiters]) {
-      if (!waiter.usable(now)) continue;
+      if (!waiter.usable(live)) continue;
       this.timers.clearTimeout(waiter.timer);
       w.waiters.delete(waiter);
-      waiter.resolve(now);
+      waiter.resolve(live);
     }
   }
 
   /** Newest first, without the ones past `NFX_BEACON_KEEP_S` (dropped from the cache too). */
   private live(w: Watched): NostrEvent[] {
     const cutoff = this.d.now() - NFX_BEACON_KEEP_S;
-    for (const [id, ev] of w.events) if (ev.created_at < cutoff) w.events.delete(id);
-    return [...w.events.values()].sort((a, b) => b.created_at - a.created_at);
+    for (const [seeder, h] of w.events) if (h.at < cutoff) w.events.delete(seeder);
+    return [...w.events.values()].sort((a, b) => b.at - a.at).map((h) => h.event);
   }
 
   private keepOpen(w: Watched, ms: number): void {
