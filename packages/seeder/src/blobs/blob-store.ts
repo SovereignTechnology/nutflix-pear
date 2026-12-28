@@ -462,10 +462,14 @@ export class BlobStore {
    * could not be cleared. Saving it is all that is left to do, and takes no more room.
    */
   private async saveLeftBehind(e: CasEntry): Promise<void> {
-    if (this.opts.index.isSaved(e)) return;
+    const { index } = this.opts;
+    // A save that still waits may have been asked for while a removal had taken the entry out, and
+    // would write the file without it. Those asked for from now on name it: nobody else has a turn.
+    await index.flushed();
+    if (index.isSaved(e)) return;
     this.assertOpen();
-    this.opts.index.restore(e);
-    await this.opts.index.saved();
+    index.restore(e);
+    await index.saved();
   }
 
   /** Rejects only if the blocks are still there. */
