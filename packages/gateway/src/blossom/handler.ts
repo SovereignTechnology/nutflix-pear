@@ -492,16 +492,6 @@ export class BlossomHandler {
     };
   }
 
-  /**
-   * Store the checked bytes of an upload or a mirror. Whoever is named as an owner of a blob that
-   * takes no room owned it before it was removed (a stop can come before the gateway hears of a
-   * removal): it does not come back to them with somebody else's upload.
-   */
-  private putSpooled(sha: Sha256Hex, file: string, mime: string): ReturnType<Seeder['putFile']> {
-    if (this.seeder.blobBytes(sha) === 0) this.owners.remove(sha);
-    return this.seeder.putFile(file, { mime });
-  }
-
   private spoolPath(): string {
     return path.join(this.spoolDir, `up-${String(this.now())}-${String(++this.spoolSeq)}.part`);
   }
@@ -681,7 +671,7 @@ export class BlossomHandler {
         fail(res, 507, 'insufficient storage');
         return;
       }
-      const r = await this.putSpooled(sha, tmp, mime);
+      const r = await this.seeder.putFile(tmp, { mime });
       if (!r.ok) {
         switch (r.error.code) {
           case 'disk-cap':
@@ -843,7 +833,7 @@ export class BlossomHandler {
         fail(res, 507, 'insufficient storage');
         return;
       }
-      const r = await this.putSpooled(sha, tmp, mime);
+      const r = await this.seeder.putFile(tmp, { mime });
       if (!r.ok) {
         fail(res, r.error.code === 'disk-cap' ? 507 : 500, 'storage error');
         return;

@@ -419,9 +419,12 @@ export class BlobStore {
    * they are cleared, or if clearing them fails and the entry cannot be saved again either.
    */
   async remove(sha256: string): Promise<boolean> {
-    return this.inTurn(sha256.toLowerCase(), async () => {
-      const e = this.opts.index.get(sha256);
-      if (!e) return false;
+    const sha = sha256.toLowerCase();
+    // The blob that is there now, not one of the same bytes that is put while this waits its turn.
+    const e = this.opts.index.get(sha) ?? this.leaving.get(sha);
+    if (!e) return false;
+    return this.inTurn(sha, async () => {
+      if (this.opts.index.get(sha) !== e) return false;
       this.assertOpen();
       await this.drop(e);
       this.log.info('blob removed', { sha256: e.sha256, size: e.size });
