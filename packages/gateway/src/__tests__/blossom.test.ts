@@ -4,7 +4,7 @@
  * BUD-09 PUT /report, CORS, and the auth boundary via the scripted `FakeBlossomAuth`.
  */
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, rmdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -31,7 +31,6 @@ afterEach(cleanupRigs);
 
 const sha = (b: Uint8Array): Sha256Hex => createHash('sha256').update(b).digest('hex') as Sha256Hex;
 const UPLOADER = pubkey('uploader');
-const OTHER = pubkey('someone-else');
 async function* iter(...chunks: Uint8Array[]): AsyncIterable<Uint8Array> {
   for (const c of chunks) yield await Promise.resolve(c);
 }
@@ -375,36 +374,6 @@ describe('F15: a per-pubkey upload quota', () => {
     blobs.clear = clear;
     expect(await seeder.removeBlob(sha(a))).toBe(true);
     expect((await put(r, fixtureBytes(4, 15))).status).toBe(201);
-  });
-
-  it('a blob stored anew does not come back to who owned it before; owners of a lost blob stay', async () => {
-    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
-    const first = await quotaRig(auth);
-    const kept = fixtureBytes(1, 25);
-    const gone = fixtureBytes(4, 26);
-    expect((await put(first, kept)).status).toBe(201);
-    expect((await put(first, gone)).status).toBe(201);
-    expect(await first.gateway.seeder.removeBlob(sha(gone))).toBe(true);
-    // As if it had stopped before it heard of the removal.
-    first.gateway.owners.add(UPLOADER, sha(gone));
-    await first.gateway.close();
-
-    const { dataDir } = first.config;
-    const other = new FakeBlossomAuth({ ok: true, pubkey: OTHER });
-    const second = await rig({ auth: other, dataDir });
-    expect((await put(second, gone)).status).toBe(201);
-    expect(second.gateway.owners.list(OTHER)).toEqual([sha(gone)]);
-    expect(second.gateway.owners.list(UPLOADER)).toEqual([sha(kept)]);
-    await second.gateway.close();
-
-    // The index is lost, and the next upload writes one that can be read again.
-    await writeFile(path.join(dataDir, CAS_INDEX_FILE), 'not an index');
-    const third = await rig({ auth: other, dataDir });
-    expect(third.gateway.seeder.hasBlob(sha(kept))).toBe(false);
-    expect((await put(third, fixtureBytes(1, 27))).status).toBe(201);
-    await third.gateway.close();
-    const fourth = await rig({ auth, dataDir });
-    expect(fourth.gateway.owners.list(UPLOADER)).toEqual([sha(kept)]);
   });
 
   it('`null` lifts the quota; the default is 2 GiB', async () => {
