@@ -12,12 +12,21 @@
  *   storyboard <url> <cols> <rows> <intervalSec> [sha]
  *   block_size <bytes>          top-level tag, only when not the 64 KiB default
  */
-import type { NostrTag, Rendition, UnixSeconds, VideoManifest } from '../contracts/index.js';
+import type {
+  NostrEvent,
+  NostrEventId,
+  NostrPubkey,
+  NostrTag,
+  Rendition,
+  UnixSeconds,
+  VideoManifest,
+} from '../contracts/index.js';
 import { DEFAULT_BLOCK_SIZE, MAX_IMAGE_BYTES, MAX_MIN_PAY_SATS } from '../contracts/index.js';
 import type { EventDraft } from '../nostr/types.js';
 import { decodeHyperUrl, encodeHyperUrl } from './hyper-url.js';
 import type { ImetaEntry } from './imeta.js';
 import { serializeImetaTag } from './imeta.js';
+import { parseVideoEvent } from './parse.js';
 
 /** Everything a creator decides; `id`/`author`/`event` come from signing. */
 export type VideoManifestInput = Omit<VideoManifest, 'id' | 'author' | 'event'>;
@@ -89,12 +98,18 @@ export function buildVideoEvent(
     tags.push(['block_size', String(input.price.blockSize)]);
   if (opts.alt !== undefined) tags.push(['alt', opts.alt]);
 
-  return {
+  const draft: EventDraft = {
     kind: input.kind,
     created_at: opts.createdAt ?? input.publishedAt,
     tags,
     content: input.description,
   };
+  // Never publish what our own reader refuses: nobody could open that video.
+  const unsigned = { id: '' as NostrEventId, pubkey: '' as NostrPubkey, sig: '' };
+  const read = parseVideoEvent({ ...draft, ...unsigned } satisfies NostrEvent);
+  if (!read.ok)
+    throw new ManifestBuildError(`readers would refuse it: ${JSON.stringify(read.error)}`);
+  return draft;
 }
 
 export function renditionToImeta(r: Rendition): NostrTag {
