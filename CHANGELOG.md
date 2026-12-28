@@ -80,6 +80,12 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   only the private liked list cannot be read; an unlike, or a dislike in its place, then says
   that it is not done.
 - **A subscription kept private stays private** when another channel is added or removed.
+- **"Open in wallet" no longer stops the video.** A link that opens another app ended the playing
+  video, and the wallet balance and an upload's progress on the page stood still from then on.
+- **A quality that cannot be opened leaves the video playing.** It was paused before the new
+  quality was tried, and stayed paused when nobody was seeding that one.
+- **A free video left before it started is closed.** Each one kept a place until a restart, and
+  with four of them no free video played.
 
 ### Security
 
