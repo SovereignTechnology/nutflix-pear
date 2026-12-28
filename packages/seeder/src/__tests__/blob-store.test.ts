@@ -753,6 +753,25 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
     expect(Buffer.from((await store.get(r.entry.sha256))!)).toEqual(Buffer.from(first));
   });
 
+  it('a put that finds its blob here does not wait for the save of another one', async () => {
+    const disk = await reopenedOnHeldDisk();
+    const [first, second] = [pattern(3, 7), pattern(2, 5)];
+    const r = await store.putBytes(first);
+    if (!r.ok) throw new Error('put failed');
+    disk.held = true;
+    const other = store.putBytes(second);
+    await vi.waitFor(() => {
+      expect(index.has(sha256(second))).toBe(true);
+    });
+
+    // Answered while that save still waits: it names the first blob as well.
+    const again = await Promise.race([store.putBytes(first), other]);
+
+    expect(again).toEqual({ ok: true, entry: r.entry, deduplicated: true });
+    await disk.answer(1, true);
+    expect((await other).ok).toBe(true);
+  });
+
   it('a blob that only a failed put left behind is not one that is stored', async () => {
     const disk = await reopenedOnDisk();
     const data = pattern(3, 7);
