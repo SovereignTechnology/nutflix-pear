@@ -186,8 +186,15 @@ export class BlobStore {
   private readonly writing = new Set<BlobWriteStream>();
   private readonly log: Logger;
   private closed = false;
+  /** Rejects when the store closes: for a wait that leaves nothing to clear. */
+  private readonly closing: Promise<never>;
+  private stopWaits: (reason: Error) => void = () => undefined;
 
   constructor(private readonly opts: BlobStoreOptions) {
+    this.closing = new Promise<never>((_, reject) => {
+      this.stopWaits = reject;
+    });
+    this.closing.catch(() => undefined);
     this.store = new GatedCorestore(opts.storageDir, (discoveryKey) =>
       this.servedCore(discoveryKey),
     );
@@ -464,13 +471,19 @@ export class BlobStore {
 
   /**
    * An entry that is not in the index file: a put or a removal of it failed half-way, and its blocks
-   * could not be cleared. Saving it is all that is left to do, and takes no more room.
+   * could not be cleared. Or one that a save asked for during that removal, and waiting since, is
+   * about to take out. Saving it is all that is left to do, and takes no more room.
    */
   private async saveLeftBehind(e: CasEntry): Promise<void> {
-    if (this.opts.index.isSaved(e)) return;
+    const { index } = this.opts;
+    // Not for a save of other blobs: that one names it too, and can take for ever.
+    if (index.staysSaved(e)) return;
     this.assertOpen();
-    this.opts.index.restore(e);
-    await this.opts.index.saved();
+    index.restore(e);
+    await Promise.race([index.flushed(), this.closing]);
+    // This save can fail after the one before it has named the entry: then nothing is missing.
+    if (!index.staysSaved(e))
+      throw index.lastPersistError ?? new Error('the index file does not name the blob');
   }
 
   /** Rejects only if the blocks are still there. */
@@ -498,6 +511,7 @@ export class BlobStore {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.stopWaits(new Error(CLOSED));
     for (const ws of this.writing) ws.destroy(new Error(CLOSED));
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = await Promise.race([
@@ -617,15 +631,37 @@ export class BlobStore {
     } catch (err) {
       reservation.release();
       // Stored already, but not saved in the index.
-      if (entry !== null)
-        await this.drop(entry).catch((error: unknown) => {
-          this.log.error('blocks of a blob that was not saved were not cleared', {
-            sha256: sha,
-            error,
-          });
+      if (entry !== null && (await this.keptAnyway(entry))) {
+        this.log.warn('blob stored, after a save of the index had failed', {
+          sha256: sha,
+          error: err,
         });
+        return { ok: true, entry, deduplicated: false };
+      }
       this.log.error('blob write failed', { sha256: sha, error: err });
       return writeFailed(err);
+    }
+  }
+
+  /**
+   * Undo a put that could not save its entry. True if the blob is stored for good all the same: it
+   * could not be taken back, and the index file names it, by a save of another put or by the one
+   * that puts the entry back. Then the put has worked, and its caller has to know: the blob is
+   * served, counted, and belongs to somebody.
+   */
+  private async keptAnyway(e: CasEntry): Promise<boolean> {
+    const { index } = this.opts;
+    try {
+      await this.drop(e);
+      return false;
+    } catch (error) {
+      await index.flushed();
+      if (index.staysSaved(e)) return true;
+      this.log.error('blocks of a blob that was not saved were not cleared', {
+        sha256: e.sha256,
+        error,
+      });
+      return false;
     }
   }
 

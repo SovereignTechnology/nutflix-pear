@@ -304,6 +304,20 @@ describe('Home — infinite scroll', () => {
     }
   });
 
+  it('an empty page with more behind it is not shown as an empty feed', async () => {
+    const base = adapterWith();
+    const adapter = withFeed(base, (q) =>
+      q.cursor === undefined ? Promise.resolve({ items: [], next: '0' }) : base.feed(q),
+    );
+    const { r } = mount(adapter, { tab: 'trending', pageSize: 4 });
+    keep(r);
+    await flush();
+    expect(r.all('.nf-state--empty')).toHaveLength(0);
+    click(r.all('button').find((b) => b.textContent === 'Load more')!);
+    await flush();
+    expect(r.all('.nf-home__grid .nf-card')).toHaveLength(4);
+  });
+
   it('reports a failed next page inline with Retry and keeps the loaded cards', async () => {
     const base = adapterWith();
     let fail = true;
