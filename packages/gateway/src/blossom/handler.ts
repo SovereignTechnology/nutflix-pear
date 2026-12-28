@@ -203,6 +203,12 @@ function mimeOf(raw: string | undefined, allowed: readonly string[] | null): str
   return mime;
 }
 
+/** An upload whose pubkey is known, and what it will take of that pubkey's quota. */
+interface InFlight {
+  readonly sha: string;
+  readonly bytes: number;
+}
+
 export class BlossomHandler {
   private readonly seeder: Seeder;
   private readonly auth: BlossomAuth | null;
@@ -441,37 +447,48 @@ export class BlossomHandler {
 
   // ------------------------------------------------------------------ BUD-02 / BUD-06
 
-  /** F15: bytes of uploads in flight, per pubkey (two at once cannot both slip under the quota). */
-  private readonly reserved = new Map<string, number>();
+  /** F15: uploads in flight, per pubkey (two at once cannot both slip under the quota). */
+  private readonly inFlight = new Map<string, Set<InFlight>>();
 
-  /** Bytes `pubkey` owns now (blobs still stored) plus its uploads in flight. */
+  /**
+   * Bytes `pubkey` owns now (blobs still on the disk) plus its uploads in flight. One whose blob
+   * counts already adds nothing, but takes its place if that blob is removed meanwhile.
+   */
   private usage(pubkey: NostrPubkey): number {
-    let n = this.reserved.get(pubkey) ?? 0;
-    for (const sha of this.owners.list(pubkey)) n += this.seeder.blob(sha)?.size ?? 0;
+    let n = 0;
+    for (const sha of this.owners.list(pubkey)) n += this.seeder.blobBytes(sha);
+    for (const u of this.inFlight.get(pubkey) ?? []) if (!this.counts(pubkey, u.sha)) n += u.bytes;
     return n;
   }
 
   /**
-   * Would `bytes` more (for `sha`, `null` = not known yet) take `pubkey` over its quota? A blob it
-   * already owns costs nothing.
+   * Does `sha` count for `pubkey` already? Only a blob that it owns and that takes room: the owner
+   * index can still name one that is gone, after a stop before the gateway heard of its removal.
+   */
+  private counts(pubkey: NostrPubkey, sha: string): boolean {
+    return this.owners.owns(pubkey, sha) && this.seeder.blobBytes(sha) > 0;
+  }
+
+  /**
+   * Would `bytes` more (for `sha`, `null` = not known yet) take `pubkey` over its quota? A blob that
+   * counts already costs nothing.
    */
   private overQuota(pubkey: NostrPubkey, sha: string | null, bytes: number): boolean {
     const quota = this.cfg.maxBytesPerPubkey;
     if (quota === null) return false;
-    if (sha !== null && this.owners.owns(pubkey, sha)) return false;
+    if (sha !== null && this.counts(pubkey, sha)) return false;
     return this.usage(pubkey) + bytes > quota;
   }
 
-  /** Hold `bytes` of `pubkey`'s quota while an upload runs; the returned function frees them. */
-  private reserve(pubkey: NostrPubkey, bytes: number): () => void {
-    this.reserved.set(pubkey, (this.reserved.get(pubkey) ?? 0) + bytes);
-    let done = false;
+  /** Hold `bytes` of `pubkey`'s quota while an upload of `sha` runs; the returned function frees them. */
+  private reserve(pubkey: NostrPubkey, sha: string, bytes: number): () => void {
+    const uploads = this.inFlight.get(pubkey) ?? new Set<InFlight>();
+    this.inFlight.set(pubkey, uploads);
+    const upload: InFlight = { sha, bytes };
+    uploads.add(upload);
     return () => {
-      if (done) return;
-      done = true;
-      const left = (this.reserved.get(pubkey) ?? 0) - bytes;
-      if (left > 0) this.reserved.set(pubkey, left);
-      else this.reserved.delete(pubkey);
+      uploads.delete(upload);
+      if (uploads.size === 0 && this.inFlight.get(pubkey) === uploads) this.inFlight.delete(pubkey);
     };
   }
 
@@ -515,7 +532,9 @@ export class BlossomHandler {
         return;
       }
     }
-    if (!this.seeder.hasBlob(sha) && this.seeder.diskCap.freeBytes < len) {
+    // Bytes that are on the disk need no more room, also those of a put that could not save its entry:
+    // the upload saves it, if that works again.
+    if (this.seeder.blobBytes(sha) === 0 && this.seeder.diskCap.freeBytes < len) {
       fail(res, 507, 'insufficient storage');
       return;
     }
@@ -567,16 +586,18 @@ export class BlossomHandler {
     if (claimed !== undefined) {
       pubkey = await this.authorize(req, res, 'upload', claimed as Sha256Hex);
       if (pubkey === null) return;
-      // F15: the quota is checked, and the bytes held, before any body byte is accepted.
+      const existing = await this.seeder.storedBlob(claimed);
+      // F15: the quota is checked, and the bytes held, before any body byte is accepted. Nothing
+      // waits between the two, or uploads that come together would all pass the check.
       if (this.overQuota(pubkey, claimed, declared)) {
         fail(res, 413, QUOTA_REASON);
         return;
       }
-      if (this.seeder.diskCap.freeBytes < declared && !this.seeder.hasBlob(claimed)) {
+      if (!existing && this.seeder.diskCap.freeBytes < declared) {
         fail(res, 507, 'insufficient storage');
         return;
       }
-      release = this.reserve(pubkey, declared);
+      release = this.reserve(pubkey, claimed, declared);
     }
     try {
       await this.storeUpload(req, res, { declared, claimed, mime, pubkey });
@@ -597,6 +618,7 @@ export class BlossomHandler {
   ): Promise<void> {
     const { declared, claimed, mime } = o;
     let pubkey = o.pubkey;
+    let release: () => void = () => undefined;
     const tmp = this.spoolPath();
     const spooled = await spoolToFile(req, tmp, {
       maxBytes: this.limits.maxUploadBytes,
@@ -626,12 +648,14 @@ export class BlossomHandler {
           fail(res, 413, QUOTA_REASON);
           return;
         }
+        release = this.reserve(pubkey, sha, spooled.size);
       }
 
       // Dedupe / cap are decided HERE, before `putFile`: the seeder's `putStream` opens
       // its second read stream eagerly and never consumes it on those two early returns,
       // so the spool file must outlive an open it would otherwise race (docs/archive/lanes/L3.md).
-      const existing = this.seeder.blob(sha);
+      // Only a blob that is stored for good: the put of these bytes by somebody else may still fail.
+      const existing = await this.seeder.storedBlob(sha);
       if (existing) {
         this.owners.add(pubkey, sha);
         this.log.info('blob uploaded', {
@@ -680,6 +704,7 @@ export class BlossomHandler {
       });
       json(res, r.deduplicated ? 200 : 201, this.descriptor(r.entry));
     } finally {
+      release();
       await unlink(tmp).catch(() => undefined);
     }
   }
@@ -729,7 +754,7 @@ export class BlossomHandler {
     const pubkey = await this.authorize(req, res, 'mirror', sha);
     if (pubkey === null) return;
 
-    const existing = this.seeder.blob(sha);
+    const existing = await this.seeder.storedBlob(sha);
     if (existing) {
       if (this.overQuota(pubkey, sha, existing.size)) {
         fail(res, 413, QUOTA_REASON);
@@ -765,7 +790,7 @@ export class BlossomHandler {
       fail(res, 413, QUOTA_REASON);
       return;
     }
-    const release = this.reserve(pubkey, hold);
+    const release = this.reserve(pubkey, sha, hold);
     try {
       await this.storeMirror(res, { origin, sha, mime, pubkey, target });
     } finally {
@@ -784,6 +809,7 @@ export class BlossomHandler {
     },
   ): Promise<void> {
     const { origin, sha, mime, pubkey, target } = o;
+    let release: () => void = () => undefined;
     const tmp = this.spoolPath();
     const spooled = await spoolIterableToFile(origin.body, tmp, this.limits.maxUploadBytes);
     if (!spooled.ok) {
@@ -796,9 +822,12 @@ export class BlossomHandler {
         fail(res, 409, 'mirrored blob hash does not match url');
         return;
       }
-      if (origin.contentLength === null && this.overQuota(pubkey, sha, spooled.size)) {
-        fail(res, 413, QUOTA_REASON);
-        return;
+      if (origin.contentLength === null) {
+        if (this.overQuota(pubkey, sha, spooled.size)) {
+          fail(res, 413, QUOTA_REASON);
+          return;
+        }
+        release = this.reserve(pubkey, sha, spooled.size);
       }
       if (this.seeder.diskCap.freeBytes < spooled.size) {
         fail(res, 507, 'insufficient storage');
@@ -818,6 +847,7 @@ export class BlossomHandler {
       });
       json(res, r.deduplicated ? 200 : 201, this.descriptor(r.entry));
     } finally {
+      release();
       await unlink(tmp).catch(() => undefined);
     }
   }
