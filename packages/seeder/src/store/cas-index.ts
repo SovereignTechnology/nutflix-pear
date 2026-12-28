@@ -80,6 +80,8 @@ export class CasIndex {
   private writeChain: Promise<void> = Promise.resolve();
   /** The entries that are in the file. */
   private inFile: ReadonlySet<CasEntry> = new Set();
+  /** The entries that each save still under way or waiting will leave in the file. */
+  private readonly waiting = new Set<ReadonlySet<CasEntry>>();
   private loaded = false;
   corruptOnLoad = false;
   lastPersistError: Error | null = null;
@@ -145,6 +147,11 @@ export class CasIndex {
     return this.inFile.has(entry);
   }
 
+  /** Whether this entry is in the file, and no save that still waits will take it out. */
+  staysSaved(entry: CasEntry): boolean {
+    return this.isSaved(entry) && [...this.waiting].every((names) => names.has(entry));
+  }
+
   entries(): readonly CasEntry[] {
     return [...this.map.values()];
   }
@@ -172,14 +179,17 @@ export class CasIndex {
 
   private persist(): void {
     const snapshot: CasFile = { version: 1, entries: this.entries() };
+    const names: ReadonlySet<CasEntry> = new Set(snapshot.entries);
+    this.waiting.add(names);
     this.writeChain = this.writeChain
       .then(() => this.store.save(snapshot))
       .then(() => {
         this.lastPersistError = null;
-        this.inFile = new Set(snapshot.entries);
+        this.inFile = names;
       })
       .catch((err: unknown) => {
         this.lastPersistError = err instanceof Error ? err : new Error(String(err));
-      });
+      })
+      .finally(() => this.waiting.delete(names));
   }
 }

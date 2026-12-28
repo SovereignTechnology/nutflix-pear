@@ -459,14 +459,13 @@ export class BlobStore {
 
   /**
    * An entry that is not in the index file: a put or a removal of it failed half-way, and its blocks
-   * could not be cleared. Saving it is all that is left to do, and takes no more room.
+   * could not be cleared. Or one that a save asked for during that removal, and waiting since, is
+   * about to take out. Saving it is all that is left to do, and takes no more room.
    */
   private async saveLeftBehind(e: CasEntry): Promise<void> {
     const { index } = this.opts;
-    // A save that still waits may have been asked for while a removal had taken the entry out, and
-    // would write the file without it. Those asked for from now on name it: nobody else has a turn.
-    await index.flushed();
-    if (index.isSaved(e)) return;
+    // Not for a save of other blobs: that one names it too, and can take for ever.
+    if (index.staysSaved(e)) return;
     this.assertOpen();
     index.restore(e);
     await index.saved();
