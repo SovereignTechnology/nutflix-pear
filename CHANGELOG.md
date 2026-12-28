@@ -104,6 +104,8 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   every honest one out for 15 minutes.
 - **A free video takes at most 4 GiB of the disk while it plays,** and at most 512 MiB of it is
   fetched ahead. One that gave false lengths was downloaded whole at once.
+- **Pictures and sources named by others come from the public internet only, over IPv6 too.** Some
+  addresses that only private networks use counted as public.
 
 ### CI
 

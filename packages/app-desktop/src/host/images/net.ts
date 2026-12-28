@@ -104,21 +104,21 @@ function v6Blocked(g: readonly number[]): boolean {
   // where in the address the IPv4 one sits, so there is none to go by.
   if (a === 0x64 && b === 0xff9b && c === 1) return true;
   if (a === 0x2002) return embeddedV4(b, c); // 6to4
-  if (a === 0x100 && b === 0 && c === 0 && d === 0) return true; // discard-only
+  // The internet's own addresses are all in 2000::/3. Outside it: unique local fc00::/7, link-local
+  // fe80::/10, multicast, discard-only, and what nobody was given, which private networks use all
+  // the same (0200::/7, for one).
+  if ((a & 0xe000) !== 0x2000) return true;
   if (a === 0x2001 && b === 0x0db8) return true; // documentation
+  if (a === 0x3fff && b < 0x1000) return true; // documentation 3fff::/20 (RFC 9637)
   if (a === 0x2001 && b < 0x200) return true; // IETF protocol assignments (Teredo, ORCHID…)
-  if ((a & 0xfe00) === 0xfc00) return true; // unique local fc00::/7
-  if ((a & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
-  if ((a & 0xffc0) === 0xfec0) return true; // site-local (deprecated) fec0::/10
-  if ((a & 0xff00) === 0xff00) return true; // multicast
   return false;
 }
 
 /**
  * True for any address that is not a public unicast internet address: loopback, private,
- * CGNAT, link-local, unique-local, multicast, reserved, documentation, a network's own NAT64
- * prefix, and IPv4 embedded in IPv6 (mapped, translated, NAT64, 6to4) when the embedded address is
- * one of those. Unparsable → true.
+ * CGNAT, link-local, unique-local, multicast, reserved, documentation, any other IPv6 address
+ * outside 2000::/3, a network's own NAT64 prefix, and IPv4 embedded in IPv6 (mapped, translated,
+ * NAT64, 6to4) when the embedded address is one of those. Unparsable → true.
  */
 export function isNonPublicAddress(address: string): boolean {
   const a = address.startsWith('[') && address.endsWith(']') ? address.slice(1, -1) : address;
