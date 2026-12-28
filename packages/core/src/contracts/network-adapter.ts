@@ -33,7 +33,7 @@ export type Unsubscribe = () => void;
 
 export interface Page<T> {
   readonly items: readonly T[];
-  /** Opaque cursor; `undefined` = no more. */
+  /** Opaque cursor; `undefined` = no more. With one, `items` can still be few or none. */
   readonly next?: string;
 }
 

@@ -131,7 +131,7 @@ export function parseVideoEvent(ev: NostrEvent): Result<VideoManifest, ManifestE
     tags: values(tags, 't'),
     renditions,
     price,
-    blossomServers: values(tags, 'blossom').filter(isHttpsUrl),
+    blossomServers: values(tags, 'blossom').filter(isHttpsLink),
     event: ev,
   };
   return { ok: true, value: manifest };
@@ -172,7 +172,7 @@ function parseRendition(tag: NostrTag, index: number): Result<Rendition, Manifes
   // the reader's own machine or network. A video still plays without a picture or captions.
   const imageEntry = imetaFirst(entries, 'image');
   const imageUrl =
-    imageEntry !== undefined && (imageEntry.startsWith('hyper://') || isHttpsUrl(imageEntry))
+    imageEntry !== undefined && (imageEntry.startsWith('hyper://') || isHttpsLink(imageEntry))
       ? imageEntry
       : undefined;
   const imageX = imetaFirst(entries, 'image-x');
@@ -206,7 +206,7 @@ function parseRendition(tag: NostrTag, index: number): Result<Rendition, Manifes
     if (parts.length < 2 || parts.length > 3 || !lang || !curl)
       return bad('caption must be <lang> <url> [sha256]');
     if (sha !== undefined && !HEX64.test(sha)) return bad('caption sha256 is not hex');
-    if (!isHttpsUrl(curl)) continue;
+    if (!isHttpsLink(curl)) continue;
     captions.push({ lang, url: curl, ...(sha === undefined ? {} : { sha256: sha as Sha256Hex }) });
   }
 
@@ -220,10 +220,11 @@ function parseRendition(tag: NostrTag, index: number): Result<Rendition, Manifes
     const c = parseUintStr(cols);
     const r = parseUintStr(rows);
     const i = parseNonNegNumber(interval ?? '');
-    if (!isSide(c) || !isSide(r) || i === undefined || i > MAX_STORYBOARD_INTERVAL_SEC)
+    if (c === undefined || r === undefined || i === undefined)
       return bad('storyboard numbers are invalid');
     if (sha !== undefined && !HEX64.test(sha)) return bad('storyboard sha256 is not hex');
-    if (isHttpsUrl(surl))
+    // One that no player can cut into tiles is left out too.
+    if (isHttpsLink(surl) && isSide(c) && isSide(r) && i <= MAX_STORYBOARD_INTERVAL_SEC)
       storyboard = {
         url: surl,
         cols: c,
@@ -243,7 +244,7 @@ function parseRendition(tag: NostrTag, index: number): Result<Rendition, Manifes
     ...(bitrateBps === undefined ? {} : { bitrateKbps: bitrateBps / 1000 }),
     hyper,
     hyperUrl: url,
-    fallbacks: imetaAll(entries, 'fallback').filter(isHttpsUrl),
+    fallbacks: imetaAll(entries, 'fallback').filter(isHttpsLink),
     ...(imageUrl === undefined
       ? {}
       : {
@@ -287,9 +288,14 @@ function payableMint(raw: string): MintUrl[] {
   return url !== null && isHttpsUrl(url) && !url.includes('?') ? [url] : [];
 }
 
+/** As `isHttpsUrl`, with the scheme in any case: `HTTPS://` leads to the same place. */
+function isHttpsLink(s: string): boolean {
+  return isHttpsUrl(s.replace(/^https:/i, 'https:'));
+}
+
 /** A number of storyboard columns or rows. */
-function isSide(n: number | undefined): n is number {
-  return n !== undefined && n >= 1 && n <= MAX_STORYBOARD_SIDE;
+function isSide(n: number): boolean {
+  return n >= 1 && n <= MAX_STORYBOARD_SIDE;
 }
 
 function parseUintStr(s: string | undefined): number | undefined {

@@ -842,7 +842,8 @@ export function Home({
       case 'ready':
         break;
     }
-    if (feed.items.length === 0) return renderEmpty();
+    // An empty page with more behind it is no empty feed: the sentinel below reads on.
+    if (feed.items.length === 0 && feed.next === undefined) return renderEmpty();
     // Long-form: kind 21 and free NFX videos (contracts v9); kind 22 goes to the shorts shelf.
     const longs = feed.items.filter((v) => v.kind !== 22);
     const shorts = feed.items.filter((v) => v.kind === 22);

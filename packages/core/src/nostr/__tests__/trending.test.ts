@@ -330,6 +330,28 @@ describe('trendingFeed against the fake relay', () => {
     expect(asked).toEqual([4, 200, 47]);
   });
 
+  it('looks up a bounded number of ids for one page, and the next page goes on from there', async () => {
+    const r = rig({ now: at(T0 + 10) });
+    const real = await sign(new TestSigner(), buildVideoEvent(VIDEOS[0]!));
+    r.pool.store(real);
+    const spammer = new TestSigner();
+    for (let i = 0; i < 450; i++) {
+      const id = i.toString(16).padStart(64, '0') as NostrEventId;
+      r.pool.store(await zap(spammer, { ...real, id }, 1_000_000, T0));
+    }
+    r.pool.store(await zap(new TestSigner(), real, 5, T0));
+    const asked = (): number[] =>
+      r.pool.queries.flatMap((q) => (q.filter.ids ? [q.filter.ids.length] : []));
+    const page = await trendingFeed(r.client, { limit: 2 });
+    expect(page.items).toEqual([]);
+    expect(page.next).toBeDefined();
+    expect(asked()).toEqual([4, 200, 200]);
+    const page2 = await trendingFeed(r.client, { limit: 2, cursor: page.next });
+    expect(page2.items.map((v) => v.id)).toEqual([real.id]);
+    expect(page2.next).toBeUndefined();
+    expect(asked()).toEqual([4, 200, 200, 4, 43]);
+  });
+
   it('fills the page with the videos the caller keeps, and reads on from there', async () => {
     const r = rig({ now: at(T0 + 10) });
     const creator = new TestSigner();

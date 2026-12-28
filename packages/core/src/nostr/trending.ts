@@ -27,6 +27,8 @@ import { fetchVideos } from './feeds.js';
 const ALL_SATS = 21_000_000 * 100_000_000;
 /** The most ids asked for at once: relays refuse or cut larger filters. */
 const MAX_IDS = 200;
+/** The most lookups for one page: the viewer waits for all of them, and nutzaps are free to make. */
+const MAX_LOOKUPS = 3;
 
 // ---- pure scoring --------------------------------------------------------------------
 
@@ -198,6 +200,7 @@ export interface TrendingOptions extends DecayOptions {
   readonly keep?: (video: VideoManifest) => boolean;
 }
 
+/** With `next`, a page can be short, even empty: the ranking goes on after what was looked up. */
 export interface TrendingPage extends Page<VideoManifest> {
   /** Score per returned video, same order as `items`. */
   readonly scores: readonly TrendingEntry[];
@@ -227,11 +230,11 @@ export async function trendingFeed(
   const ranked = rankTrending(groupNutzapsByVideo(nutzaps), now, decay);
   const items: VideoManifest[] = [];
   const scores: TrendingEntry[] = [];
-  // A nutzap can name any id, so read on until the page is full or the ranking ends: ids that are
-  // no (verified) video must not hide the videos ranked below them.
+  // A nutzap can name any id, so read on while the page is not full: ids that are no (verified)
+  // video must not hide the videos ranked below them. What is left is for the next page.
   let at = offset;
-  for (let step = limit * 2; items.length < limit && at < ranked.length; step = MAX_IDS) {
-    const slice = ranked.slice(at, at + step);
+  for (let n = 0; n < MAX_LOOKUPS && items.length < limit && at < ranked.length; n++) {
+    const slice = ranked.slice(at, at + (n === 0 ? limit * 2 : MAX_IDS));
     const videos = await fetchVideos(
       client,
       slice.map((e) => e.videoId),
