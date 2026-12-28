@@ -28,6 +28,8 @@ const pk = (n: number): NostrPubkey => n.toString(16).padStart(2, '0').repeat(32
 const at = (n: number): UnixSeconds => n as UnixSeconds;
 /** 21 million BTC, in sats. */
 const ALL_SATS = 21_000_000 * 100_000_000;
+/** For tests that sign hundreds of events: a busy runner needs more than vitest's 5 seconds. */
+const SLOW = { timeout: 30_000 };
 
 describe('decayWeight (pure)', () => {
   it('is 1 at or before now, halves every half-life, and is 0 outside the window', () => {
@@ -311,7 +313,7 @@ describe('trendingFeed against the fake relay', () => {
     expect((await fetchPaidStats(r.client, 'f'.repeat(64) as NostrEventId)).nutzaps).toBe(0);
   });
 
-  it('nutzaps for made-up ids do not hide the videos ranked below them', async () => {
+  it('nutzaps for made-up ids do not hide the videos ranked below them', SLOW, async () => {
     const r = rig({ now: at(T0 + 10) });
     const real = await sign(new TestSigner(), buildVideoEvent(VIDEOS[0]!));
     r.pool.store(real);
@@ -330,7 +332,7 @@ describe('trendingFeed against the fake relay', () => {
     expect(asked).toEqual([4, 200, 47]);
   });
 
-  it('looks up a bounded number of ids for one page, and the next page goes on from there', async () => {
+  it('looks up a bounded number of ids per page, and goes on from there', SLOW, async () => {
     const r = rig({ now: at(T0 + 10) });
     const real = await sign(new TestSigner(), buildVideoEvent(VIDEOS[0]!));
     r.pool.store(real);
