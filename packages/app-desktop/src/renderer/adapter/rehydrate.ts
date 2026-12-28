@@ -177,7 +177,7 @@ export function adapterFromBridge(b: NutflixBridge): NetworkAdapter {
         close: () => settle<undefined>(s.close()),
       };
     },
-    image: (url, sha) => settle(sha === undefined ? b.image(url) : b.image(url, sha)),
+    image: (...args) => settle(b.image(...args)),
     wallet,
     studio: {
       // Contracts v16: the DOM File goes to the preload as it is (SE-1), as for `upload`.

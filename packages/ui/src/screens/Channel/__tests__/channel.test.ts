@@ -15,6 +15,7 @@ import type {
   Playlist,
   Profile,
   Page,
+  Sha256Hex,
 } from '@sovit/core';
 import { formatSats, renditionPriceSats } from '../../../components/index.js';
 import { click, keydown, render, type Rendered } from '../../../components/testing/render.js';
@@ -193,6 +194,31 @@ describe('Channel — header', () => {
       ORBITAL.profile.picture,
     );
     expect(r.all('.nf-channelpage__avatar-skeleton')).toHaveLength(0);
+  });
+
+  it('shows a banner and avatar stored over Pear, asked for with hash and size (ADR 0015)', async () => {
+    const pear = (block: number): string => `hyper://${'d'.repeat(64)}/${String(block)}-1`;
+    const profile: Profile = {
+      ...ORBITAL.profile,
+      banner: pear(1),
+      bannerSha256: 'a1'.repeat(32) as Sha256Hex,
+      bannerSize: 2222,
+      picture: pear(2),
+      pictureSha256: 'a2'.repeat(32) as Sha256Hex,
+      pictureSize: 1111,
+    };
+    const base = adapterWith();
+    const image = vi
+      .spyOn(base, 'image')
+      .mockImplementation((url) => Promise.resolve(`blob:${url}`));
+    const { r } = mount(withProfile(base, ORBITAL.pubkey, profile));
+    await flush();
+    expect(image).toHaveBeenCalledWith(pear(1), profile.bannerSha256, 2222);
+    expect(image).toHaveBeenCalledWith(pear(2), profile.pictureSha256, 1111);
+    expect(r.get('.nf-channelpage__banner-img').getAttribute('src')).toBe(`blob:${pear(1)}`);
+    expect(r.get('.nf-channelpage__head .nf-avatar__img').getAttribute('src')).toBe(
+      `blob:${pear(2)}`,
+    );
   });
 
   it('keeps banner and avatar as Skeletons until adapter.image resolves, then shows them', async () => {
