@@ -3,6 +3,7 @@
  * event), the seeder over the worker, settings side effects, and the `--dev-fixtures`
  * catalogue (design §5a).
  */
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -91,7 +92,11 @@ describe('studio.upload', () => {
             w.progress(a.uploadId, { stage: 'probing' });
             w.progress(a.uploadId, {
               stage: 'thumbnails',
-              candidates: [join(storage, 'tmp', 'thumb-0.jpg'), '/etc/passwd'],
+              candidates: [
+                join(storage, 'tmp', 'gone.jpg'),
+                join(storage, 'tmp', 'thumb-0.jpg'),
+                '/etc/passwd',
+              ],
             });
             w.progress(a.uploadId, {
               stage: 'error',
@@ -130,16 +135,21 @@ describe('studio.upload', () => {
       thumbnailChoice: { hex: 'ffd8ffe0010203', type: 'image/jpeg' },
       meta: { title: 'My upload', satsPerBlock: 2, split: { seeder: 40, creator: 60 } },
     });
-    // Progress: the out-of-storage candidate is dropped; the other became an nf-media id.
+    // Progress: the out-of-storage candidate is dropped; the others became nf-media ids.
     await eventually(() => seen.length === 3, 'progress events');
     expect(seen[0]).toEqual({ stage: 'probing' });
     const thumbs = seen[1] as { stage: 'thumbnails'; candidates: string[] };
-    expect(thumbs.candidates).toHaveLength(1);
-    expect(thumbs.candidates[0]).toMatch(/^nf-media:\/\/img\/[0-9a-f]{32}$/);
+    expect(thumbs.candidates).toHaveLength(2);
+    for (const c of thumbs.candidates) expect(c).toMatch(/^nf-media:\/\/img\/[0-9a-f]{32}$/);
     expect(JSON.stringify(seen)).not.toContain('/home/alice');
     expect(seen[2]).toEqual({ stage: 'error', message: 'ffmpeg failed on <path> (<hex>)' });
-    const img = await r.host.adapter.image(thumbs.candidates[0]!);
-    expect(img).toBe(thumbs.candidates[0]);
+    const [gone, kept] = thumbs.candidates;
+    expect(await r.host.adapter.image(kept!)).toBe(kept);
+    // A frame whose file is gone keeps its place: Studio marks the chosen one by its place in this
+    // list, and the worker takes that place in its own.
+    const jpeg = createHash('sha256').update(JPEG).digest('hex') as never;
+    expect(await r.host.adapter.image(kept!, jpeg)).toBe(kept);
+    expect(await codeOf(r.host.adapter.image(gone!, jpeg))).toBe('not-found');
     // The published event is real: signed by the viewer, verifiable, parsed back.
     expect(video).toMatchObject({
       author: viewer.pubkey,

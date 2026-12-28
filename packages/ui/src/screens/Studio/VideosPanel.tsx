@@ -156,6 +156,7 @@ export function VideosPanel({
                       adapter={adapter}
                       url={image?.url}
                       sha256={image?.sha256}
+                      size={image?.size}
                       className="nf-studio__row-thumb"
                     />
                     <div className="nf-studio__video-text">

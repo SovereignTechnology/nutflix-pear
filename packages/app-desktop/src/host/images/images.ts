@@ -22,9 +22,13 @@
  *
  * Studio's thumbnail candidates are worker files: `registerFile` maps a path (which must live
  * under the worker's storage directory) to an id; it is read, capped and sniffed when served.
+ * The path is checked when it is registered, the real file once it is open to be served: a link
+ * may lead out of the storage.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { open } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
+import { lstat, open, readlink, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve as resolvePath } from 'node:path';
 
 import type { Sha256Hex } from '@sovit/core';
@@ -106,7 +110,7 @@ function sha256Hex(b: Uint8Array): string {
 
 type Entry =
   | { readonly kind: 'bytes'; readonly img: ImageBytes }
-  | { readonly kind: 'file'; readonly path: string };
+  | { readonly kind: 'file'; readonly path: string; readonly root: string };
 
 export interface ImageServiceOptions {
   readonly transport: ImageTransport;
@@ -223,12 +227,14 @@ export class ImageService {
   registerFile(path: string): NfMediaImgUrl {
     if (!isAbsolute(path)) fail('forbidden', 'image file path must be absolute');
     const abs = resolvePath(path);
-    if (this.fileRoot === undefined) fail('forbidden', 'no image file root configured');
-    const rel = relative(this.fileRoot, abs);
-    if (rel === '' || rel.startsWith('..') || isAbsolute(rel))
+    const root = this.fileRoot;
+    if (root === undefined) fail('forbidden', 'no image file root configured');
+    // By its path alone: a frame that cannot be served keeps its place in Studio's list, where the
+    // worker's choice is a place in the same list. `readImageFile` checks the file itself.
+    if (!isBelow(root, abs) && !isReallyBelow(root, abs))
       fail('forbidden', 'image file is outside the worker storage');
     const id = this.newId();
-    this.entries.set(id, { kind: 'file', path: abs });
+    this.entries.set(id, { kind: 'file', path: abs, root });
     return `${NF_IMG_PREFIX}${id}`;
   }
 
@@ -239,7 +245,7 @@ export class ImageService {
     this.touch(id);
     if (e.kind === 'bytes') return e.img;
     try {
-      return await readImageFile(e.path);
+      return await readImageFile(e.path, e.root);
     } catch {
       this.log.warn('thumbnail file could not be served');
       return null;
@@ -353,9 +359,49 @@ async function readCapped(body: AsyncIterable<Uint8Array>, max: number): Promise
   return out;
 }
 
-async function readImageFile(path: string): Promise<ImageBytes | null> {
+/** Whether `file` lies below `root`, by the two absolute paths alone. */
+function isBelow(root: string, file: string): boolean {
+  const rel = relative(root, file);
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+/** As `isBelow` for paths as given, links followed: the storage may be reached through one. */
+function isReallyBelow(root: string, file: string): boolean {
+  try {
+    return isBelow(realpathSync(root), realpathSync(file));
+  } catch {
+    return false; // Not there.
+  }
+}
+
+/**
+ * The real path of `fh`, a file opened at `path`. Linux tells it by the handle, so no change on
+ * disk can mislead. Elsewhere `path` is resolved again and must lead to the very file opened,
+ * which only a path that changes twice in between gets past.
+ */
+async function realPathOf(fh: FileHandle, path: string): Promise<string> {
+  if (process.platform === 'linux') {
+    try {
+      return await readlink(`/proc/self/fd/${fh.fd}`);
+    } catch {
+      // No /proc: as elsewhere.
+    }
+  }
+  const real = await realpath(path);
+  // As bigint: a file id on Windows can be larger than a number holds.
+  const opened = await fh.stat({ bigint: true });
+  const found = await lstat(real, { bigint: true });
+  if (opened.dev !== found.dev || opened.ino !== found.ino)
+    fail('forbidden', 'image file changed while it was opened');
+  return real;
+}
+
+async function readImageFile(path: string, root: string): Promise<ImageBytes | null> {
   const fh = await open(path, 'r');
   try {
+    // The open file is checked, not its path: the path can lead elsewhere by the next call.
+    if (!isBelow(await realpath(root), await realPathOf(fh, path)))
+      fail('forbidden', 'image file is outside the worker storage');
     const st = await fh.stat();
     if (!st.isFile() || st.size > MAX_IMAGE_BYTES || st.size === 0) return null;
     const buf = new Uint8Array(st.size);
