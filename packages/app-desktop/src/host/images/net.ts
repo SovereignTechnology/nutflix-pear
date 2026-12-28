@@ -96,8 +96,13 @@ function v6Blocked(g: readonly number[]): boolean {
     if (f === 0xffff) return embeddedV4(g6, h); // IPv4-mapped
     if (f === 0) return embeddedV4(g6, h); // IPv4-compatible (deprecated)
   }
+  // IPv4-translated, ::ffff:0:a.b.c.d (RFC 2765)
+  if (a === 0 && b === 0 && c === 0 && d === 0 && e === 0xffff && f === 0) return embeddedV4(g6, h);
   if (a === 0x64 && b === 0xff9b && c === 0 && d === 0 && e === 0 && f === 0)
     return embeddedV4(g6, h); // NAT64 well-known prefix
+  // NAT64 for a network's own use (RFC 8215): never on the internet, and only that network knows
+  // where in the address the IPv4 one sits, so there is none to go by.
+  if (a === 0x64 && b === 0xff9b && c === 1) return true;
   if (a === 0x2002) return embeddedV4(b, c); // 6to4
   if (a === 0x100 && b === 0 && c === 0 && d === 0) return true; // discard-only
   if (a === 0x2001 && b === 0x0db8) return true; // documentation
@@ -111,8 +116,9 @@ function v6Blocked(g: readonly number[]): boolean {
 
 /**
  * True for any address that is not a public unicast internet address: loopback, private,
- * CGNAT, link-local, unique-local, multicast, reserved, documentation, and IPv4 embedded in
- * IPv6 (mapped, NAT64, 6to4) when the embedded address is one of those. Unparsable → true.
+ * CGNAT, link-local, unique-local, multicast, reserved, documentation, a network's own NAT64
+ * prefix, and IPv4 embedded in IPv6 (mapped, translated, NAT64, 6to4) when the embedded address is
+ * one of those. Unparsable → true.
  */
 export function isNonPublicAddress(address: string): boolean {
   const a = address.startsWith('[') && address.endsWith(']') ? address.slice(1, -1) : address;
