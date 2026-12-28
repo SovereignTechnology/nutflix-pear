@@ -4,6 +4,7 @@
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { MintUrl, NetworkAdapter, NostrPubkey, Profile, Sats } from '@sovit/core';
+import { avatarSrc } from '../screens/shared/image.js';
 import type { CoordinatorSnapshot, PlaybackCoordinator } from './coordinator.js';
 import type { Router, RouterState } from './router.js';
 
@@ -57,9 +58,7 @@ export function useIdentity(adapter: NetworkAdapter, gen = 0): Identity {
         const profile = await adapter.profile(me).catch(() => null);
         if (!isAlive()) return;
         setId({ status: 'signed-in', pubkey: me, profile, avatarSrc: undefined, locked });
-        const pic = profile?.picture;
-        if (pic === undefined || pic === '') return;
-        const src = await adapter.image(pic).catch(() => undefined);
+        const src = await avatarSrc(adapter, profile)?.catch(() => undefined);
         if (isAlive() && src !== undefined) {
           setId({ status: 'signed-in', pubkey: me, profile, avatarSrc: src, locked });
         }

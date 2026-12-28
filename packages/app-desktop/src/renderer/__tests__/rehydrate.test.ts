@@ -13,7 +13,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { mocks } from '@sovit/core';
-import type { NetworkAdapter } from '@sovit/core';
+import type { NetworkAdapter, Sha256Hex } from '@sovit/core';
 import { EXCLUDED_METHODS, METHODS, TOPIC_METHODS } from '../../ipc/index.js';
 import { adapterFromBridge, rebuildError, sessionFromBridge } from '../adapter/rehydrate.js';
 import type { BridgeNfxPlaySession, BridgePlaySession, NutflixBridge } from '../bridge-types.js';
@@ -318,6 +318,29 @@ describe('contracts v19: stats for nerds reach the screens', () => {
       addresses: () => Promise.resolve(ADDRESSES),
     } as unknown as BridgePlaySession;
     await expect(sessionFromBridge(paid).addresses?.()).resolves.toEqual(ADDRESSES);
+  });
+});
+
+describe('contracts v6: pictures stored over Pear (ADR 0015)', () => {
+  it('an image crosses the bridge with its hash and size', async () => {
+    const calls: unknown[][] = [];
+    const b = {
+      image: (...args: unknown[]) => {
+        calls.push(args);
+        return Promise.resolve('nf-media://img/tok');
+      },
+    } as unknown as NutflixBridge;
+    const url = `hyper://${'c'.repeat(64)}/3-1`;
+    const sha = 'ab'.repeat(32) as Sha256Hex;
+    const adapter = adapterFromBridge(b);
+    await adapter.image(url, sha, 7);
+    await adapter.image('https://a.example/x.png', sha);
+    await adapter.image('https://a.example/x.png');
+    expect(calls).toEqual([
+      [url, sha, 7],
+      ['https://a.example/x.png', sha],
+      ['https://a.example/x.png'],
+    ]);
   });
 });
 
