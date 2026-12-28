@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import Corestore from 'corestore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BlobStore } from '../blobs/blob-store.js';
 import type { BlobStoreOptions } from '../blobs/blob-store.js';
 import { CasIndex } from '../store/cas-index.js';
+import type { CasEntry } from '../store/cas-index.js';
 import { DiskCap } from '../store/disk-cap.js';
 import { adapters, capturedLogger, tmpDir } from './helpers.js';
 
@@ -690,7 +692,7 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
     await nothingStored();
   });
 
-  it('a failed put keeps its blocks when a later save of another put names it all the same', async () => {
+  it('a put whose own save fails has worked when a save of another put names its blob for good', async () => {
     const disk = await reopenedOnHeldDisk();
     disk.held = true;
     const [first, second] = [pattern(3, 7), pattern(2, 5)];
@@ -705,19 +707,81 @@ describe('BlobStore (Corestore + Hyperblobs + CAS index + disk cap)', () => {
     });
     await disk.answer(1, false);
     await disk.answer(2, true);
-    // The one without the first put.
+    // The one without the first put fails, and so does the one that takes it back.
     await disk.answer(3, false);
+    await disk.answer(4, false);
     disk.held = false;
-    expect(await failing).toMatchObject({ ok: false, error: { code: 'write-failed' } });
+    // Whoever put it has to know: it is served, and counted.
+    expect(await failing).toMatchObject({ ok: true, deduplicated: false });
     expect((await good).ok).toBe(true);
+    expect(cap.usedBytes).toBe(first.byteLength + second.byteLength);
 
     // After a restart every blob that the file names can be read.
     await reopened();
-    expect(index.has(sha256(second))).toBe(true);
+    expect(index.entries()).toHaveLength(2);
     await store.openCore();
     for (const e of index.entries()) expect(await store.get(e.sha256)).not.toBeNull();
-    expect((await store.putBytes(first)).ok).toBe(true);
     expect(Buffer.from((await store.get(sha256(first)))!)).toEqual(Buffer.from(first));
+  });
+
+  it('a put that is neither saved at first nor cleared has worked once its entry is saved', async () => {
+    const disk = await reopenedOnHeldDisk();
+    const data = pattern(3, 7);
+    await failClear();
+    disk.held = true;
+    const failing = store.putBytes(data);
+    await disk.answer(1, false);
+    // The save without it. Its blocks cannot be cleared then, so it is saved again.
+    await disk.answer(2, true);
+    await disk.answer(3, true);
+    disk.held = false;
+    expect(await failing).toMatchObject({ ok: true, deduplicated: false });
+    expect([cap.usedBytes, await held()]).toEqual([data.byteLength, 3]);
+    await reopened();
+    expect(index.has(sha256(data))).toBe(true);
+  });
+
+  /** A stored blob whose removal could not clear it. The save that takes it back is the second. */
+  const takenBack = async (): Promise<{
+    disk: Awaited<ReturnType<typeof reopenedOnHeldDisk>>;
+    data: Uint8Array;
+    entry: CasEntry;
+  }> => {
+    const disk = await reopenedOnHeldDisk();
+    const data = pattern(3, 7);
+    const r = await store.putBytes(data);
+    if (!r.ok) throw new Error('put failed');
+    await failClear();
+    disk.held = true;
+    const undone = expect(store.remove(r.entry.sha256)).rejects.toThrow('no space');
+    await disk.answer(1, true);
+    await undone;
+    return { disk, data, entry: r.entry };
+  };
+
+  it('a put that finds its blob here needs no save of its own when the one before it did', async () => {
+    const { disk, data, entry } = await takenBack();
+    const again = store.putBytes(data);
+    await disk.answer(2, true);
+    await disk.answer(3, false);
+    disk.held = false;
+    expect(await again).toEqual({ ok: true, entry, deduplicated: true });
+    await reopened();
+    expect(index.has(entry.sha256)).toBe(true);
+  });
+
+  it('a put that finds its blob here does not outlast the store when a save stalls', async () => {
+    const { disk, data } = await takenBack();
+    const again = store.putBytes(data);
+    await store.close();
+    const answer = await Promise.race([again, delay(50, 'still waiting')]);
+    expect(answer).toEqual({
+      ok: false,
+      error: { code: 'write-failed', message: 'the store is closed' },
+    });
+    await disk.answer(2, true);
+    disk.held = false;
+    await index.flushed();
   });
 
   it('a put that finds its blob here is not undone by a save that still waits', async () => {
