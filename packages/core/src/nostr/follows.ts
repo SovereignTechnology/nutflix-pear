@@ -9,7 +9,7 @@ import type { NostrEvent, NostrPubkey, NostrTag, UnixSeconds } from '../contract
 import { NostrKind } from '../contracts/index.js';
 import type { NostrClient } from './client.js';
 import { isHex64 } from './event.js';
-import { fetchSet, publishSet, SetId } from './sets.js';
+import { fetchSet, fetchSetToChange, publishSet, SetId } from './sets.js';
 import type { EventDraft } from './types.js';
 
 export interface FollowEntry {
@@ -80,7 +80,10 @@ export async function fetchSubscriptions(
     : { pubkeys: [], source: 'none' };
 }
 
-/** Add or remove a channel from our subscription set (read-modify-write). */
+/**
+ * Add or remove a channel from our subscription set. Channels kept private in it stay private.
+ * Throws when the set cannot be read now, so an unread list is never replaced.
+ */
 export async function setSubscribed(
   client: NostrClient,
   channel: NostrPubkey,
@@ -88,14 +91,22 @@ export async function setSubscribed(
 ): Promise<NostrEvent | null> {
   const me = await client.me();
   if (me === null) throw new Error('cannot subscribe without a signer');
-  const current = (await fetchSubscriptions(client, me)).pubkeys;
-  const has = current.includes(channel);
-  if (on === has) return null;
-  const next = on ? [...current, channel] : current.filter((p) => p !== channel);
-  return publishSet(client, {
-    kind: NostrKind.ChannelSet,
-    d: SetId.Channels,
-    title: 'Channels',
-    publicItems: next.map((p) => ['p', p]),
-  });
+  const set = await fetchSetToChange(client, NostrKind.ChannelSet, SetId.Channels);
+  // No set yet: it starts from the social follows, as `fetchSubscriptions` shows them.
+  const shown = set ? parseFollows({ tags: set.publicItems }) : await fetchFollows(client, me);
+  const hidden = parseFollows({ tags: set?.privateItems ?? [] });
+  if ([...shown, ...hidden].some((f) => f.pubkey === channel) === on) return null;
+  const items = (list: readonly FollowEntry[]): NostrTag[] =>
+    list.filter((f) => f.pubkey !== channel).map((f) => ['p', f.pubkey]);
+  return publishSet(
+    client,
+    {
+      kind: NostrKind.ChannelSet,
+      d: SetId.Channels,
+      title: 'Channels',
+      publicItems: on ? [...items(shown), ['p', channel]] : items(shown),
+      privateItems: items(hidden),
+    },
+    set?.event.created_at,
+  );
 }
