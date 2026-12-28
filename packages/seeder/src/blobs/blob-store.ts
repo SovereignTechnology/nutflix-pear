@@ -32,7 +32,7 @@ import type { SeederFs } from '../adapters/fs.js';
 import type { Logger } from '../log/logger.js';
 import type { CasEntry, CasIndex } from '../store/cas-index.js';
 import type { DiskCap } from '../store/disk-cap.js';
-import { bytesEqual, toHex } from '../util/hex.js';
+import { bytesEqual, fromHex, toHex } from '../util/hex.js';
 
 export const DEFAULT_CORE_NAME = 'blobs' as const;
 
@@ -109,6 +109,7 @@ export type PutError =
   | { readonly code: 'disk-cap'; readonly needed: number; readonly free: number }
   | { readonly code: 'size-mismatch'; readonly declared: number; readonly actual: number }
   | { readonly code: 'not-a-file'; readonly path: string }
+  | { readonly code: 'hash-mismatch'; readonly expected: Sha256Hex; readonly actual: Sha256Hex }
   | { readonly code: 'write-failed'; readonly message: string };
 
 export type PutResult =
@@ -155,6 +156,8 @@ export class BlobStore {
   private readonly byKey = new Map<string, SeedCore>();
   /** Opens in flight, by name (`key:<hex>` for a key): concurrent callers share one (W8b-p2p). */
   private readonly opening = new Map<string, Promise<SeedCore>>();
+  /** Puts in flight, by sha256: concurrent identical PUTs share one write/cap reservation. */
+  private readonly putting = new Map<string, Promise<PutResult>>();
   private readonly log: Logger;
   private closed = false;
 
@@ -212,8 +215,22 @@ export class BlobStore {
       this.cores.set(name, sc);
       this.byKey.set(keyHex, sc);
       this.log.info('core opened', { name, core: keyHex, length: core.length });
-      opts.beforeOpened?.(sc);
-      this.opts.onCoreOpened?.(sc);
+      try {
+        opts.beforeOpened?.(sc);
+        this.opts.onCoreOpened?.(sc);
+      } catch (err) {
+        // Never leave a core registered (and served) without its gate: unregister and close it,
+        // so a retry opens a fresh session and runs the hook again.
+        if (this.cores.get(name) === sc) this.cores.delete(name);
+        if (this.byKey.get(keyHex) === sc) this.byKey.delete(keyHex);
+        try {
+          this.opts.onCoreClosed?.(sc);
+        } catch {
+          // best-effort detach; the original hook error is what the caller must see
+        }
+        await core.close().catch(() => undefined);
+        throw err;
+      }
       return sc;
     });
   }
@@ -238,7 +255,19 @@ export class BlobStore {
       const sc: SeedCore = { name: `key:${hex}`, core, blobs, keyHex: hex as CoreKeyHex };
       this.cores.set(sc.name, sc);
       this.byKey.set(hex, sc);
-      this.opts.onCoreOpened?.(sc);
+      try {
+        this.opts.onCoreOpened?.(sc);
+      } catch (err) {
+        if (this.cores.get(sc.name) === sc) this.cores.delete(sc.name);
+        if (this.byKey.get(hex) === sc) this.byKey.delete(hex);
+        try {
+          this.opts.onCoreClosed?.(sc);
+        } catch {
+          // best-effort detach; the original hook error is what the caller must see
+        }
+        await core.close().catch(() => undefined);
+        throw err;
+      }
       return sc;
     });
   }
@@ -355,8 +384,19 @@ export class BlobStore {
   async remove(sha256: string): Promise<boolean> {
     const e = this.opts.index.get(sha256);
     if (!e) return false;
-    const sc = this.byKey.get(e.coreKey);
-    if (sc) await sc.blobs.clear(e.blob);
+    let sc = this.byKey.get(e.coreKey);
+    let openedHere = false;
+    if (!sc) {
+      // The core may not be open this run (restart / closeCoreByKey): open it by key so the
+      // blocks are really cleared, then close what we opened.
+      sc = await this.openCoreByKey(fromHex(e.coreKey));
+      openedHere = true;
+    }
+    try {
+      await sc.blobs.clear(e.blob);
+    } finally {
+      if (openedHere) await this.closeCoreByKey(e.coreKey).catch(() => undefined);
+    }
     this.opts.index.remove(sha256);
     this.opts.diskCap.free(e.size);
     this.log.info('blob removed', { sha256: e.sha256, size: e.size });
@@ -381,7 +421,25 @@ export class BlobStore {
   ): Promise<PutResult> {
     const dup = this.opts.index.get(sha);
     if (dup) return { ok: true, entry: dup, deduplicated: true };
+    const inflight = this.putting.get(sha);
+    if (inflight !== undefined) {
+      const r = await inflight;
+      return r.ok ? { ...r, deduplicated: true } : r;
+    }
+    let p: Promise<PutResult>;
+    p = this.writeFresh(sha, size, open, opts).finally(() => {
+      if (this.putting.get(sha) === p) this.putting.delete(sha);
+    });
+    this.putting.set(sha, p);
+    return p;
+  }
 
+  private async writeFresh(
+    sha: Sha256Hex,
+    size: number,
+    open: () => Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
+    opts: PutOptions,
+  ): Promise<PutResult> {
     const reservation = this.opts.diskCap.reserve(size);
     if (reservation === null) {
       this.log.warn('disk cap reached — refusing blob', {
@@ -397,13 +455,27 @@ export class BlobStore {
 
     try {
       const sc = await this.openCore(opts.core ?? DEFAULT_CORE_NAME);
-      const id = await this.writeBlocks(sc, open());
+      const { id, sha: writtenSha } = await this.writeBlocks(sc, open());
       if (id.byteLength !== size) {
         await sc.blobs.clear(id);
         reservation.release();
         return {
           ok: false,
           error: { code: 'size-mismatch', declared: size, actual: id.byteLength },
+        };
+      }
+      if (writtenSha !== sha) {
+        // Two-pass hash/write: the source changed between the hash pass and the write pass.
+        // Never index bytes under someone else's sha.
+        await sc.blobs.clear(id);
+        reservation.release();
+        this.log.error('blob changed between hash and write', {
+          sha256: sha,
+          written: writtenSha,
+        });
+        return {
+          ok: false,
+          error: { code: 'hash-mismatch', expected: sha, actual: writtenSha },
         };
       }
       reservation.commit();
@@ -433,19 +505,49 @@ export class BlobStore {
   private async writeBlocks(
     sc: SeedCore,
     source: Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
-  ): Promise<HyperblobId> {
+  ): Promise<{ id: HyperblobId; sha: Sha256Hex }> {
     const ws: BlobWriteStream = sc.blobs.createWriteStream();
+    const h = this.opts.crypto.createSha256();
     const done = new Promise<HyperblobId>((resolve, reject) => {
       ws.once('error', reject);
       ws.once('close', () => {
         resolve(ws.id);
       });
     });
+    done.catch(() => undefined);
     const blockSize = this.opts.blockSize;
     let pending: Uint8Array | null = null;
+    let writtenBlocks = 0;
+    let opened = false;
+    ws.once('open', () => {
+      opened = true;
+    });
 
-    const write = async (block: Uint8Array): Promise<void> => {
-      if (!ws.write(block)) await new Promise<void>((r) => ws.once('drain', r));
+    const write = (block: Uint8Array): Promise<void> => {
+      h.update(block);
+      writtenBlocks++;
+      if (ws.write(block)) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const cleanup = (): void => {
+          ws.off('drain', onDrain);
+          ws.off('error', onError);
+          ws.off('close', onClose);
+        };
+        const finish = (err?: unknown): void => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (err !== undefined && err !== null) reject(err);
+          else resolve();
+        };
+        const onDrain = (): void => finish();
+        const onError = (err: unknown): void => finish(err);
+        const onClose = (): void => finish(new Error('blob write stream closed'));
+        ws.once('drain', onDrain);
+        ws.once('error', onError);
+        ws.once('close', onClose);
+      });
     };
 
     try {
@@ -469,8 +571,31 @@ export class BlobStore {
       ws.end();
     } catch (err) {
       ws.destroy(err instanceof Error ? err : new Error(String(err)));
+      await done.catch(() => undefined);
+      // A failed put must not leave already-appended blocks behind outside the disk cap.
+      if (opened && writtenBlocks > 0) {
+        const blockOffset = ws.id.blockOffset;
+        const available = Math.max(0, sc.core.length - blockOffset);
+        const blockLength = Math.min(writtenBlocks, available);
+        if (blockLength > 0) {
+          await sc.blobs
+            .clear({
+              byteOffset: ws.id.byteOffset,
+              blockOffset,
+              blockLength,
+              byteLength: ws.id.byteOffset + ws.id.byteLength,
+            })
+            .catch((clearErr: unknown) =>
+              this.log.error('could not clear partial blob blocks', {
+                core: sc.keyHex,
+                error: clearErr,
+              }),
+            );
+        }
+      }
       throw err;
     }
-    return done;
+    const id = await done;
+    return { id, sha: h.digestHex() as Sha256Hex };
   }
 }

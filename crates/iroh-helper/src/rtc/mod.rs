@@ -832,13 +832,16 @@ fn next_write(p: &Peer) -> Next {
 /// under it once symlinks are resolved (checked again here: the file may have changed since it
 /// was named).
 fn read_from(path: &Path, size: u64, from: u64, root: Option<&PathBuf>) -> Option<Vec<u8>> {
-    let path = match root {
-        None => path.to_path_buf(),
-        Some(root) => std::fs::canonicalize(path)
-            .ok()
-            .filter(|p| p.starts_with(root))?,
-    };
-    let mut f = std::fs::File::open(&path).ok()?;
+    // Open ONCE, then check the opened descriptor (not the path): canonicalize-then-open let a
+    // symlink swap between the two reads escape the root.
+    let mut f = std::fs::File::open(path).ok()?;
+    if let Some(root) = root {
+        use std::os::fd::AsRawFd;
+        let opened = std::fs::canonicalize(format!("/proc/self/fd/{}", f.as_raw_fd())).ok()?;
+        if !opened.starts_with(root) {
+            return None;
+        }
+    }
     let meta = f.metadata().ok()?;
     if !meta.is_file() || meta.len() != size || from >= size {
         return None;

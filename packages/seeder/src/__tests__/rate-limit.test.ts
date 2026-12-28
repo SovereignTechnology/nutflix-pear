@@ -39,6 +39,42 @@ describe('RateLimiter', () => {
     expect(rl.admit('a').ok).toBe(true);
   });
 
+  it('prunes/evicts attempt history so fresh keys cannot grow memory forever', () => {
+    let t = 0;
+    const rl = new RateLimiter(
+      { maxStreams: 100_000, maxStreamsPerKey: 100, connectsPerWindow: 3, windowMs: 1000 },
+      () => t,
+      16,
+    );
+    // 100 fresh keys inside one window: the map is capped, never 100 entries.
+    for (let i = 0; i < 100; i++) {
+      const r = rl.admit(`key-${i}`);
+      expect(r.ok).toBe(true);
+      if (r.ok) r.release();
+    }
+    expect(rl.trackedAttemptKeys).toBeLessThanOrEqual(16);
+    // Once the window passes, old keys are pruned; a fresh key starts with a full budget.
+    t = 5000;
+    rl.prune();
+    expect(rl.trackedAttemptKeys).toBe(0);
+    for (let i = 0; i < 3; i++) {
+      const r = rl.admit('fresh');
+      expect(r.ok).toBe(true);
+      if (r.ok) r.release();
+    }
+    expect(rl.admit('fresh')).toEqual({ ok: false, reason: 'connect-rate' });
+    // Periodic prune keeps memory bounded even without an explicit prune() call.
+    const rl2 = new RateLimiter(
+      { maxStreams: 100_000, maxStreamsPerKey: 100, connectsPerWindow: 3, windowMs: 1000 },
+      () => t,
+      100_000,
+    );
+    for (let i = 0; i < 64; i++) rl2.admit(`a-${i}`);
+    t += 2000;
+    for (let i = 0; i < 64; i++) rl2.admit(`b-${i}`);
+    expect(rl2.trackedAttemptKeys).toBeLessThanOrEqual(64);
+  });
+
   it('enforces the per-key connect rate over a sliding window', () => {
     let t = 0;
     const rl = new RateLimiter(
