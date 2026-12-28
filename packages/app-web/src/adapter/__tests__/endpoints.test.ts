@@ -72,12 +72,16 @@ describe('beaconOrigin: https only, no query, fragment or credentials, a public 
 });
 
 describe('isPublicHost', () => {
-  it.each(['cdn.example', 'xn--bcher-kva.example', '93.184.215.14', '[2606:4700::6810:84e5]'])(
-    '%s is public',
-    (h) => {
-      expect(isPublicHost(h)).toBe(true);
-    },
-  );
+  it.each([
+    'cdn.example',
+    'xn--bcher-kva.example',
+    '93.184.215.14',
+    '[2606:4700::6810:84e5]',
+    '[::ffff:0:5db8:d70e]',
+    '[64:ff9b:2::7f00:1]',
+  ])('%s is public', (h) => {
+    expect(isPublicHost(h)).toBe(true);
+  });
   it.each([
     '',
     'localhost',
@@ -94,6 +98,10 @@ describe('isPublicHost', () => {
     '[ff02::1]',
     '[2001:db8::1]',
     '[64:ff9b::7f00:1]',
+    '[::ffff:0:7f00:1]',
+    '[::ffff:0:c0a8:101]',
+    '[64:ff9b:1::7f00:1]',
+    '[64:ff9b:1:c0a8:1:100::]',
     '[2002:7f00:1::]',
     '[::1',
   ])('%s is not', (h) => {

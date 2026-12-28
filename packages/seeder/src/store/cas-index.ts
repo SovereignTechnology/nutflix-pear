@@ -78,6 +78,10 @@ export class CasIndex {
   private readonly store: JsonStore<CasFile>;
   private readonly now: () => UnixSeconds;
   private writeChain: Promise<void> = Promise.resolve();
+  /** The entries that are in the file. */
+  private inFile: ReadonlySet<CasEntry> = new Set();
+  /** The entries that each save still under way or waiting will leave in the file. */
+  private readonly waiting = new Set<ReadonlySet<CasEntry>>();
   private loaded = false;
   corruptOnLoad = false;
   lastPersistError: Error | null = null;
@@ -98,6 +102,7 @@ export class CasIndex {
     this.corruptOnLoad = corrupt;
     this.map.clear();
     for (const e of value.entries) this.map.set(e.sha256, e);
+    this.inFile = new Set(value.entries);
     this.loaded = true;
   }
 
@@ -130,6 +135,23 @@ export class CasIndex {
     return ok;
   }
 
+  /** Put an entry back as it was, and try to save it (again). */
+  restore(entry: CasEntry): void {
+    this.assertLoaded();
+    this.map.set(entry.sha256, entry);
+    this.persist();
+  }
+
+  /** Whether this entry is in the file. One just added is not, until `saved()` resolves. */
+  isSaved(entry: CasEntry): boolean {
+    return this.inFile.has(entry);
+  }
+
+  /** Whether this entry is in the file, and no save that still waits will take it out. */
+  staysSaved(entry: CasEntry): boolean {
+    return this.isSaved(entry) && [...this.waiting].every((names) => names.has(entry));
+  }
+
   entries(): readonly CasEntry[] {
     return [...this.map.values()];
   }
@@ -145,16 +167,29 @@ export class CasIndex {
     return this.writeChain;
   }
 
+  /** Like `flushed`, but rejects when the file could not be written: it lacks the last changes. */
+  async saved(): Promise<void> {
+    await this.writeChain;
+    if (this.lastPersistError !== null) throw this.lastPersistError;
+  }
+
   private assertLoaded(): void {
     if (!this.loaded) throw new Error('CasIndex: call load() before mutating');
   }
 
   private persist(): void {
     const snapshot: CasFile = { version: 1, entries: this.entries() };
+    const names: ReadonlySet<CasEntry> = new Set(snapshot.entries);
+    this.waiting.add(names);
     this.writeChain = this.writeChain
       .then(() => this.store.save(snapshot))
+      .then(() => {
+        this.lastPersistError = null;
+        this.inFile = names;
+      })
       .catch((err: unknown) => {
         this.lastPersistError = err instanceof Error ? err : new Error(String(err));
-      });
+      })
+      .finally(() => this.waiting.delete(names));
   }
 }

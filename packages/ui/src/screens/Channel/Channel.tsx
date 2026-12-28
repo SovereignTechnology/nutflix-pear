@@ -1084,8 +1084,8 @@ export function Channel({
   const loading = profile === null;
   const nip05 = profile ? nip05State(profile) : 'none';
   const subscribed = identity.status === 'ready' && identity.subscribed;
-  const banner = imageFor(profile?.banner);
-  const avatar = imageFor(profile?.picture);
+  const banner = imageFor(profile?.banner, profile?.bannerSha256);
+  const avatar = imageFor(profile?.picture, profile?.pictureSha256);
   const uploads =
     videos.status === 'ready' && videos.items.length > 0
       ? `${formatInteger(videos.items.length)}${videos.next !== undefined ? '+' : ''} ${

@@ -148,7 +148,7 @@ declare module 'hyperblobs' {
     readonly id: BlobId;
     write(chunk: Uint8Array): boolean;
     end(): void;
-    once(event: 'close' | 'drain', cb: () => void): this;
+    once(event: 'open' | 'close' | 'drain', cb: () => void): this;
     once(event: 'error', cb: (err: Error) => void): this;
     on(event: 'drain', cb: () => void): this;
     off(event: 'drain', cb: () => void): this;

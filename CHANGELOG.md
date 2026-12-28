@@ -69,6 +69,10 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 - **Publishing works for every video, not only the first one stored.** In every earlier release a
   video whose file was not the first in the app's store, or that had a second quality, failed at
   the publish step: its `hyper://` address left out where the file starts.
+- **An upload that fails no longer leaves its data behind.** What was written of it is cleared from
+  the disk, a write error ends the upload instead of leaving it waiting, and a video counts as
+  stored only once the app can find it again after a restart. Data can still stay on the disk when
+  it cannot be cleared, or when quitting the app or a crash cuts the upload short.
 - **A list the app could not read is no longer saved over.** Watch later, liked videos and
   subscriptions were replaced by a list of one when no relay answered or the signer could not
   decrypt the stored list; the watch history and the profile (on a new picture) when no relay
@@ -76,6 +80,8 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   only the private liked list cannot be read; an unlike, or a dislike in its place, then says
   that it is not done.
 - **A subscription kept private stays private** when another channel is added or removed.
+- **Pictures stored over Pear are shown.** The app dropped the size it needs to fetch them, so an
+  avatar, banner or thumbnail set in the app stayed a placeholder.
 - **Free videos play again after the app's local video server failed to start.** It was not tried
   a second time, so none played until a restart.
 
