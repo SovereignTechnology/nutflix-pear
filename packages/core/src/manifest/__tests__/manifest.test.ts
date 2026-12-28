@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NostrEvent, Rendition, Sats, VideoManifest } from '../../contracts/index.js';
+import type { MintUrl, NostrEvent, Rendition, Sats, VideoManifest } from '../../contracts/index.js';
 import { DEFAULT_BLOCK_SIZE, MAX_IMAGE_BYTES, MAX_MIN_PAY_SATS } from '../../contracts/index.js';
 import { VIDEOS, asCoreKey, asSha256 } from '../../mocks/fixtures.js';
 import { TestSigner, asRaw, tamper } from '../../nostr/__tests__/helpers.js';
@@ -122,6 +122,9 @@ describe('verifyVideoEvent rejections', () => {
     ['zero blocks', `url hyper://${'a'.repeat(64)}/0-0`],
     ['negative-ish', `url hyper://${'a'.repeat(64)}/-1-3`],
     ['trailing junk', `url hyper://${'a'.repeat(64)}/0-3/extra`],
+    ['leading zeros', `url hyper://${'a'.repeat(64)}/00-03`],
+    ['a zero byte offset', `url hyper://${'a'.repeat(64)}/0-3+0`],
+    ['more blocks than bytes', `url hyper://${'a'.repeat(64)}/0-999999999999`],
   ])('rejects a malformed hyper:// ref (%s)', async (_label, urlEntry) => {
     const draft = buildVideoEvent(v);
     const tags = draft.tags.map((t, i) =>
@@ -135,6 +138,37 @@ describe('verifyVideoEvent rejections', () => {
         index: 0,
         reason: expect.stringContaining('hyper'),
       });
+  });
+
+  it.each(['url', 'm', 'x', 'size'])(
+    'rejects an imeta that gives %s twice: which one counts would depend on the reader',
+    async (key) => {
+      const draft = buildVideoEvent(v);
+      const tags = draft.tags.map((t) =>
+        t[0] === 'imeta' ? [...t, ...t.filter((e) => e.startsWith(`${key} `))] : t,
+      );
+      const r = verifyVideoEvent(asRaw(await signer.signEvent({ ...draft, tags })));
+      expect(r.ok ? 'accepted' : r.error).toEqual({
+        code: 'bad-imeta',
+        index: 0,
+        reason: `${key} is given more than once`,
+      });
+    },
+  );
+
+  it.each([
+    ['no columns', 'https://cdn.example/sb.jpg 0 5 2'],
+    ['no rows', 'https://cdn.example/sb.jpg 10 0 2'],
+    ['too many tiles', 'https://cdn.example/sb.jpg 1001 5 2'],
+    ['too long a step', 'https://cdn.example/sb.jpg 10 5 1000001'],
+    ['no rows, at a plain http link', 'http://cdn.example/sb.jpg 10 0 2'],
+  ])('leaves out a storyboard with %s, and keeps the video', async (_label, storyboard) => {
+    const draft = buildVideoEvent(v);
+    const tags = draft.tags.map((t) => (t[0] === 'imeta' ? [...t, `storyboard ${storyboard}`] : t));
+    const r = verifyVideoEvent(asRaw(await signer.signEvent({ ...draft, tags })));
+    expect(r.ok ? r.value.renditions.map((x) => x.storyboard) : r.error).toEqual(
+      v.renditions.map(() => undefined),
+    );
   });
 
   it('reports the index of the offending rendition', async () => {
@@ -187,6 +221,91 @@ describe('parse leniency and extras', () => {
     if (!r.ok) return;
     expect(r.value.price.split).toEqual({ seeder: 50, creator: 50 });
     expect(r.value.publishedAt).toBe(v.publishedAt + 60);
+  });
+
+  it('reads mints as https URLs in one spelling, and refuses a video that names none', async () => {
+    const draft = buildVideoEvent(v);
+    const others = draft.tags.filter((t) => t[0] !== 'mint');
+    const mintsOf = async (...mints: string[]): Promise<unknown> => {
+      const tags = [...others, ...mints.map((m) => ['mint', m])];
+      const r = verifyVideoEvent(asRaw(await signer.signEvent({ ...draft, tags })));
+      return r.ok ? r.value.price.mints : r.error;
+    };
+    const unusable = [
+      'http://plain.example',
+      'https://',
+      'https://user@mint.example',
+      'https://mint.example/?q=1',
+      'not a url',
+    ];
+    expect(
+      await mintsOf(
+        'https://Mint.example/',
+        ...unusable,
+        'https://mint.example',
+        'https://b.example/Bitcoin/',
+      ),
+    ).toEqual(['https://mint.example', 'https://b.example/Bitcoin']);
+    expect(await mintsOf(...unusable)).toEqual({ code: 'missing-tag', tag: 'mint' });
+  });
+
+  it('leaves out links that are not https, and keeps the video', async () => {
+    const draft = buildVideoEvent(v);
+    const tags = draft.tags
+      .filter((t) => t[0] !== 'blossom')
+      .map((t) =>
+        t[0] !== 'imeta'
+          ? t
+          : [
+              ...t.filter((e) => !/^(image|image-x|fallback) /.test(e)),
+              'image http://127.0.0.1:8080/private.jpg',
+              'fallback file:///etc/passwd',
+              'fallback https://cdn.example/v.mp4',
+              'caption en http://cdn.example/en.vtt',
+              'caption de https://cdn.example/de.vtt',
+              'storyboard data:image/png;base64,AAAA 10 5 2',
+            ],
+      )
+      .concat([
+        ['blossom', 'http://plain.example'],
+        ['blossom', 'https://cdn.example'],
+      ]);
+    const r = verifyVideoEvent(asRaw(await signer.signEvent({ ...draft, tags })));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const got = r.value.renditions[0]!;
+    expect(got.image).toBeUndefined();
+    expect(got.fallbacks).toEqual(['https://cdn.example/v.mp4']);
+    expect(got.captions).toEqual([{ lang: 'de', url: 'https://cdn.example/de.vtt' }]);
+    expect(got.storyboard).toBeUndefined();
+    expect(r.value.blossomServers).toEqual(['https://cdn.example']);
+  });
+
+  it('keeps https links whose scheme is written in capitals, as they are', async () => {
+    const draft = buildVideoEvent(v);
+    const tags = draft.tags
+      .filter((t) => t[0] !== 'blossom')
+      .map((t) =>
+        t[0] !== 'imeta'
+          ? t
+          : [
+              ...t.filter((e) => !/^(image|image-x|fallback) /.test(e)),
+              'image HTTPS://cdn.example/i.jpg',
+              'fallback Https://cdn.example/v.mp4',
+              'caption en HTTPS://cdn.example/en.vtt',
+              'storyboard HTTPS://cdn.example/sb.jpg 10 5 2',
+            ],
+      )
+      .concat([['blossom', 'HTTPS://cdn.example']]);
+    const r = verifyVideoEvent(asRaw(await signer.signEvent({ ...draft, tags })));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const got = r.value.renditions[0]!;
+    expect(got.image?.url).toBe('HTTPS://cdn.example/i.jpg');
+    expect(got.fallbacks).toEqual(['Https://cdn.example/v.mp4']);
+    expect(got.captions).toEqual([{ lang: 'en', url: 'HTTPS://cdn.example/en.vtt' }]);
+    expect(got.storyboard?.url).toBe('HTTPS://cdn.example/sb.jpg');
+    expect(r.value.blossomServers).toEqual(['HTTPS://cdn.example']);
   });
 
   it('round-trips captions, storyboard, byteOffset, non-default block size and alt', async () => {
@@ -313,6 +432,15 @@ describe('parse leniency and extras', () => {
     expect(() => renditionToImeta({ ...r0, hyperUrl: 'hyper://mismatch' })).toThrow(/hyperUrl/);
     expect(() => renditionToImeta({ ...r0, size: r0.size + 1 })).toThrow(/byteLength/);
   });
+
+  it('build refuses a video that parse would refuse', () => {
+    const mints = ['http://plain.example' as MintUrl];
+    expect(() => buildVideoEvent({ ...v, price: { ...v.price, mints } })).toThrow(/mint/);
+    const [r0, ...rest] = v.renditions;
+    const blob = { ...r0!.hyper.blob, blockLength: r0!.size + 1 };
+    const renditions = [{ ...r0!, hyper: { ...r0!.hyper, blob }, hyperUrl: '' }, ...rest];
+    expect(() => buildVideoEvent({ ...v, renditions })).toThrow(/hyper:\/\/ reference/);
+  });
 });
 
 describe('hyper:// codec', () => {
@@ -328,6 +456,8 @@ describe('hyper:// codec', () => {
     expect(isHyperUrl('https://x')).toBe(false);
     expect(decodeHyperUrl(url, -1)).toBeNull();
     expect(decodeHyperUrl(url, 1.5)).toBeNull();
+    expect(decodeHyperUrl(url, 7)).not.toBeNull();
+    expect(decodeHyperUrl(url, 6)).toBeNull(); // seven blocks hold at least seven bytes
     expect(decodeHyperUrl(`hyper://${core.toUpperCase()}/3-7`, 1)).toBeNull();
   });
   it('matches the fixture encoding exactly', () => {
