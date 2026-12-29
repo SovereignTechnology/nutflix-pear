@@ -42,6 +42,11 @@
  *      never takes it past its window (it would cut and ban us). Landed, cancelled or lost, a
  *      free request is still never debt.
  *
+ *   7. `expected()` says which blocks a peer was asked for and may still deliver, and `abandon()`
+ *      takes back a request nobody waits for any more. A play session that closed, or whose viewer
+ *      went elsewhere, gives its credit back with them: a block nobody was asked for costs
+ *      nothing to give up, one on the wire is given up only once its peer has been silent for long.
+ *
  * A request has STALLED when it is at least `stallMs` old AND its peer has delivered no block on
  * that core for `stallMs` (measured from the later of the request and the peer's last block): a
  * peer still delivering — an honest seeder on a slow link, its pipeline queued behind the blocks
@@ -200,6 +205,11 @@ interface BlockRequestInternals {
   readonly index: number;
   readonly inflight: WireRequest[];
   hotswap: { readonly ref: HotswapQueueLike } | null;
+  /**
+   * Drops the block, cancelling its requests on the wire: unless somebody waits for it (`refs`,
+   * one per open `get`; a range request is none) or its bytes are being verified (`processing`).
+   */
+  gc(): void;
 }
 
 /** `lib/hotswap-queue.js`: the interface `Replicator` calls. */
@@ -294,7 +304,11 @@ interface QueueHost {
 }
 
 /** The block's one live request when it has STALLED (see the module comment), else `null`. */
-function stalled(block: BlockRequestInternals, now: number, host: QueueHost): WireRequest | null {
+function stalled(
+  block: BlockRequestInternals,
+  now: number,
+  host: Pick<QueueHost, 'stallMs' | 'lastDelivery'>,
+): WireRequest | null {
   let one: WireRequest | null = null;
   for (const r of block.inflight) {
     if (r.priority === CANCELLED) continue;
@@ -399,6 +413,23 @@ class NoRaceQueue implements HotswapQueueLike {
     let n = 0;
     for (const block of this.tracked) if (block.index >= from && block.index <= to) n++;
     return n;
+  }
+
+  /** Those of them whose request has not stalled, with `quietMs` for `stallMs`: into `out`. */
+  expectedIn(from: number, to: number, quietMs: number, out: Set<number>): void {
+    const now = Date.now();
+    const rule = {
+      stallMs: quietMs,
+      lastDelivery: (peer: ReplicationPeerInternals) => this.host.lastDelivery(peer),
+    };
+    for (const block of this.tracked)
+      if (block.index >= from && block.index <= to && stalled(block, now, rule) === null)
+        out.add(block.index);
+  }
+
+  /** The blocks among `indexes` that `countIn` would count. */
+  among(indexes: ReadonlySet<number>): BlockRequestInternals[] {
+    return [...this.tracked].filter((block) => indexes.has(block.index));
   }
 }
 
@@ -612,6 +643,41 @@ export class OnePeerRouter {
       else for (const p of route.peers.keys()) n += p.inflight + p.dataProcessing;
     }
     return n;
+  }
+
+  /**
+   * Blocks `fromBlock..toBlock` of the routed core `core` that a peer was asked for and may still
+   * deliver: a request is out, or the bytes are being verified. One whose request has stalled by
+   * the rule in the module comment, with `quietMs` for `stallMs`, is no longer expected.
+   */
+  expected(
+    core: string,
+    range: { readonly fromBlock: number; readonly toBlock: number },
+    quietMs: number,
+  ): ReadonlySet<number> {
+    const out = new Set<number>();
+    for (const route of this.routes.values())
+      if (route.keyHex === core)
+        route.queue.expectedIn(range.fromBlock, range.toBlock, quietMs, out);
+    return out;
+  }
+
+  /**
+   * Give up `blocks` of `core`, none of them `expected`: `release` ends the caller's own requests
+   * for them, and what is then still out for them is cancelled. Its peer may have sent the block
+   * after all, so it counts as `debt` like every cancelled request, and the peer is asked for one
+   * block at a time until it delivers. A block that another reader waits for (an open `get`) is
+   * left alone.
+   */
+  abandon(core: string, blocks: ReadonlySet<number>, release: () => void): void {
+    const tracked: BlockRequestInternals[] = [];
+    for (const route of this.routes.values())
+      if (route.keyHex === core) tracked.push(...route.queue.among(blocks));
+    const out = tracked.flatMap((b) => b.inflight.filter((r) => r.priority !== CANCELLED));
+    release();
+    // hypercore dropped those whose last `get` ended; one that a range asked for has none.
+    for (const block of tracked) if (block.hotswap !== null) block.gc();
+    for (const r of out) if (r.priority === CANCELLED) this.markStalled(r.peer);
   }
 
   /** `remote` let a request stall and has delivered nothing since (one request at a time). */
@@ -912,7 +978,18 @@ export class OnePeerRouter {
     const i = block.inflight.indexOf(stale);
     if (i !== -1) block.inflight.splice(i, 1);
     this.failovers++;
-    const remote = toHex(stale.peer.remotePublicKey);
+    const remote = this.markStalled(stale.peer);
+    this.log.info('block moved from a stalled peer', { core: keyHex, index: block.index });
+    try {
+      this.o.onFailover?.(remote, keyHex);
+    } catch {
+      // the listener's failure is its own
+    }
+  }
+
+  /** `peer` left a request unanswered: one request at a time until it delivers. Its remote. */
+  private markStalled(peer: ReplicationPeerInternals): string {
+    const remote = toHex(peer.remotePublicKey);
     this.stalled.delete(remote); // re-insert: least recently stalled first
     this.stalled.add(remote);
     while (this.stalled.size > MAX_REMEMBERED_REMOTES) {
@@ -920,12 +997,7 @@ export class OnePeerRouter {
       if (oldest.done === true) break;
       this.stalled.delete(oldest.value);
     }
-    this.log.info('block moved from a stalled peer', { core: keyHex, index: block.index });
-    try {
-      this.o.onFailover?.(remote, keyHex);
-    } catch {
-      // the listener's failure is its own
-    }
+    return remote;
   }
 
   private armTicker(): void {

@@ -51,9 +51,13 @@ interface RawCore extends RoutableCore {
   readonly replicator: { readonly stats: { readonly hotswaps: number }; updateAll?(): void };
   ready(): Promise<void>;
   append(blocks: Uint8Array[]): Promise<unknown>;
-  get(index: number, opts?: { timeout?: number }): Promise<Uint8Array | null>;
+  get(
+    index: number,
+    opts?: { timeout?: number; activeRequests?: unknown[] },
+  ): Promise<Uint8Array | null>;
+  clearRequests(requests: unknown[]): void;
   update(opts: { wait: boolean }): Promise<boolean>;
-  download(range: { start: number; end: number }): { done(): Promise<void> };
+  download(range: { start: number; end: number }): { done(): Promise<void>; destroy(): void };
   on(event: 'download' | 'upload', cb: (index: number, bytes: number, peer: RawPeer) => void): this;
   on(event: 'peer-add' | 'peer-remove', cb: (peer: never) => void): this;
   off(event: 'peer-add' | 'peer-remove', cb: (peer: never) => void): this;
@@ -313,6 +317,18 @@ describe('hypercore internals the router relies on (pinned)', () => {
     const { readFile } = await import('node:fs/promises');
     const text = await readFile(require.resolve('hypercore/lib/replicator.js'), 'utf8');
     expect(text).toMatch(/CANCELLED: 255/);
+  });
+
+  it('BlockRequest.gc() drops a block nobody waits for and cancels its requests (abandon)', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const file = await readFile(require.resolve('hypercore/lib/replicator.js'), 'utf8');
+    const text = file.replace(/\s+/g, ' ');
+    expect(text).toContain(
+      'gc() { if (this.refs.length > 0 || this.processing) return this._unref()',
+    );
+    expect(text).toMatch(
+      /class BlockRequest extends Attachable \{.*?_unref\(\) \{ if \(this\.resolved\) return this\.queued = false for \(const req of this\.inflight\) \{ req\.peer\._cancelRequest\(req\) \} this\.tracker\.remove\(this\.index\) removeHotswap\(this\) \}/,
+    );
   });
 });
 
@@ -1227,5 +1243,138 @@ describe('OnePeerRouter', () => {
       5000,
       'both blocks to land',
     );
+  });
+
+  describe('blocks nobody waits for any more (expected, abandon)', () => {
+    const ALL = { fromBlock: 0, toBlock: 7 };
+    const blocks = (...i: number[]): Set<number> => new Set(i);
+
+    it('a silent seeder: its requests stop being expected, are cancelled, and count as its debt', async () => {
+      const w = await world(8, 1);
+      const r = routed(w.viewer, { budget: () => 8 });
+      const key = toHex(w.viewer.key);
+      const [link] = w.links;
+      const [remote] = w.remotes;
+      link!.hold();
+      const requests: unknown[] = [];
+      const one = w.viewer.get(1, { activeRequests: requests });
+      const failed = one.then(
+        () => null,
+        (e: unknown) => (e as { code?: string }).code,
+      );
+      const range = w.viewer.download({ start: 2, end: 4 });
+      await until(() => w.uploads[0] === 3, 5000, 'three requests to reach the seeder');
+      expect(r.expected(key, ALL, 60_000)).toEqual(blocks(1, 2, 3));
+      expect(r.expected(key, { fromBlock: 2, toBlock: 2 }, 60_000)).toEqual(blocks(2));
+      expect(r.expected('ff'.repeat(32), ALL, 60_000)).toEqual(blocks());
+      await sleep(150);
+      expect(r.expected(key, ALL, 100)).toEqual(blocks());
+      expect(r.debt(remote!)).toBe(0);
+      r.abandon(key, blocks(1, 2, 3), () => {
+        w.viewer.clearRequests(requests);
+        range.destroy();
+      });
+      expect(await failed).toBe('REQUEST_CANCELLED');
+      expect(r.inflight(remote!)).toBe(0);
+      expect(r.inflightOn(key, ALL)).toBe(0);
+      // It did send them: it counts them, and so do we.
+      expect(r.debt(remote!)).toBe(3);
+      expect(r.isStalled(remote!)).toBe(true);
+      // What arrives now is dropped, never owed.
+      link!.release();
+      await sleep(100);
+      expect(w.downloads).toEqual([]);
+      // Asked again, it delivers, and is back to normal.
+      expect(await within(w.viewer.get(1), 5000)).not.toBeNull();
+      expect(r.isStalled(remote!)).toBe(false);
+    });
+
+    it('a block another reader waits for is left alone, and so is one that is not named', async () => {
+      const w = await world(8, 1);
+      const r = routed(w.viewer, { budget: () => 8 });
+      const key = toHex(w.viewer.key);
+      const [link] = w.links;
+      link!.hold();
+      const mine: unknown[] = [];
+      const gone = w.viewer.get(1, { activeRequests: mine }).catch(() => 'gone');
+      const theirs = w.viewer.get(1);
+      const range = w.viewer.download({ start: 5, end: 6 });
+      await until(() => w.uploads[0] === 2, 5000, 'both blocks to be asked for');
+      r.abandon(key, blocks(1), () => {
+        w.viewer.clearRequests(mine);
+      });
+      expect(await gone).toBe('gone');
+      expect(r.debt(w.remotes[0]!)).toBe(0);
+      expect(r.isStalled(w.remotes[0]!)).toBe(false);
+      expect(r.expected(key, ALL, 60_000)).toEqual(blocks(1, 5));
+      link!.release();
+      expect(await within(theirs, 5000)).not.toBeNull();
+      await within(range.done(), 5000);
+      expect(perIndex(w.downloads)).toEqual(
+        new Map([
+          [1, 1],
+          [5, 1],
+        ]),
+      );
+    });
+
+    it('one that nobody was asked for is never expected, and never asked for once given up', async () => {
+      const w = await world(8, 1);
+      let credit = 0;
+      const r = routed(w.viewer, { budget: () => credit });
+      const key = toHex(w.viewer.key);
+      const requests: unknown[] = [];
+      const read = w.viewer.get(1, { activeRequests: requests }).catch(() => 'gone');
+      const range = w.viewer.download({ start: 2, end: 4 });
+      await sleep(100);
+      expect(w.uploads[0]).toBe(0);
+      expect(r.expected(key, ALL, 60_000)).toEqual(blocks());
+      r.abandon(key, blocks(1, 2, 3), () => {
+        w.viewer.clearRequests(requests);
+        range.destroy();
+      });
+      expect(await read).toBe('gone');
+      expect(r.debt(w.remotes[0]!)).toBe(0);
+      credit = 8;
+      r.refresh();
+      await sleep(100);
+      expect(w.uploads[0]).toBe(0);
+    });
+
+    it('ending a range leaves its blocks on the wire: they land, once', async () => {
+      const w = await world(8, 1);
+      const r = routed(w.viewer, { budget: () => 8 });
+      const key = toHex(w.viewer.key);
+      const [link] = w.links;
+      link!.hold();
+      const range = w.viewer.download({ start: 2, end: 3 });
+      await until(() => w.uploads[0] === 1, 5000, 'the block to be asked for');
+      range.destroy();
+      expect(r.expected(key, ALL, 60_000)).toEqual(blocks(2));
+      link!.release();
+      await until(() => w.downloads.length === 1, 5000, 'the block to land');
+      expect(r.debt(w.remotes[0]!)).toBe(0);
+      expect(r.expected(key, ALL, 60_000)).toEqual(blocks());
+    });
+
+    it('a seeder that leaves is no longer expected to deliver', async () => {
+      const w = await world(8, 1);
+      const r = routed(w.viewer, { budget: () => 8 });
+      const key = toHex(w.viewer.key);
+      w.links[0]!.hold();
+      const range = w.viewer.download({ start: 2, end: 4 });
+      await until(() => w.uploads[0] === 2, 5000, 'the blocks to be asked for');
+      w.links[0]!.destroy();
+      await until(() => w.viewer.peers.length === 0, 5000, 'the seeder to leave');
+      expect(r.expected(key, ALL, 60_000)).toEqual(blocks());
+      // The caller's own requests end even when no router is left to say anything (shutdown).
+      r.close();
+      let ended = 0;
+      r.abandon(key, blocks(2, 3), () => {
+        ended++;
+        range.destroy();
+      });
+      expect(ended).toBe(1);
+    });
   });
 });

@@ -13,7 +13,9 @@
  * So every block the worker asks the network for first takes one unit of credit here, and
  * the unit comes back only when the block is SETTLED: its `PAY` was acknowledged by the
  * seeder that sent it (`ACK`, ok or not), or it came from a peer we have no `pay/1` with
- * (nothing is owed), or the request died without the block arriving.
+ * (nothing is owed), or the request died without the block arriving. Two downloaders may want the
+ * same block (two play sessions of one video): it takes one unit, each of them holds a CLAIM on
+ * it, and a request that ends without the block gives back its own claim only (`release`).
  *
  * Issue #8 split the job in two. The pool is now the DOWNLOADER's budget: how many blocks it may
  * have requested or unpaid in all, which `SeederCredit` keeps at the sum of the connected
@@ -49,7 +51,8 @@ export class CreditCancelled extends Error {
 
 export class CreditPool {
   private lim: number;
-  private readonly held = new Set<string>();
+  /** Block → how many requests claim its unit. */
+  private readonly held = new Map<string, number>();
   private readonly waiters: Waiter[] = [];
   private readonly listeners = new Set<() => void>();
   private readonly pressureListeners = new Set<() => void>();
@@ -107,12 +110,11 @@ export class CreditPool {
   /** Take a unit now if one is free AND nobody is queued; `true` when this block holds one. */
   tryAcquire(core: string, index: number): boolean {
     const id = unit(core, index);
-    if (this.held.has(id)) return true;
-    if (this.waiters.length > 0 || this.held.size >= this.lim) {
+    if (!this.held.has(id) && (this.waiters.length > 0 || this.held.size >= this.lim)) {
       this.pressure();
       return false;
     }
-    this.held.add(id);
+    this.claim(id);
     return true;
   }
 
@@ -120,7 +122,7 @@ export class CreditPool {
   acquire(core: string, index: number): CreditWaiter {
     const id = unit(core, index);
     if (this.held.has(id) || (this.waiters.length === 0 && this.held.size < this.lim)) {
-      this.held.add(id);
+      this.claim(id);
       return { promise: Promise.resolve(), cancel: () => undefined };
     }
     const w: Waiter = { id, resolve: null, reject: null };
@@ -149,7 +151,18 @@ export class CreditPool {
     for (const cb of [...this.listeners]) cb();
   }
 
-  /** Called after every settle (gates re-run their lookahead). */
+  /**
+   * One request for the block ended without it. Its unit is free again, unless another request
+   * claims it too (every successful `acquire` / `tryAcquire` is one claim).
+   */
+  release(core: string, index: number): void {
+    const id = unit(core, index);
+    const claims = this.held.get(id) ?? 0;
+    if (claims > 1) this.held.set(id, claims - 1);
+    else this.settle(core, index);
+  }
+
+  /** Called whenever a unit comes back (gates re-run their lookahead). */
   onAvailable(cb: () => void): () => void {
     this.listeners.add(cb);
     return () => this.listeners.delete(cb);
@@ -165,15 +178,17 @@ export class CreditPool {
     }
   }
 
+  private claim(id: string): void {
+    this.held.set(id, (this.held.get(id) ?? 0) + 1);
+  }
+
   /** Serve queued acquirers in order while units are free (a block already held costs none). */
   private grant(): void {
     for (;;) {
       const w = this.waiters[0];
       if (w === undefined) return;
-      if (!this.held.has(w.id)) {
-        if (this.held.size >= this.lim) return;
-        this.held.add(w.id);
-      }
+      if (!this.held.has(w.id) && this.held.size >= this.lim) return;
+      this.claim(w.id);
       this.waiters.shift();
       w.resolve?.();
     }
