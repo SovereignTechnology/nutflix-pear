@@ -274,6 +274,19 @@ describe('play sessions (dev mocks on a local testnet)', () => {
     await w.call('play.close', { sid: s });
   });
 
+  it('lists a viewer banned on two devices once, and an unban lifts both', async () => {
+    const seeder = w.host.internals.seeder!;
+    const pubkey = mocks.asPubkey('two-devices');
+    const devices = [1, 2].map((n) => new Uint8Array(32).fill(n));
+    for (const noiseKey of devices) seeder.ban({ pubkey, noiseKey }, 'double-spend');
+    const { banned } = await w.call('seeder.status', {});
+    expect(banned).toHaveLength(1);
+    expect(banned[0]).toMatchObject({ pubkey, reason: 'double-spend' });
+    await w.call('seeder.unban', { pubkey });
+    expect((await w.call('seeder.status', {})).banned).toEqual([]);
+    expect(devices.map((d) => seeder.banList.isNoiseBanned(d))).toEqual([false, false]);
+  });
+
   it('reports a valid seeder status and pushes it after changes', async () => {
     const s = await w.call('seeder.status', {});
     expect(isStatus(s)).toBe(true);

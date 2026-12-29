@@ -68,6 +68,51 @@ describe('BanList', () => {
     expect(b2.entries()).toHaveLength(0);
   });
 
+  it.each([
+    ['the account', { pubkey: pubkey('two devices') }],
+    ['its first device', { noiseKey: noiseKey(3) }],
+    ['its second device', { noiseKey: noiseKey(4) }],
+  ])(
+    'unban by %s lifts every ban of an account banned on two devices, on disk too',
+    async (_what, key) => {
+      const b = await loadedBanList(dir);
+      const pk = pubkey('two devices');
+      for (const n of [3, 4]) b.ban({ pubkey: pk, noiseKey: noiseKey(n), reason: 'x' });
+      b.ban({ noiseKey: noiseKey(4), reason: 'the device alone' });
+      b.ban({ pubkey: pubkey('other'), noiseKey: noiseKey(5), reason: 'x' });
+      expect(b.unban(key)).toBe(true);
+      await b.flushed();
+      for (const list of [b, await loadedBanList(dir)]) {
+        expect(list.isPubkeyBanned(pk)).toBe(false);
+        expect([3, 4, 5].map((n) => list.isNoiseBanned(noiseKey(n)))).toEqual([false, false, true]);
+        expect(list.entries()).toHaveLength(1);
+      }
+      expect(b.unban({ pubkey: pk })).toBe(false);
+    },
+  );
+
+  it('unban frees a device two accounts were banned on; the other account stays banned', async () => {
+    const b = await loadedBanList(dir);
+    for (const who of ['one', 'two'])
+      b.ban({ pubkey: pubkey(who), noiseKey: noiseKey(6), reason: 'x' });
+    expect(b.unban({ pubkey: pubkey('one') })).toBe(true);
+    await b.flushed();
+    for (const list of [b, await loadedBanList(dir)]) {
+      expect(list.isPubkeyBanned(pubkey('one'))).toBe(false);
+      expect(list.isNoiseBanned(noiseKey(6))).toBe(false);
+      expect(list.isPubkeyBanned(pubkey('two'))).toBe(true);
+    }
+  });
+
+  it('asBanEntries() has one entry for an account banned on two devices: the newest', async () => {
+    const b = await loadedBanList(dir);
+    b.ban({ pubkey: pubkey('v'), noiseKey: noiseKey(3), reason: 'first' });
+    b.ban({ pubkey: pubkey('v'), noiseKey: noiseKey(4), reason: 'second' });
+    b.ban({ noiseKey: noiseKey(5), reason: 'no account' });
+    expect(b.entries()).toHaveLength(3);
+    expect(b.asBanEntries().map((e) => [e.pubkey, e.reason])).toEqual([[pubkey('v'), 'second']]);
+  });
+
   it('close() waits for what was banned before it, and later bans are not written', async () => {
     const b = await loadedBanList(dir);
     b.ban({ pubkey: pubkey('before'), reason: 'x' });
