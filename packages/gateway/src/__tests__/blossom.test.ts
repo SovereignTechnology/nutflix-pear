@@ -342,6 +342,32 @@ describe('F15: a per-pubkey upload quota', () => {
     expect((await put(r, big)).status).toBe(413); // 2 + 5 > 6 for UPLOADER
   });
 
+  it('an existing blob does not become that of a sender who is gone before it is looked up', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: pubkey('first') });
+    const r = await quotaRig(auth);
+    const big = fixtureBytes(5, 14);
+    expect((await put(r, big)).status).toBe(201);
+    auth.defaultResult = { ok: true, pubkey: UPLOADER };
+    const { blossom, seeder } = r.gateway;
+    const handle = blossom.handle.bind(blossom);
+    const storedBlob = seeder.storedBlob.bind(seeder);
+    const { socket, put: upload } = connection(r);
+    const handled = new Promise<void>((resolve) => {
+      vi.spyOn(blossom, 'handle').mockImplementationOnce(async (req, res) => {
+        vi.spyOn(seeder, 'storedBlob').mockImplementationOnce(async (hash) => {
+          socket.destroy();
+          await until(() => req.destroyed);
+          return storedBlob(hash);
+        });
+        await handle(req, res);
+        resolve();
+      });
+    });
+    upload(big, BLOCK);
+    await handled;
+    expect((await put(r, fixtureBytes(2, 15))).status).toBe(201); // with the 5 blocks it would not fit
+  });
+
   it('two uploads at once cannot both slip under the quota (in-flight bytes are held)', async () => {
     const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
     const r = await quotaRig(auth);

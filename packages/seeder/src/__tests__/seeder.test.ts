@@ -713,7 +713,42 @@ describe('Seeder façade', () => {
       });
       s.engine.markSpentAtMint(seederProofs.proofs.map((p) => p.secret));
       await s.seeder.close();
+      const saved = await s.savedBans();
+      expect(saved.isPubkeyBanned(pubkey('closing'))).toBe(true);
+      expect(saved.isNoiseBanned(noiseKey(30))).toBe(true);
+    });
+
+    it('a ban that comes while the other files are written is saved too', async () => {
+      const s = await paying();
+      const written = gate();
+      const waits = vi.spyOn(s.seeder.index, 'flushed').mockImplementation(() => written.opened);
+      const closing = s.seeder.close();
+      await vi.waitFor(() => {
+        expect(waits).toHaveBeenCalled();
+      });
+      await s.seeder.banList.flushed();
+      s.seeder.banList.ban({ pubkey: pubkey('closing'), reason: 'forged-proof' });
+      written.open();
+      await closing;
       expect((await s.savedBans()).isPubkeyBanned(pubkey('closing'))).toBe(true);
+    });
+
+    it('who closes it a second time waits for the same shutdown', async () => {
+      const s = await paying();
+      const flushed = gate();
+      const flush = s.engine.flush.bind(s.engine);
+      s.engine.flush = async () => {
+        await flushed.opened;
+        return flush();
+      };
+      const done: string[] = [];
+      const first = s.seeder.close().then(() => done.push('first'));
+      const second = s.seeder.close().then(() => done.push('second'));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(done).toEqual([]);
+      flushed.open();
+      await Promise.all([first, second]);
+      expect(s.flushes()).toBe(1);
     });
 
     it('one whose check does not end keeps the others waiting for 2 s, and the shutdown no longer', async () => {
