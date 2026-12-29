@@ -307,7 +307,7 @@ interface Pending {
   peer: NostrPubkey;
   readonly msg: PayMessage;
   stage: 'redeem' | 'nutzap';
-  /** The creator set was checked at the mint already (F11: only before its FIRST nutzap). */
+  /** The creator set needs no check at the mint any more (F11; see `PendingPay.creatorChecked`). */
   creatorChecked?: boolean;
   /** A redeem was sent to the mint before (F31; see `PendingPay.redeemTried`). */
   redeemTried?: boolean;

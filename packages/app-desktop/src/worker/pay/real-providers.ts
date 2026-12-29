@@ -271,8 +271,13 @@ export function realProviders(o: RealProviderOptions): RealProviders {
       try {
         await request('seller.nutzap', { set, core: ctx.core });
       } catch (err) {
-        // The host was gone, or it knows no creator for this share yet: nothing was published.
-        if (err instanceof HostGoneError || (err instanceof IpcError && err.code === 'not-found'))
+        // The host was gone, or it knows no creator for this share yet: nothing was published. Our own
+        // share is redeemed there, and what fails after that may carry any code.
+        const own = set.lockedTo.toLowerCase() === payments.p2pk.toLowerCase();
+        if (
+          err instanceof HostGoneError ||
+          (!own && err instanceof IpcError && err.code === 'not-found')
+        )
           throw new payment.NotSentError(err.message, { cause: err });
         throw err;
       }
