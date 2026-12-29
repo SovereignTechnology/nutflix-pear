@@ -340,7 +340,7 @@ describe('NfxBeaconWatch', () => {
       // Valid but for its size: blanks around the JSON.
       signed(generateSecretKey(), clock.now, tags, good.content.padEnd(MAX_BEACON_BYTES + 1)),
     ])
-      subs[0]?.push(bad as NostrEvent);
+      subs[0]?.push(bad);
     expect(w.seen(v)).toEqual([]);
     const large = signed(
       generateSecretKey(),

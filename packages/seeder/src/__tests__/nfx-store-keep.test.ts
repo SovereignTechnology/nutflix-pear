@@ -189,9 +189,11 @@ describe('NfxStore kept videos', () => {
     expect(await onDisk(dir)).toEqual([]);
   });
 
-  it('takes up a rendition of very many files in one pass over them', async () => {
-    const { store } = await open();
-    const n = 20_000;
+  // A search of the files seen so far, per file, takes several times this limit.
+  it('takes up very many files in one pass over them', { timeout: 8_000 }, async () => {
+    // Its list and its playlist alone are 12 MB.
+    const { store } = await open(64 * 1024 * 1024);
+    const n = 65_000;
     const init = 'f'.repeat(64);
     const segments = Array.from({ length: n }, (_, i) => i.toString(16).padStart(64, '0'));
     const enc = new TextEncoder();
@@ -224,7 +226,6 @@ describe('NfxStore kept videos', () => {
         },
       ],
     });
-    // A search of the files seen so far, per file, takes well over this test's time limit.
     const r = await store.beginKeep({
       video,
       root: sha(hashListBytes),
