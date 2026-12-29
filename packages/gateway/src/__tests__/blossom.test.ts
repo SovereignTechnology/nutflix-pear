@@ -1335,19 +1335,49 @@ describe('BUD-04 PUT /mirror', () => {
           },
     );
 
-  it('F15: two mirrors at once of unknown length cannot both slip under the quota', async () => {
-    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+  it('F15: a mirror that is longer than its origin declared counts with what came', async () => {
+    const r = await rig({
+      auth: new FakeBlossomAuth({ ok: true, pubkey: UPLOADER }),
+      deps: {
+        mirrorFetch: () =>
+          Promise.resolve({
+            status: 200,
+            contentType: 'video/mp4',
+            contentLength: 1,
+            body: iter(blob),
+          }),
+      },
+      raw: {
+        blossom: {
+          publicUrl: 'http://gw.test',
+          allowMirror: true,
+          mirrorAllowedHosts: ['cdn.example'],
+          maxBytesPerPubkey: 2 * BLOCK,
+        },
+      },
+    });
+    const res = await request(`${r.url}/mirror`, {
+      method: 'PUT',
+      headers: { Authorization: 'Nostr x' },
+      body: JSON.stringify({ url: `https://cdn.example/${blobSha}.mp4` }),
+    });
+    expect([res.status, res.headers['x-reason']]).toEqual([413, QUOTA_REASON]);
+    expect(r.gateway.seeder.hasBlob(blobSha)).toBe(false);
+    await until(() => spooled(r).length === 0);
+  });
+
+  it('F15: a mirror that is shorter than declared takes no more of the quota than what came', async () => {
     const blobs = new Map<string, Uint8Array>(
-      [31, 32].map((seed) => fixtureBytes(3, seed)).map((b) => [sha(b), b]),
+      [41, 42].map((seed) => fixtureBytes(1, seed)).map((b) => [sha(b), b]),
     );
     const r = await rig({
-      auth,
+      auth: new FakeBlossomAuth({ ok: true, pubkey: UPLOADER }),
       deps: {
         mirrorFetch: (url: URL) =>
           Promise.resolve({
             status: 200,
             contentType: 'video/mp4',
-            contentLength: null,
+            contentLength: 2 * BLOCK,
             body: iter(blobs.get(path.basename(url.pathname, '.mp4')) ?? new Uint8Array(0)),
           }),
       },
@@ -1356,43 +1386,86 @@ describe('BUD-04 PUT /mirror', () => {
           publicUrl: 'http://gw.test',
           allowMirror: true,
           mirrorAllowedHosts: ['cdn.example'],
-          maxBytesPerPubkey: 5 * BLOCK,
+          maxBytesPerPubkey: 3 * BLOCK,
         },
       },
     });
-    const { seeder } = r.gateway;
-    const putFile = seeder.putFile.bind(seeder);
-    let puts = 0;
-    let goOn: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => {
-      goOn = resolve;
-    });
-    seeder.putFile = async (file, opts) => {
-      puts++;
-      await held;
-      return putFile(file, opts);
-    };
-    const mirror = (hash: string) =>
-      request(`${r.url}/mirror`, {
+    const got: number[] = [];
+    for (const hash of blobs.keys()) {
+      const res = await request(`${r.url}/mirror`, {
         method: 'PUT',
         headers: { Authorization: 'Nostr x' },
         body: JSON.stringify({ url: `https://cdn.example/${hash}.mp4` }),
       });
-    const [a, b] = [...blobs.keys()] as [string, string];
-    const first = mirror(a);
-    await vi.waitFor(() => {
-      expect(puts).toBe(1);
-    });
-    let answered = false;
-    const second = mirror(b).finally(() => {
-      answered = true;
-    });
-    await vi.waitFor(() => {
-      expect(answered || puts === 2).toBe(true);
-    });
-    goOn();
-    expect([(await first).status, (await second).status]).toEqual([201, 413]); // 3 + 3 > 5
+      got.push(res.status);
+    }
+    expect(got).toEqual([201, 201]);
   });
+
+  it.each([
+    ['unknown', null],
+    ['wrongly declared', 1],
+  ])(
+    'F15: two mirrors at once of %s length cannot both slip under the quota',
+    async (_what, contentLength) => {
+      const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+      const blobs = new Map<string, Uint8Array>(
+        [31, 32].map((seed) => fixtureBytes(3, seed)).map((b) => [sha(b), b]),
+      );
+      const r = await rig({
+        auth,
+        deps: {
+          mirrorFetch: (url: URL) =>
+            Promise.resolve({
+              status: 200,
+              contentType: 'video/mp4',
+              contentLength,
+              body: iter(blobs.get(path.basename(url.pathname, '.mp4')) ?? new Uint8Array(0)),
+            }),
+        },
+        raw: {
+          blossom: {
+            publicUrl: 'http://gw.test',
+            allowMirror: true,
+            mirrorAllowedHosts: ['cdn.example'],
+            maxBytesPerPubkey: 5 * BLOCK,
+          },
+        },
+      });
+      const { seeder } = r.gateway;
+      const putFile = seeder.putFile.bind(seeder);
+      let puts = 0;
+      let goOn: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        goOn = resolve;
+      });
+      seeder.putFile = async (file, opts) => {
+        puts++;
+        await held;
+        return putFile(file, opts);
+      };
+      const mirror = (hash: string) =>
+        request(`${r.url}/mirror`, {
+          method: 'PUT',
+          headers: { Authorization: 'Nostr x' },
+          body: JSON.stringify({ url: `https://cdn.example/${hash}.mp4` }),
+        });
+      const [a, b] = [...blobs.keys()] as [string, string];
+      const first = mirror(a);
+      await vi.waitFor(() => {
+        expect(puts).toBe(1);
+      });
+      let answered = false;
+      const second = mirror(b).finally(() => {
+        answered = true;
+      });
+      await vi.waitFor(() => {
+        expect(answered || puts === 2).toBe(true);
+      });
+      goOn();
+      expect([(await first).status, (await second).status]).toEqual([201, 413]); // 3 + 3 > 5
+    },
+  );
 
   it('an upload or a mirror of bytes that a failed put left behind is not answered as stored', async () => {
     const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });

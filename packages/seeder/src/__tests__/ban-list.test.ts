@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import type { SeederFs } from '../adapters/fs.js';
 import { BAN_FILE, BanList } from '../store/ban-list.js';
 import { toHex } from '../util/hex.js';
 import { adapters, loadedBanList, noiseKey, pubkey, tmpDir } from './helpers.js';
@@ -85,6 +86,25 @@ describe('BanList', () => {
     b.ban({ pubkey: pubkey('meanwhile'), reason: 'x' });
     await closing;
     expect((await loadedBanList(dir)).isPubkeyBanned(pubkey('meanwhile'))).toBe(true);
+  });
+
+  it('a write that fails is reported (lastPersistError), and the next one clears it', async () => {
+    let fail = true;
+    const fs: SeederFs = {
+      ...adapters.fs,
+      writeFile: (p, data) =>
+        fail ? Promise.reject(new Error('disk full')) : adapters.fs.writeFile(p, data),
+    };
+    const b = new BanList({ ...adapters, fs, dataDir: dir });
+    await b.load();
+    b.ban({ pubkey: pubkey('first'), reason: 'x' });
+    await b.flushed();
+    expect(b.lastPersistError?.message).toBe('disk full');
+    fail = false;
+    b.ban({ pubkey: pubkey('second'), reason: 'x' });
+    await b.flushed();
+    expect(b.lastPersistError).toBeNull();
+    expect((await loadedBanList(dir)).entries()).toEqual(b.entries());
   });
 
   it('ignores a corrupt file (flagging it) and refuses to mutate before load', async () => {
