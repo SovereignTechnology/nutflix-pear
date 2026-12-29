@@ -222,8 +222,6 @@ export class NfxWatchSession {
   private readonly written = new Map<string, number>();
   /** Files being deleted to make room, by sha: the writes that need the room wait for them. */
   private readonly dropping = new Map<string, Promise<void>>();
-  /** Files whose deletion failed, by sha: still counted, until they are written again. */
-  private readonly undeleted = new Set<string>();
   /** How many reads use a file now, by sha: it is not deleted meanwhile. */
   private readonly reading = new Map<string, number>();
   /** Bytes in the spool: the writes under way too, and a file until its deletion succeeded. */
@@ -641,6 +639,11 @@ export class NfxWatchSession {
     }
     if (this.isClosed()) return;
     // Checked and spooled: servable even if the session failed meanwhile.
+    this.arrived(i);
+  }
+
+  /** Segment `i` is in the spool: the reads that wait for it go on. */
+  private arrived(i: number): void {
     this.segments[i] = 'ready';
     this.wanted.delete(i);
     const set = this.waiters.get(i);
@@ -661,10 +664,11 @@ export class NfxWatchSession {
   private async write(sha: string, bytes: Uint8Array): Promise<void> {
     await this.dropping.get(sha);
     // A file that could not be deleted is counted already, and this write replaces it.
-    if (!this.undeleted.delete(sha)) this.spoolBytes += bytes.byteLength;
-    // A deletion that fails makes no room: others are tried, while there are any.
+    if (!this.written.has(sha)) this.spoolBytes += bytes.byteLength;
+    // A deletion that fails makes no room: others are tried, each once, while there are any.
+    const tried = new Set<string>();
     while (this.spoolBytes > this.maxSpoolBytes) {
-      this.makeRoom();
+      this.makeRoom(tried);
       if (this.dropping.size === 0) break;
       await Promise.all(this.dropping.values());
     }
@@ -677,9 +681,9 @@ export class NfxWatchSession {
   /**
    * Deletes segments until the spool will be within its limit: the farthest from the cursor first,
    * and none that is being read, nor any of the window from the segment before the cursor on,
-   * which the player reads or is about to.
+   * which the player reads or is about to. Leaves out the files `tried`, and adds its own to them.
    */
-  private makeRoom(): void {
+  private makeRoom(tried: Set<string>): void {
     if (this.plan === null) return;
     const segments = this.plan.segments;
     const from = Math.max(0, this.cursor - 1);
@@ -690,34 +694,42 @@ export class NfxWatchSession {
       this.spoolBytes - this.leavingBytes > this.maxSpoolBytes &&
       (first < from || last >= to)
     ) {
-      const i = first < from && (last < to || from - first >= last - to) ? first++ : last--;
+      const behind = last < to || this.cursor - first >= last - this.cursor;
+      const i = first < from && behind ? first++ : last--;
       const sha = segments[i]?.sha256;
-      if (sha === undefined || this.segments[i] !== 'ready' || this.reading.has(sha)) continue;
-      this.drop(sha);
-      // No other segment is ready by this file: it says when it starts, and no two start together.
-      this.segments[i] = 'pending';
+      if (sha === undefined || this.segments[i] !== 'ready') continue;
+      if (this.reading.has(sha) || tried.has(sha)) continue;
+      tried.add(sha);
+      this.drop(i, sha);
     }
   }
 
-  /** Deletes a segment's file. */
-  private drop(sha: string): void {
+  /** Deletes the file of segment `i`. One that cannot be deleted stays, and all is as before. */
+  private drop(i: number, sha: string): void {
     const size = this.written.get(sha);
     if (size === undefined) return;
     this.written.delete(sha);
     this.spooled.delete(sha);
+    // No other segment is ready by this file: it says when it starts, and no two start together.
+    this.segments[i] = 'pending';
     this.leavingBytes += size;
-    const ended = (freed: number): void => {
-      this.spoolBytes -= freed;
+    const ended = (deleted: boolean): void => {
       this.leavingBytes -= size;
       this.dropping.delete(sha);
+      if (deleted) {
+        this.spoolBytes -= size;
+        return;
+      }
+      this.written.set(sha, size);
+      // Unless it is being fetched again: that write replaces it.
+      if (this.segments[i] === 'pending') this.arrived(i);
     };
     const gone = this.o.fs.unlink(this.o.fs.join(this.o.dir, sha)).then(
       () => {
-        ended(size);
+        ended(true);
       },
-      () => {
-        this.undeleted.add(sha);
-        ended(0); // Still there, so it still counts.
+      (err: unknown) => {
+        ended((err as { code?: unknown } | null)?.code === 'ENOENT');
       },
     );
     this.dropping.set(sha, gone);
