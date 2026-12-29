@@ -174,6 +174,22 @@ describe('worker pending-PAY journal', () => {
     expect(held.map((x) => [x.stage, x.creatorChecked])).toEqual([['nutzap', true]]);
   });
 
+  it("another account's share of its own video waits in the journal for it", async () => {
+    const asked = vi.fn(notFound);
+    const other = publicKey();
+    const { p, dir } = await start(
+      holding(accepted(other, 1, 'nutzap', other)),
+      undefined,
+      undefined,
+      asked,
+    );
+    await p.seederEngine.flush();
+    expect(asked).not.toHaveBeenCalled();
+    expect(p.seederEngine.pendingCount()).toBe(0);
+    const held = replayJournal(await readFile(join(dir, 'pending.jsonl'), 'utf8'));
+    expect(held.map((x) => [x.stage, x.creatorChecked])).toEqual([['nutzap', undefined]]);
+  });
+
   it('an unreadable journal keeps payments off rather than drop what it held', async () => {
     await expect(
       start(async (d) => {

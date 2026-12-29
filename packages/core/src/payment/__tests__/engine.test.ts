@@ -1638,6 +1638,63 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
     ]);
   });
 
+  it('F31: that a lost redeem was ours is saved before the next call', async () => {
+    const w = await world();
+    const mints = ['one', 'one', 'two', 'three'].map(
+      (m) => `https://${m}.flush.example` as MintUrl,
+    );
+    const all = waiting(w.msg, 4).map((p, at) => ({
+      ...p,
+      msg: { ...p.msg, seederProofs: { ...p.msg.seederProofs, mint: mints[at]! } },
+      ...(at < 3 ? { redeemTried: true } : {}),
+    }));
+    const lost = new Set(
+      all.slice(0, 3).flatMap((p) => p.msg.seederProofs.proofs.map((x) => x.secret)),
+    );
+    let saved: readonly PendingPay[] = all;
+    /** At each call: how many PAYs are saved as not redeemed. */
+    const calls: [string, number][] = [];
+    const call = (name: string): void => {
+      calls.push([name, saved.filter((p) => p.stage === 'redeem').length]);
+    };
+    const seeder = new RealPaymentEngine({
+      ...w.seederDeps,
+      seen: new SeenSecrets(),
+      persistPending: (items) => {
+        saved = [...items];
+      },
+      redeem: (set) => {
+        call('redeem');
+        return set.proofs.some((p) => lost.has(p.secret))
+          ? Promise.reject(Object.assign(new Error('already spent'), { code: 'spent' }))
+          : Promise.resolve(sats(1));
+      },
+      checkSpent: (set) => {
+        call('check');
+        return Promise.resolve(set.proofs.map((p) => lost.has(p.secret)));
+      },
+      spentByUs: () => {
+        call('whose');
+        return Promise.resolve(true);
+      },
+      nutzap: () => Promise.resolve(),
+    });
+    seeder.restorePending(all);
+    expect(await seeder.flush()).toEqual({ swapped: 4 * 12, nutzapped: 4 * 8, failed: 0 });
+    expect(calls).toEqual([
+      // The first mint has two of them, the second one.
+      ['redeem', 4],
+      ['check', 4],
+      ['whose', 4],
+      ['whose', 3],
+      ['redeem', 2],
+      ['whose', 2],
+      ['redeem', 1],
+      // The creators' shares.
+      ['check', 0],
+    ]);
+  });
+
   it('a mint that is slow with the share of our own video does not count as silent relays', async () => {
     const w = await world();
     const time = clock();
