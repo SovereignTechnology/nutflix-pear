@@ -159,6 +159,34 @@ describe('the session backstop (≤ 1 unpaused session per webContents)', () => 
     expect(unpaused(4)).toBe(1);
   });
 
+  // "Couldn't switch… The current quality keeps playing": it was paused before the worker was asked.
+  it('a quality the worker refuses leaves the current one playing', async () => {
+    let refuse = false;
+    r = await rig({
+      flags: { devMocks: true },
+      worker: {
+        handlers: {
+          'play.open': (a) => {
+            if (refuse) throw new Error('no-seeders: nobody is seeding this quality right now');
+            const link = `http://127.0.0.1:45000/${'t'.repeat(64)}/${a.sid}` as const;
+            return { key: a.rendition.hyper.core, link };
+          },
+        },
+      },
+    });
+    await r.ready();
+    const videos = await seedVideos(kit, r.pool, new kit.TestSigner(), mocks.VIDEOS.slice(0, 4));
+    const v = videos.find((x) => x.video.renditions.length > 1)!.video;
+    const s = await r.host.adapter.openSession(3, v.id, v.renditions[0]!.label);
+    refuse = true;
+    expect(await codeOf(s.switchAsync(v.renditions[1]!.label))).toBe('no-seeders');
+    expect([s.closed, s.paused]).toEqual([false, false]);
+    expect(r.worker().calls('play.pause')).toEqual([]);
+    refuse = false;
+    const next = await s.switchAsync(v.renditions[1]!.label);
+    expect([s.closed, next.closed, next.paused]).toEqual([true, false, false]);
+  });
+
   it('two concurrent opens in one webContents still end with exactly one unpaused', async () => {
     const { r, videos } = await devRig();
     const a = r.host.adapter;

@@ -381,9 +381,11 @@ app.on('web-contents-created', (_event, wc) => {
     gate.webContentsGone(wc.id);
   });
   // A new document in the same webContents (crash recovery, our reload after a host restart):
-  // the old page's subscriptions, sessions and file tokens die with it.
-  wc.on('did-start-navigation', (details) => {
-    if (details.isMainFrame && !details.isSameDocument) gate.webContentsGone(wc.id);
+  // the old page's subscriptions, sessions and file tokens die with it. Only once it is there:
+  // a navigation that `hardenWebContents` stops (a clicked link, "Open in wallet") starts too,
+  // and the page stays.
+  wc.on('did-navigate', () => {
+    gate.webContentsGone(wc.id);
   });
   wc.on('render-process-gone', () => {
     log('error', 'renderer.gone');
