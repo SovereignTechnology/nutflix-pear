@@ -349,9 +349,10 @@ export class PeerSession {
 
   private saveBan(reason: CutReason): void {
     const pubkey = this.pubkeyBound;
-    // Record the Noise key if it is not banned yet; keep an existing pubkey ban's reason.
-    if (!this.banList.isNoiseBanned(this.noiseKey)) {
-      const prior = pubkey !== null ? this.banList.entryFor(pubkey) : undefined;
+    // Record it if the account or the Noise key is not banned yet; an account keeps its reason.
+    const prior = pubkey !== null ? this.banList.entryFor(pubkey) : undefined;
+    const known = pubkey === null || prior !== undefined;
+    if (!known || !this.banList.isNoiseBanned(this.noiseKey)) {
       this.banList.ban({ pubkey, noiseKey: this.noiseKey, reason: prior?.reason ?? reason });
     }
     const id = this.accountId();

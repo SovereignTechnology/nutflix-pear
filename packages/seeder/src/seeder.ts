@@ -830,10 +830,12 @@ export class Seeder {
   }
 
   unban(target: { pubkey?: NostrPubkey; noiseKey?: Uint8Array }): boolean {
+    const { accounts, devices } = this.banList.linked(target);
     const ok = this.banList.unban(target);
-    if (target.pubkey !== undefined && this.engine.isBanned(target.pubkey))
-      this.engine.unban(target.pubkey);
-    if (target.noiseKey !== undefined) this.swarm?.peerInfo(target.noiseKey)?.ban(false);
+    // The engine knows a viewer that has not said HELLO by its device.
+    for (const id of [...accounts, ...devices] as NostrPubkey[])
+      if (this.engine.isBanned(id)) this.engine.unban(id);
+    for (const device of devices) this.swarm?.peerInfo(device)?.ban(false);
     return ok;
   }
 
@@ -932,7 +934,8 @@ export class Seeder {
         mint: detail.mint,
         amount: detail.amount,
       });
-      // The last flush runs when the sessions are cut: their keys are banned all the same.
+      // The last flush runs when the sessions are cut: the keys of those that `close()` found open
+      // are banned all the same.
       const theirs = this.lastSessions.filter((s) => s.pubkey === peer || s.noiseKeyHex === peer);
       theirs.push(...this.sessions.find(peer));
       const keys = new Map(theirs.map((s) => [s.noiseKeyHex, s.noiseKey]));

@@ -50,6 +50,12 @@ function validateBanFile(raw: unknown): BanFile | null {
   return { version: 1, bans };
 }
 
+/** `Map.set` leaves a key that is there already at its old place. */
+function setLast<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+}
+
 export interface BanListOptions {
   readonly fs: SeederFs;
   readonly crypto: SeederCrypto;
@@ -58,6 +64,11 @@ export interface BanListOptions {
 }
 
 export class BanList {
+  /**
+   * The last ban of each pair of account and device. All three maps are in the order the bans were
+   * made, which `at` (seconds) cannot tell; so is the file.
+   */
+  private readonly records = new Map<string, PersistedBan>();
   private readonly byPubkey = new Map<string, PersistedBan>();
   private readonly byNoise = new Map<string, PersistedBan>();
   private readonly store: JsonStore<BanFile>;
@@ -84,8 +95,7 @@ export class BanList {
   async load(): Promise<void> {
     const { value, corrupt } = await this.store.load();
     this.corruptOnLoad = corrupt;
-    this.byPubkey.clear();
-    this.byNoise.clear();
+    this.clear();
     for (const b of value.bans) this.index(b);
     this.loaded = true;
   }
@@ -107,29 +117,42 @@ export class BanList {
   }
 
   /**
-   * Lifts the ban of an account and of every device it was banned on (a record each). A device
-   * stands for the accounts banned on it. Another account that was banned on one of an account's
+   * What an unban of `key` lifts, `key` itself included: an account with every device it was banned
+   * on, a device (in hex) with the accounts that were banned on it and their other devices.
+   */
+  linked(key: { readonly pubkey?: NostrPubkey; readonly noiseKey?: Uint8Array }): {
+    readonly accounts: ReadonlySet<string>;
+    readonly devices: ReadonlySet<string>;
+  } {
+    const accounts = new Set<string>(key.pubkey !== undefined ? [key.pubkey] : []);
+    const devices = new Set<string>(key.noiseKey !== undefined ? [toHex(key.noiseKey)] : []);
+    const both = [...this.records.values()].flatMap(({ pubkey, noiseKey }) =>
+      pubkey !== null && noiseKey !== null ? [{ pubkey, noiseKey }] : [],
+    );
+    for (const b of both) if (devices.has(b.noiseKey)) accounts.add(b.pubkey);
+    for (const b of both) if (accounts.has(b.pubkey)) devices.add(b.noiseKey);
+    return { accounts, devices };
+  }
+
+  /**
+   * Lifts every ban of what is `linked()` to `key`. Another account that was banned on one of the
    * devices stays banned itself; the device does not. Persists.
    */
   unban(key: { readonly pubkey?: NostrPubkey; readonly noiseKey?: Uint8Array }): boolean {
     this.assertLoaded();
+    const { accounts, devices } = this.linked(key);
     const all = this.entries();
-    const accounts = new Set<string | null>();
-    const devices = new Set<string | null>();
-    if (key.pubkey !== undefined) accounts.add(key.pubkey);
-    if (key.noiseKey !== undefined) devices.add(toHex(key.noiseKey));
-    for (const b of all) if (b.pubkey !== null && devices.has(b.noiseKey)) accounts.add(b.pubkey);
-    for (const b of all) if (b.noiseKey !== null && accounts.has(b.pubkey)) devices.add(b.noiseKey);
-    if (!all.some((b) => accounts.has(b.pubkey) || devices.has(b.noiseKey))) return false;
-    this.byPubkey.clear();
-    this.byNoise.clear();
+    this.clear();
+    let lifted = false;
     for (const b of all) {
-      if (accounts.has(b.pubkey)) continue;
-      if (!devices.has(b.noiseKey)) this.index(b);
-      else if (b.pubkey !== null) this.index({ ...b, noiseKey: null });
+      const account = b.pubkey !== null && accounts.has(b.pubkey);
+      const device = b.noiseKey !== null && devices.has(b.noiseKey);
+      if (account || device) lifted = true;
+      if (!account && !device) this.index(b);
+      else if (!account && b.pubkey !== null) this.index({ ...b, noiseKey: null });
     }
-    this.persist();
-    return true;
+    if (lifted) this.persist();
+    return lifted;
   }
 
   isPubkeyBanned(pubkey: string): boolean {
@@ -148,10 +171,7 @@ export class BanList {
   readonly firewall = (remotePublicKey: Uint8Array): boolean => this.isNoiseBanned(remotePublicKey);
 
   entries(): readonly PersistedBan[] {
-    const seen = new Set<PersistedBan>();
-    for (const b of this.byPubkey.values()) seen.add(b);
-    for (const b of this.byNoise.values()) seen.add(b);
-    return [...seen].sort((a, b) => a.at - b.at);
+    return [...this.records.values()];
   }
 
   /** Contract-shaped view (`PaymentEngineSeeder.bans()`): each banned account once, its newest ban. */
@@ -185,9 +205,16 @@ export class BanList {
     this.closed = true;
   }
 
+  private clear(): void {
+    this.records.clear();
+    this.byPubkey.clear();
+    this.byNoise.clear();
+  }
+
   private index(b: PersistedBan): void {
-    if (b.pubkey !== null) this.byPubkey.set(b.pubkey, b);
-    if (b.noiseKey !== null) this.byNoise.set(b.noiseKey, b);
+    setLast(this.records, JSON.stringify([b.pubkey, b.noiseKey]), b);
+    if (b.pubkey !== null) setLast(this.byPubkey, b.pubkey, b);
+    if (b.noiseKey !== null) setLast(this.byNoise, b.noiseKey, b);
   }
 
   private persist(): void {
