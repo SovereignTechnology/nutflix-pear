@@ -62,6 +62,11 @@ export interface PendingOp {
   readonly spends: readonly CashuProof[];
   readonly created: UnixSeconds;
   /**
+   * When the same request last went out again, unless the mint refused that. It may still be in
+   * flight, so the entry is not dropped before this is as old as `created` has to be.
+   */
+  readonly resent?: UnixSeconds;
+  /**
    * `true` when `keep` was derived from a NUT-13 recovery phrase (ADR 0016). Signatures on such
    * outputs may be another wallet's on the same phrase, so they count as this operation's only when
    * the mint also shows it ran (NUT-07, or the quote ISSUED). Absent — random outputs, or an entry
@@ -141,6 +146,7 @@ export function isPendingOp(x: unknown): x is PendingOp {
     o['spends'].every(isStoredProof) &&
     typeof o['created'] === 'number' &&
     Number.isSafeInteger(o['created']) &&
+    (o['resent'] === undefined || Number.isSafeInteger(o['resent'])) &&
     (o['seeded'] === undefined || o['seeded'] === true)
   );
 }

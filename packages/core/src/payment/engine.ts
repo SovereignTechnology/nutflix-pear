@@ -1047,7 +1047,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
       // The share of our own video is redeemed at its mint, not published.
       const own = lockedTo.toLowerCase() === this.config.ownP2pk.toLowerCase();
       const who = own ? mint : RELAYS;
-      if (silent.has(who)) continue;
+      if (own ? silent.isSlow(mint) : silent.has(RELAYS)) continue;
       let send = group;
       const unchecked = group.filter((i) => i.creatorChecked !== true);
       const check = this.deps.checkSpent;

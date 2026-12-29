@@ -232,7 +232,7 @@ export interface SpendContext {
  */
 export const PENDING_SETTLE_AFTER_S = 600;
 
-/** A mint that cannot say within this time what it signed is not asked about the next entry. */
+/** A mint that has not said within this time what it signed is not asked about the next entry. */
 const RESTORE_HANGS_MS = 10_000;
 
 export type WalletErrorCode =
@@ -729,7 +729,7 @@ export class Spender {
         [],
         output.type === 'deterministic',
       );
-    if (prior === undefined) await this.ctx.store.commit({ mint, spent: [], added: [], begin: op });
+    await this.open(op, prior !== undefined);
     let fresh: Proof[];
     try {
       fresh = (await w.completeSwap(preview)).keep;
@@ -975,8 +975,7 @@ export class Spender {
           [],
           output.type === 'deterministic',
         ));
-    if (op !== undefined && prior === undefined)
-      await this.ctx.store.commit({ mint: quote.mint, spent: [], added: [], begin: op });
+    if (op !== undefined) await this.open(op, prior !== undefined);
     let proofs: Proof[];
     try {
       proofs = await w.completeMint(preview);
@@ -1652,6 +1651,27 @@ export class Spender {
   }
 
   /**
+   * The request of `op` is about to go out. The entry of an earlier attempt gets the time of this one
+   * (`PendingOp.resent`), before the request: the app may stop while the mint still works on it.
+   */
+  private open(op: PendingOp, again: boolean): Promise<unknown> {
+    return again
+      ? this.rewrite({ ...op, resent: this.now() })
+      : this.ctx.store.commit({ mint: op.mint, spent: [], added: [], begin: op });
+  }
+
+  /** `op` in place of the entry with its id. */
+  private rewrite(op: PendingOp): Promise<unknown> {
+    return this.ctx.store.commit({
+      mint: op.mint,
+      spent: [],
+      added: [],
+      settle: [op.id],
+      begin: op,
+    });
+  }
+
+  /**
    * A journaled request failed. Refused by the mint: nothing executed, the journal entry goes.
    * Otherwise (no answer, or "already signed"): recover what the mint signed; `null` when it
    * signed nothing (yet) — the entry stays, for a retry or a later settle. A counter collision
@@ -1659,8 +1679,7 @@ export class Spender {
    *
    * `again`: the entry is the one of an earlier attempt whose answer never came. A refusal is then
    * about this attempt only, and often because the first one ran ("already spent", "outputs already
-   * signed", under whatever code): the entry stays until the mint has been asked, or its wait is
-   * over. Without an answer this attempt too may still be in flight: the wait begins again.
+   * signed", under whatever code): the entry stays until the mint has been asked, or its wait is over.
    */
   private async afterFailure(
     w: CashuTsWallet,
@@ -1673,14 +1692,9 @@ export class Spender {
       await this.drop(op);
       return null;
     }
-    if (again && !isDefinitive(e))
-      await this.ctx.store.commit({
-        mint: op.mint,
-        spent: [],
-        added: [],
-        settle: [op.id],
-        begin: { ...op, created: this.now() },
-      });
+    // This attempt is not in flight any more: the wait is that of the earlier ones again. Else an
+    // entry that the mint always refuses would never go.
+    if (again && isDefinitive(e)) await this.rewrite(op);
     const r = await this.resolveSafe(w, op, true, memo);
     if (r.state === 'collision') throw new CounterCollision();
     return r.state === 'executed' ? r : null;
@@ -1726,6 +1740,7 @@ export class Spender {
     const left: PendingOp[] = [];
     const recovered = new Map<string, number>();
     const ops = this.ctx.store.pending === undefined ? [] : await this.ctx.store.pending(mint);
+    const from = Date.now();
     let hangs = false;
     for (const op of ops) {
       // One timeout, not one for each entry: whoever settles waits for all of them.
@@ -1733,7 +1748,6 @@ export class Spender {
         left.push(op);
         continue;
       }
-      const from = Date.now();
       const r = await this.resolveSafe(w, op, false);
       hangs = r.state === 'unknown' && Date.now() - from >= RESTORE_HANGS_MS;
       if (r.state === 'executed')
@@ -1833,7 +1847,7 @@ export class Spender {
       return { state: 'executed', keep: got.keep, send: got.send };
     }
     if (fresh) return { state: 'waiting' };
-    const young = this.now() - op.created < PENDING_SETTLE_AFTER_S;
+    const young = this.now() - (op.resent ?? op.created) < PENDING_SETTLE_AFTER_S;
     if (op.kind === 'melt') return this.resolveMelt(w, op, young);
     if (young) return { state: 'waiting' };
     if (op.spends.length === 0) {

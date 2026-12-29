@@ -281,3 +281,18 @@ The verifier of fix round 2 found one low and one info finding. Both are fixed.
   now gives `POST …/v1/melt/{method}` 300 s, what undici gave cashu-ts's transport before round 2.
   Quotes, quote checks, swaps and mints keep 30 s. The daemons get the same, through the shared
   `cashuRequestFn`.
+
+## Amendment (2026-12-29): a second attempt
+
+Decisions 3 and 6 did not look at an attempt that repeats an earlier one whose answer never came.
+
+- **A refusal of the second attempt says nothing about the first.** "Already spent", "pending" or
+  "invoice already paid" is often what a mint says because the first one ran. So the entry stays,
+  under whatever code, until the mint has said what it signed or the wait is over. Before, the entry
+  went, and with it the proofs that the mint had signed.
+- **The wait counts from the last attempt.** The entry gets the time of a repeated request
+  (`PendingOp.resent`) before the request goes out, because the app may stop while the mint still
+  works on it. A mint error code takes it back: that request is not in flight any more, and an entry
+  that the mint always refuses has to go at some time. `created` stays the time of the first attempt.
+- **A mint that hangs is asked once in a settle.** When it has not said for 10 s what it signed, the
+  entries that are left stay as they are until the next settle.
