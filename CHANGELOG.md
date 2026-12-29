@@ -87,6 +87,12 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   its share, so after some dead videos, or some seeking within one, no paid video started until a
   restart. Blocks nobody reads any more now give it back, and a seeder that stays silent with them
   is asked last.
+- **"Open in wallet" no longer stops the video.** A link that opens another app ended the playing
+  video, and the wallet balance and an upload's progress on the page stood still from then on.
+- **A quality that cannot be opened leaves the video playing.** It was paused before the new
+  quality was tried, and stayed paused when nobody was seeding that one.
+- **A free video left before it started is closed.** Each one kept a place until a restart, and
+  with four of them no free video played.
 
 ### Security
 
