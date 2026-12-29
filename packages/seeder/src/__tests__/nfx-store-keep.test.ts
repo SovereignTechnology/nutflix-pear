@@ -7,6 +7,7 @@
 import { readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { nfx } from '@sovit/core';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { SeederFs } from '../adapters/fs.js';
@@ -14,7 +15,7 @@ import { NfxStore } from '../nfx-store/store.js';
 import { DiskCap } from '../store/disk-cap.js';
 import { adapters, tmpDir } from './helpers.js';
 import type { Pkg } from './nfx-keep-fixtures.js';
-import { addr, listed, names, pkg, sha } from './nfx-keep-fixtures.js';
+import { addr, pkg, sha } from './nfx-keep-fixtures.js';
 
 const dirs: { rm(): Promise<void> }[] = [];
 afterEach(async () => {
@@ -193,8 +194,47 @@ describe('NfxStore kept videos', () => {
     // Its list and its playlist alone are 12 MB.
     const { store } = await open(64 * 1024 * 1024);
     const n = 65_000;
-    const p = listed('long', 'f'.repeat(64), names(n), 1);
-    const r = await store.beginKeep({ ...p, reason: 'watched' });
+    const init = 'f'.repeat(64);
+    const segments = Array.from({ length: n }, (_, i) => i.toString(16).padStart(64, '0'));
+    const enc = new TextEncoder();
+    const playlistBytes = enc.encode(
+      `#EXTM3U\n#EXT-X-MAP:URI="${init}.mp4"\n${segments.map((s) => `${s}.m4s\n`).join('')}`,
+    );
+    const file = (name: string, role: nfx.Role, sha256: string, size: number): nfx.FileEntry => ({
+      name,
+      role,
+      sha256,
+      size: BigInt(size),
+      durMs: undefined,
+    });
+    const video = addr('long');
+    const hashListBytes = nfx.renderHashList({
+      v: 1,
+      video: video.toString(),
+      files: [
+        file('p.m3u8', 'playlist', sha(playlistBytes), playlistBytes.byteLength),
+        file('init.mp4', 'init', init, 1),
+        ...segments.map((s, i) => file(`${String(i)}.m4s`, 'segment', s, 1)),
+      ],
+      renditions: [
+        {
+          id: '720p',
+          playlist: 'p.m3u8',
+          bandwidth: 1n,
+          codecs: undefined,
+          resolution: undefined,
+        },
+      ],
+    });
+    const r = await store.beginKeep({
+      video,
+      root: sha(hashListBytes),
+      segs: BigInt(n + 2),
+      hashListBytes,
+      rendition: '720p',
+      playlistBytes,
+      reason: 'watched',
+    });
     expect(r).toMatchObject({ ok: true, state: 'filling' });
     expect(r.ok && r.missing).toHaveLength(n + 1);
   });
