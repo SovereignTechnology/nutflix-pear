@@ -57,24 +57,22 @@ function retrying(inner: RequestFn) {
     lose: new Map<string, number>(),
     refuse: new Map<string, number>(),
     restoreDown: false,
-    /** How long a restore that fails takes, and who is told of it. */
-    restoreMs: 0,
-    onRestore: (_ms: number): void => undefined,
-    /** No swap reaches the mint, and no answer comes back. */
-    unreachable: false,
-    onSwap: (): Promise<void> => Promise.resolve(),
+    onRestore: (): void => undefined,
+    /** Paths whose requests do not reach the mint, and get no answer; who is told of one. */
+    unreachable: new Set<string>(),
+    onLost: (): Promise<void> => Promise.resolve(),
     /** A paid mint quote reads PAID also once it is issued: the answer is from before that. */
     stalePaid: false,
     rateLimited: 0,
   };
   const request: RequestFn = async <T>(args: Parameters<RequestFn>[0]): Promise<T> => {
     const path = new URL(args.endpoint).pathname;
-    if (st.restoreDown && path.endsWith('/v1/restore')) {
-      st.onRestore(st.restoreMs);
+    if (path.endsWith('/v1/restore')) st.onRestore();
+    if (st.restoreDown && path.endsWith('/v1/restore')) throw new NetworkError('connect ETIMEDOUT');
+    if (st.unreachable.has(path)) {
+      await st.onLost();
       throw new NetworkError('connect ETIMEDOUT');
     }
-    if (path.endsWith('/v1/swap')) await st.onSwap();
-    if (st.unreachable && path.endsWith('/v1/swap')) throw new NetworkError('connect ETIMEDOUT');
     const code = st.refuse.get(path);
     if (code !== undefined) throw new MintOperationError(code, 'refused');
     const left = st.lose.get(path) ?? 0;
@@ -352,27 +350,56 @@ describe('a second attempt with the outputs of the first, whose answer never cam
       expect(await wallet.balance(MINT)).toBe(16);
     });
 
-  it('that gets no answer either: the wait begins again, for this one may still be in flight', async () => {
+  for (const kind of ['receive', 'top-up'] as const)
+    it(`a ${kind} that gets no answer either: the wait begins again, for this one may still be in flight`, async () => {
+      const { clock, mint, net, store, wallet } = rig();
+      const set = { mint: MINT, proofs: mint.issue(16) };
+      const q = await wallet.mintQuote(MINT, 16 as Sats);
+      mint.payQuote(q.quoteId);
+      const attempt = () => (kind === 'receive' ? wallet.receive(set) : wallet.pollQuote(q));
+      net.st.unreachable.add('/v1/swap').add('/v1/mint/bolt11');
+      await expect(attempt()).rejects.toMatchObject({ code: 'mint-error' });
+      const [first] = await store.pending(MINT);
+      clock.t += PENDING_SETTLE_AFTER_S - 10;
+      const resent = clock.t;
+      // It is in the journal before the request goes out: the app may stop meanwhile.
+      const during: unknown[] = [];
+      net.st.onLost = async () => {
+        during.push(...(await store.pending(MINT)));
+      };
+      await expect(attempt()).rejects.toMatchObject({ code: 'mint-error' });
+      expect(during).toEqual([{ ...first, resent }]);
+      clock.t += 20;
+      expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 1 });
+      expect(await store.pending(MINT)).toEqual([{ ...first, resent }]);
+      // Who asks how old it is hears of the first attempt; the settle loop knows of both.
+      expect(await wallet.settleSchedule()).toEqual({
+        count: 1,
+        overdue: 1,
+        next: resent + PENDING_SETTLE_AFTER_S,
+      });
+      clock.t = resent + PENDING_SETTLE_AFTER_S;
+      expect(await wallet.settleSchedule()).toEqual({ count: 1, overdue: 1, next: null });
+      expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 0 });
+    });
+
+  it('a third one that is refused leaves the wait of the second', async () => {
     const { clock, mint, net, store, wallet } = rig();
     const set = { mint: MINT, proofs: mint.issue(16) };
-    net.st.unreachable = true;
+    net.st.unreachable.add('/v1/swap');
     await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
-    const [first] = await store.pending(MINT);
-    clock.t += PENDING_SETTLE_AFTER_S - 10;
-    const again = { ...first, resent: clock.t };
-    // It is in the journal before the request goes out: the app may stop meanwhile.
-    const during: unknown[] = [];
-    net.st.onSwap = async () => {
-      during.push(...(await store.pending(MINT)));
-    };
+    clock.t += 300;
     await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
-    expect(during).toEqual([again]);
-    clock.t += 20;
+    const second = await store.pending(MINT);
+    expect(second).toMatchObject([{ created: T0, resent: T0 + 300 }]);
+    clock.t += 100;
+    net.st.unreachable.clear();
+    net.st.refuse.set('/v1/swap', 12002);
+    await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+    expect(await store.pending(MINT)).toEqual(second);
+    clock.t = T0 + 300 + PENDING_SETTLE_AFTER_S - 1;
     expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 1 });
-    expect(await store.pending(MINT)).toEqual([again]);
-    // The settle loop tries it as before, and who asks how old it is hears of the first attempt.
-    expect(await wallet.settleSchedule()).toMatchObject({ count: 1, overdue: 1 });
-    clock.t += PENDING_SETTLE_AFTER_S;
+    clock.t += 1;
     expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 0 });
   });
 
@@ -384,35 +411,34 @@ describe('a second attempt with the outputs of the first, whose answer never cam
     onTestFinished(() => {
       spy.mockRestore();
     });
-    net.st.unreachable = true;
+    net.st.unreachable.add('/v1/swap');
     for (const amount of [1, 2, 4])
       await expect(
         wallet.receive({ mint: MINT, proofs: mint.issue(amount) }),
       ).rejects.toMatchObject({ code: 'mint-error' });
-    const asked = { n: 0 };
-    net.st.onRestore = (ms: number) => {
-      asked.n++;
-      late += ms;
+    /** How often a settle asks, when the answers take so long, and come or do not. */
+    const settle = async (...answers: readonly (readonly [number, 'comes' | 'never'])[]) => {
+      let asked = 0;
+      net.st.onRestore = () => {
+        const [ms, answer] = answers[asked++] ?? [0, 'comes'];
+        late += ms;
+        if (answer === 'never') throw new NetworkError('connect ETIMEDOUT');
+      };
+      expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 3 });
+      return asked;
     };
-    net.st.restoreDown = true;
-    net.st.restoreMs = 30_000;
-    expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 3 });
-    expect(asked.n).toBe(1);
-    // Several that fail sooner add up, and what fails at once does not stop the others.
-    net.st.restoreMs = 6_000;
-    expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 3 });
-    expect(asked.n).toBe(1 + 2);
-    net.st.restoreMs = 100;
-    expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 3 });
-    expect(asked.n).toBe(1 + 2 + 3);
+    expect(await settle([30_000, 'never'])).toBe(1);
+    expect(await settle([6_000, 'never'], [6_000, 'never'])).toBe(2);
+    expect(await settle([100, 'never'], [100, 'never'], [100, 'never'])).toBe(3);
+    expect(await settle([30_000, 'comes'], [100, 'never'], [100, 'never'])).toBe(3);
   });
 
   it('that is refused although the first never ran: the entry goes when its wait is over', async () => {
     const { clock, mint, net, store, wallet } = rig();
     const set = { mint: MINT, proofs: mint.issue(16) };
-    net.st.unreachable = true;
+    net.st.unreachable.add('/v1/swap');
     await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
-    net.st.unreachable = false;
+    net.st.unreachable.clear();
     clock.t += 60;
     net.st.refuse.set('/v1/swap', 12002);
     await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
