@@ -1146,7 +1146,8 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
   }
 
   /**
-   * F12: hand the queue to the host's persistence hook (a failing hook never stops the engine).
+   * F12: hand the queue to the host's persistence hook. One that fails never stops the engine, nor
+   * a flush: what cannot be saved is in memory only, and best redeemed and forwarded now.
    * The hook forgets what it is not given, so this is always the full list, also during a flush.
    */
   private persist(): void {

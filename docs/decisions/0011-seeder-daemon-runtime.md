@@ -295,8 +295,11 @@ While a mint is down nothing redeems: the engine's queue of accepted PAYs grew w
   - a PAY that moves on (redeem → nutzap, a redeem tried) is one addition plus one removal, in this
     order: the addition replaces the older line in its place, so an append that is cut short loses
     no PAY, and after a restart the PAYs are redeemed in the same order as before it;
-  - a flush saves what each redeem and each nutzap has done before it makes the next call, so a
-    crash repeats at most the one that was running;
+  - a flush saves what each redeem and each nutzap has done before it makes the next call. While
+    these writes succeed, a crash repeats only calls whose outcome is not known, such as the one that
+    was running; while they fail, it repeats all since the last write that succeeded. The flush goes on
+    all the same: a PAY accepted meanwhile is in memory only, and a crash would take with it what was
+    held back. A nutzap that goes out twice pays nobody twice, for its proofs can be redeemed once;
   - compaction rewrites just the live queue atomically once the journal passes
     `max(64, 4 × live)` lines, and at every start;
   - a torn LAST line is a crash mid-append; any other damage refuses to start;

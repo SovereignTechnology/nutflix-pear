@@ -1695,6 +1695,39 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
     ]);
   });
 
+  it('F12: a flush goes on while the queue cannot be saved, and makes each call once', async () => {
+    const w = await world();
+    const cores = [CORE_A, CORE_B, 'd4'.repeat(32) as CoreKeyHex];
+    const calls: string[] = [];
+    const persistPending = vi.fn(() => {
+      throw new Error('no space left on the disk');
+    });
+    const seeder = new RealPaymentEngine({
+      ...w.seederDeps,
+      seen: new SeenSecrets(),
+      persistPending,
+      redeem: () => {
+        calls.push('redeem');
+        return Promise.resolve(sats(1));
+      },
+      checkSpent: (set) => Promise.resolve(set.proofs.map(() => false)),
+      nutzap: (_set, ctx) => {
+        calls.push(ctx.core);
+        return Promise.resolve();
+      },
+    });
+    seeder.restorePending(
+      waiting(w.msg, 3).map((p, at) => ({
+        ...p,
+        msg: { ...p.msg, range: { ...p.msg.range, core: cores[at]! } },
+      })),
+    );
+    expect(await seeder.flush()).toEqual({ swapped: 3 * 12, nutzapped: 3 * 8, failed: 0 });
+    expect(calls).toEqual(['redeem', ...cores]);
+    expect(persistPending).toHaveBeenCalled();
+    expect(seeder.pendingCount()).toBe(0);
+  });
+
   it('a mint that is slow with the share of our own video does not count as silent relays', async () => {
     const w = await world();
     const time = clock();
