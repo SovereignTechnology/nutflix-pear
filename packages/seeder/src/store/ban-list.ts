@@ -106,25 +106,30 @@ export class BanList {
     return b;
   }
 
+  /**
+   * Lifts the ban of an account and of every device it was banned on (a record each). A device
+   * stands for the accounts banned on it. Another account that was banned on one of an account's
+   * devices stays banned itself; the device does not. Persists.
+   */
   unban(key: { readonly pubkey?: NostrPubkey; readonly noiseKey?: Uint8Array }): boolean {
     this.assertLoaded();
-    let removed = false;
-    const victims = new Set<PersistedBan>();
-    if (key.pubkey !== undefined) {
-      const b = this.byPubkey.get(key.pubkey);
-      if (b) victims.add(b);
+    const all = this.entries();
+    const accounts = new Set<string | null>();
+    const devices = new Set<string | null>();
+    if (key.pubkey !== undefined) accounts.add(key.pubkey);
+    if (key.noiseKey !== undefined) devices.add(toHex(key.noiseKey));
+    for (const b of all) if (b.pubkey !== null && devices.has(b.noiseKey)) accounts.add(b.pubkey);
+    for (const b of all) if (b.noiseKey !== null && accounts.has(b.pubkey)) devices.add(b.noiseKey);
+    if (!all.some((b) => accounts.has(b.pubkey) || devices.has(b.noiseKey))) return false;
+    this.byPubkey.clear();
+    this.byNoise.clear();
+    for (const b of all) {
+      if (accounts.has(b.pubkey)) continue;
+      if (!devices.has(b.noiseKey)) this.index(b);
+      else if (b.pubkey !== null) this.index({ ...b, noiseKey: null });
     }
-    if (key.noiseKey !== undefined) {
-      const b = this.byNoise.get(toHex(key.noiseKey));
-      if (b) victims.add(b);
-    }
-    for (const b of victims) {
-      if (b.pubkey !== null) this.byPubkey.delete(b.pubkey);
-      if (b.noiseKey !== null) this.byNoise.delete(b.noiseKey);
-      removed = true;
-    }
-    if (removed) this.persist();
-    return removed;
+    this.persist();
+    return true;
   }
 
   isPubkeyBanned(pubkey: string): boolean {
@@ -149,10 +154,10 @@ export class BanList {
     return [...seen].sort((a, b) => a.at - b.at);
   }
 
-  /** Contract-shaped view (`PaymentEngineSeeder.bans()`), for entries that carry a pubkey. */
+  /** Contract-shaped view (`PaymentEngineSeeder.bans()`): each banned account once, its newest ban. */
   asBanEntries(): readonly BanEntry[] {
-    return this.entries()
-      .filter((b) => b.pubkey !== null)
+    return [...this.byPubkey.values()]
+      .sort((a, b) => a.at - b.at)
       .map((b) => ({
         pubkey: b.pubkey as NostrPubkey,
         reason: b.reason,
