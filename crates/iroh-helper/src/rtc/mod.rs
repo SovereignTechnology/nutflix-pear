@@ -838,7 +838,24 @@ fn read_from(path: &Path, size: u64, from: u64, root: Option<&PathBuf>) -> Optio
             .ok()
             .filter(|p| p.starts_with(root))?,
     };
+    // Tests only: change the path on disk here, as another program could.
+    #[cfg(test)]
+    tests::before_open();
     let mut f = std::fs::File::open(&path).ok()?;
+    if let Some(root) = root {
+        // A link may have been put in the path since, so ask the open file where it is. std can
+        // only do that on Linux; elsewhere the path is resolved once more.
+        #[cfg(target_os = "linux")]
+        let at = {
+            use std::os::fd::AsRawFd;
+            std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd()))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let at = std::fs::canonicalize(&path);
+        if !at.is_ok_and(|p| p.starts_with(root)) {
+            return None;
+        }
+    }
     let meta = f.metadata().ok()?;
     if !meta.is_file() || meta.len() != size || from >= size {
         return None;
