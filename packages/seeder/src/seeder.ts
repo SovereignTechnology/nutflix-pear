@@ -52,6 +52,7 @@ import type { CasEntry } from './store/cas-index.js';
 import { CorePolicyStore } from './store/core-policies.js';
 import { DiskCap } from './store/disk-cap.js';
 import { NfxStore } from './nfx-store/store.js';
+import { toHex } from './util/hex.js';
 
 export interface SeederDeps {
   /**
@@ -354,7 +355,7 @@ export class Seeder {
     for (const off of this.unsubs) off();
     // The connections first: a PAY that came while the last flush runs would miss it. And a peer
     // whose PAYs are not taken any more must get no more blocks, or it would run into its window.
-    this.lastSessions = this.sessions.all();
+    this.lastSessions = this.sessions.open();
     this.sessions.closeAll();
     await this.lastChecks();
     await this.scheduler.stop({ flush: true });
@@ -367,6 +368,8 @@ export class Seeder {
     if (this.corePolicyStore.lastPersistError !== null)
       this.log.warn('core policies could not be written: they are unpriced after a restart');
     await this.banList.close(); // the last: the check of a PAY may end at any time, with a ban
+    if (this.banList.lastPersistError !== null)
+      this.log.warn('bans could not be written: they are gone after a restart');
     this.log.info('seeder closed');
   }
 
@@ -821,7 +824,7 @@ export class Seeder {
       this.sessions.cutPubkey(target.pubkey, 'banned');
     }
     if (target.noiseKey !== undefined) {
-      this.sessions.get(target.noiseKey)?.cut('banned');
+      this.sessions.cutPubkey(toHex(target.noiseKey) as NostrPubkey, 'banned');
       this.swarm?.peerInfo(target.noiseKey)?.ban(true);
     }
   }
@@ -930,13 +933,11 @@ export class Seeder {
         amount: detail.amount,
       });
       // The last flush runs when the sessions are cut: their keys are banned all the same.
-      const session =
-        this.sessions.find(peer)[0] ??
-        this.lastSessions.find((s) => s.pubkey === peer || s.noiseKeyHex === peer);
-      const noise = session?.noiseKey ?? null;
-      this.banList.ban({ pubkey: peer, noiseKey: noise, reason: 'double-spend' });
-      this.sessions.cutPubkey(peer, 'banned');
-      if (noise) this.swarm?.peerInfo(noise)?.ban(true);
+      const theirs = this.lastSessions.filter((s) => s.pubkey === peer || s.noiseKeyHex === peer);
+      theirs.push(...this.sessions.find(peer));
+      const keys = new Map(theirs.map((s) => [s.noiseKeyHex, s.noiseKey]));
+      if (keys.size === 0) this.ban({ pubkey: peer }, 'double-spend');
+      for (const noiseKey of keys.values()) this.ban({ pubkey: peer, noiseKey }, 'double-spend');
       this.emit({ type: 'double-spend', peer, mint: detail.mint, amount: detail.amount });
     });
     this.unsubs.push(

@@ -93,12 +93,19 @@ export class SessionRegistry {
     return this.byNoise.get(typeof noiseKey === 'string' ? noiseKey : toHex(noiseKey));
   }
 
+  /** The current session of each Noise key. */
   all(): readonly PeerSession[] {
     return [...this.byNoise.values()];
   }
 
+  /** Every session whose stream is still open, also one that a same-key reconnect has replaced. */
+  open(): readonly PeerSession[] {
+    return [...this.live];
+  }
+
+  /** The open sessions bound to `pubkey`, or provisionally accounted as it (a Noise key in hex). */
   find(pubkey: NostrPubkey): readonly PeerSession[] {
-    return this.all().filter((s) => s.pubkey === pubkey || s.noiseKeyHex === pubkey);
+    return this.open().filter((s) => s.pubkey === pubkey || s.noiseKeyHex === pubkey);
   }
 
   /**

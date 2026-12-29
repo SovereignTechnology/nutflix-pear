@@ -67,7 +67,7 @@ export class BanList {
   private closed = false;
   /** True if the file on disk was unparseable and has been ignored (caller logs it). */
   corruptOnLoad = false;
-  /** Last persistence failure, if any (caller logs it; bans stay effective in memory). */
+  /** Why the last write failed, if it did (caller logs it; bans stay effective in memory). */
   lastPersistError: Error | null = null;
 
   constructor(opts: BanListOptions) {
@@ -190,6 +190,9 @@ export class BanList {
     const snapshot: BanFile = { version: 1, bans: this.entries() };
     this.writeChain = this.writeChain
       .then(() => this.store.save(snapshot))
+      .then(() => {
+        this.lastPersistError = null; // each write has all bans
+      })
       .catch((err: unknown) => {
         this.lastPersistError = err instanceof Error ? err : new Error(String(err));
       });

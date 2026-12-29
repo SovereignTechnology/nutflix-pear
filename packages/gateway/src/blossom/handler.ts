@@ -246,7 +246,10 @@ interface Upload {
  * which takes nothing from anybody else, and of the disk only what has arrived.
  */
 interface Held {
-  /** Hold `bytes` of the quota of `pubkey` for `sha`: once, as soon as it is known how many. */
+  /**
+   * Hold `bytes` of the quota of `pubkey` for `sha`, as soon as it is known how many. A second call
+   * replaces the first: an origin can declare a wrong length.
+   */
   readonly quota: (pubkey: NostrPubkey, sha: string, bytes: number) => void;
   /**
    * Hold room on the disk for `bytes` that have just arrived. `false`: there is none, and what this
@@ -561,6 +564,7 @@ export class BlossomHandler {
     };
     return {
       quota: (pubkey, sha, bytes) => {
+        freeQuota();
         freeQuota = this.reserve(pubkey, sha, bytes);
       },
       // Here each upload counts once. One that is being stored is on the disk twice for a moment,
@@ -996,8 +1000,11 @@ export class BlossomHandler {
         fail(res, 409, 'mirrored blob hash does not match url');
         return;
       }
-      if (origin.contentLength === null) {
-        if (this.overQuota(pubkey, sha, spooled.size)) {
+      // The quota is for what came, and what was declared is held already. A length may be wrong
+      // without bad intent: an origin that compresses its answer declares the compressed one.
+      const declared = origin.contentLength ?? 0;
+      if (spooled.size !== declared) {
+        if (this.overQuota(pubkey, sha, spooled.size - declared)) {
           fail(res, 413, QUOTA_REASON);
           return;
         }
