@@ -73,12 +73,38 @@ function withStall(r: Rig): readonly http.ServerResponse[] {
   return stalled;
 }
 
-/** One connection of its own; `get` sends requests without waiting for their answers. */
-function connection(r: Rig): { readonly socket: net.Socket; get: (...paths: string[]) => void } {
+/**
+ * One connection of its own; `get` and `put` send requests without waiting for their answers, and
+ * `statuses` lists the answers so far. `put` sends its headers in one piece with the body, of which
+ * it may send only the beginning, and `options` declares a body of which nothing is sent.
+ */
+function connection(r: Rig): {
+  readonly socket: net.Socket;
+  readonly get: (...paths: string[]) => void;
+  readonly put: (body: Uint8Array, send?: number) => void;
+  readonly options: (contentLength: number) => void;
+  readonly statuses: () => readonly number[];
+} {
   const socket = net.connect(r.port, '127.0.0.1');
   socket.on('error', () => undefined);
+  let received = '';
+  socket.on('data', (chunk: Buffer) => {
+    received += chunk.toString('latin1');
+  });
   const line = (p: string): string => `GET ${p} HTTP/1.1\r\nHost: gw.test\r\n\r\n`;
-  return { socket, get: (...paths) => socket.write(paths.map(line).join('')) };
+  return {
+    socket,
+    get: (...paths) => socket.write(paths.map(line).join('')),
+    put: (body, send = body.byteLength) => {
+      const headers = Object.entries(uploadHeaders(body, { 'X-SHA-256': sha(body) }));
+      const lines = ['PUT /upload HTTP/1.1', 'Host: gw.test', ...headers.map((h) => h.join(': '))];
+      const head = Buffer.from(`${lines.join('\r\n')}\r\n\r\n`);
+      socket.write(Buffer.concat([head, body.subarray(0, send)]));
+    },
+    options: (length) =>
+      socket.write(`OPTIONS / HTTP/1.1\r\nHost: gw.test\r\nContent-Length: ${length}\r\n\r\n`),
+    statuses: () => [...received.matchAll(/HTTP\/1\.1 (\d{3}) /g)].map((m) => Number(m[1])),
+  };
 }
 
 describe('BUD-01 GET/HEAD /<sha256>', () => {
@@ -323,25 +349,28 @@ describe('F15: a per-pubkey upload quota', () => {
     expect([a.status, b.status].sort()).toEqual([201, 413]);
   });
 
-  it('two uploads without X-SHA-256 that are authorised at once cannot both slip under the quota', async () => {
-    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
-    const r = await quotaRig(auth);
-    const bodies = [fixtureBytes(4, 12), fixtureBytes(4, 13)];
-    for (const body of bodies) expect((await r.gateway.seeder.putBytes(body)).ok).toBe(true);
-    const verify = auth.verify.bind(auth);
-    let goOn: () => void = () => undefined;
-    const both = new Promise<void>((resolve) => {
-      goOn = resolve;
-    });
-    auth.verify = async (req) => {
-      const result = await verify(req);
-      if (auth.calls.length === 2) goOn();
-      await both;
-      return result;
-    };
-    const answers = await Promise.all(bodies.map((body) => put(r, body, false)));
-    expect(answers.map((a) => a.status).sort()).toEqual([200, 413]);
-  });
+  it.each([false, true])(
+    'two uploads of stored blobs that are authorised at once cannot both slip under the quota (X-SHA-256 sent: %s)',
+    async (hashed) => {
+      const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+      const r = await quotaRig(auth);
+      const bodies = [fixtureBytes(4, 12), fixtureBytes(4, 13)];
+      for (const body of bodies) expect((await r.gateway.seeder.putBytes(body)).ok).toBe(true);
+      const verify = auth.verify.bind(auth);
+      let goOn: () => void = () => undefined;
+      const both = new Promise<void>((resolve) => {
+        goOn = resolve;
+      });
+      auth.verify = async (req) => {
+        const result = await verify(req);
+        if (auth.calls.length === 2) goOn();
+        await both;
+        return result;
+      };
+      const answers = await Promise.all(bodies.map((body) => put(r, body, hashed)));
+      expect(answers.map((a) => a.status).sort()).toEqual([200, 413]);
+    },
+  );
 
   it.each([false, true])(
     'a blob that its owner uploads again holds no quota while that runs (X-SHA-256 sent: %s)',
@@ -674,6 +703,78 @@ describe('BUD-02 PUT /upload through the BlossomAuth boundary', () => {
     // A body of another length cannot have that hash.
     expect((await claim(100 * BLOCK)).status).toBe(409);
     expect(await readdir(path.join(r.config.dataDir, UPLOAD_SPOOL_DIR))).toEqual([]);
+  });
+
+  it('the body of a blob it already holds has the limits of an upload, and its request a slot until then', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const http = { maxConcurrentPerClient: 1, bodyIdleTimeoutMs: 1000 };
+    const r = await rig({ auth, raw: { http } });
+    const { data } = await putFixture(r, 4);
+    const { socket, put: upload, statuses } = connection(r);
+    upload(data, 3 * BLOCK);
+    await until(() => statuses().length === 1);
+    expect(statuses()).toEqual([200]);
+    const other = async (): Promise<number> =>
+      (await request(`${r.url}/nothing`, { headers: { Connection: 'close' } })).status;
+    expect(await other()).toBe(429);
+    // The rest never comes.
+    await until(() => socket.closed);
+    expect(await other()).toBe(404);
+  });
+
+  it('a request that comes right behind the body of an answered one finds its slot free', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({ auth, raw: { http: { maxConcurrentPerClient: 1 } } });
+    const { data } = await putFixture(r, 4);
+    const { socket, put: upload, statuses } = connection(r);
+    upload(data, 3 * BLOCK);
+    await until(() => statuses().length === 1);
+    const next = Buffer.from('GET /nothing HTTP/1.1\r\nHost: gw.test\r\n\r\n');
+    socket.write(Buffer.concat([data.subarray(3 * BLOCK), next]));
+    await until(() => statuses().length === 2);
+    expect(statuses()).toEqual([200, 404]);
+    socket.destroy();
+  });
+
+  it('the body of a blob it already holds may take its time, also when much of it came before the answer', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({ auth, raw: { http: { bodyIdleTimeoutMs: 1000 } } });
+    const { data } = await putFixture(r, 256);
+    const { seeder } = r.gateway;
+    const storedBlob = seeder.storedBlob.bind(seeder);
+    // Its first put is not quite done.
+    vi.spyOn(seeder, 'storedBlob').mockImplementationOnce(async (...args) => {
+      await settle(100);
+      return storedBlob(...args);
+    });
+    const { socket, put: upload, get, statuses } = connection(r);
+    upload(data, 200 * BLOCK);
+    await until(() => statuses().length === 1);
+    for (let sent = 200; sent < 256; sent += 3) {
+      await settle(100);
+      socket.write(data.subarray(sent * BLOCK, (sent + 3) * BLOCK));
+    }
+    get('/nothing');
+    await until(() => statuses().length === 2 || socket.closed);
+    expect(statuses()).toEqual([200, 404]);
+    socket.destroy();
+  });
+
+  it('a client that reads its answer only after the whole body gets it, and keeps its connection', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    // 3 MiB: more than Linux takes from a sender whose peer does not read (about 2.5 MiB here).
+    const r = await rig({ auth, raw: { http: {} } });
+    const { data } = await putFixture(r, 3072);
+    const { socket, put: upload, get, statuses } = connection(r);
+    socket.pause();
+    upload(data);
+    await until(() => auth.calls.length === 1);
+    await settle();
+    get('/nothing');
+    socket.resume();
+    await until(() => statuses().length === 2 || socket.closed);
+    expect(statuses()).toEqual([200, 404]);
+    socket.destroy();
   });
 
   it('a blob is not answered as stored while its first upload can still fail', async () => {
@@ -1581,6 +1682,76 @@ describe('T11 HTTP limits', () => {
     second.socket.destroy();
   });
 
+  it('a request that is answered before its body has come keeps its slot until it has', async () => {
+    const r = await rig({ raw: { http: { maxConcurrentPerClient: 1 } } });
+    const first = connection(r);
+    first.options(2);
+    await until(() => first.statuses().length === 1);
+    const second = connection(r);
+    second.get('/nothing');
+    await until(() => second.statuses().length === 1);
+    first.socket.write('{}');
+    await until(() => r.gateway.stats().httpActive === 0);
+    first.get('/nothing');
+    await until(() => first.statuses().length === 2);
+    expect([first.statuses(), second.statuses()]).toEqual([[204, 404], [429]]);
+    // Or until its connection is gone. (The first one closed after its 404.)
+    const third = connection(r);
+    third.options(2);
+    await until(() => third.statuses().length === 1);
+    expect(r.gateway.stats().httpActive).toBe(1);
+    third.socket.destroy();
+    await until(() => r.gateway.stats().httpActive === 0);
+    second.get('/nothing');
+    await until(() => second.statuses().length === 2);
+    expect(second.statuses()).toEqual([429, 404]);
+  });
+
+  it('an upgrade that comes right behind the body of an answered request finds its slot free', async () => {
+    const r = await rig({ raw: { http: { maxConcurrentPerClient: 1 } } });
+    const { socket, options, statuses } = connection(r);
+    options(2);
+    await until(() => statuses().length === 1);
+    const upgrade = [
+      `GET ${r.gateway.config.ws.path} HTTP/1.1`,
+      'Host: gw.test',
+      'Connection: Upgrade',
+      'Upgrade: websocket',
+      'Sec-WebSocket-Version: 13',
+      `Sec-WebSocket-Key: ${Buffer.alloc(16).toString('base64')}`,
+    ];
+    socket.write(`{}${upgrade.join('\r\n')}\r\n\r\n`);
+    await until(() => statuses().length === 2);
+    expect(statuses()).toEqual([204, 101]);
+    socket.destroy();
+  });
+
+  it('a request with an `Expect` that nobody knows takes a slot like any other', async () => {
+    const r = await rig({ raw: { http: { maxConcurrentPerClient: 1 } } });
+    const first = connection(r);
+    first.options(2);
+    await until(() => first.statuses().length === 1);
+    const second = connection(r);
+    second.socket.write(
+      'PUT /upload HTTP/1.1\r\nHost: gw.test\r\nExpect: more\r\nContent-Length: 2\r\n\r\n',
+    );
+    await until(() => second.statuses().length === 1);
+    expect(second.statuses()).toEqual([429]);
+    first.socket.destroy();
+  });
+
+  it('nobody takes the body of a request that is refused for its number', async () => {
+    const r = await rig({ raw: { http: { maxConcurrentPerClient: 1 } } });
+    const first = connection(r);
+    first.options(2);
+    await until(() => first.statuses().length === 1);
+    const second = connection(r);
+    second.options(2);
+    await until(() => second.socket.closed);
+    expect(second.statuses()).toEqual([429]);
+    first.socket.destroy();
+  });
+
   it('a reader that stalls is cut off after the idle time, on a later request of its connection too', async () => {
     const r = await rig({ raw: { http: { socketIdleTimeoutMs: 300 } } });
     const stalled = withStall(r);
@@ -1609,6 +1780,37 @@ describe('T11 HTTP limits', () => {
       return putFile(...args);
     });
     expect((await put(r, fixtureBytes(1, 23))).status).toBe(201);
+  });
+
+  it('of two uploads on one connection, the end of the first leaves the second its time', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({ auth, raw: { http: { socketIdleTimeoutMs: 300 } } });
+    const { seeder } = r.gateway;
+    const putFile = seeder.putFile.bind(seeder);
+    const store = vi.spyOn(seeder, 'putFile');
+    for (const ms of [500, 2000])
+      store.mockImplementationOnce(async (...args) => {
+        await settle(ms);
+        return putFile(...args);
+      });
+    const { socket, put: upload, statuses } = connection(r);
+    upload(fixtureBytes(1, 24));
+    upload(fixtureBytes(1, 25));
+    await until(() => statuses().length === 2 || socket.closed);
+    expect(statuses()).toEqual([201, 201]);
+    socket.destroy();
+  });
+
+  it('once an upload is stored, the idle limit holds again for the request behind it', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({ auth, raw: { http: { socketIdleTimeoutMs: 300 } } });
+    const stalled = withStall(r);
+    const { socket, put: upload, get } = connection(r);
+    socket.pause();
+    upload(fixtureBytes(1, 26));
+    get('/stall');
+    await until(() => stalled[0]?.destroyed === true);
+    socket.destroy();
   });
 
   it('JSON bodies over maxJsonBodyBytes are 413', async () => {
