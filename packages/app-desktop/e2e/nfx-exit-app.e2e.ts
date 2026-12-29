@@ -25,8 +25,10 @@
  * Asserts: Play — free → the `<video>` plays past 3 s with no error and a picture, main's media
  * proxy answered with bytes and holds one link; switching quality opens the other rendition, which
  * plays too, still one link. Stats for nerds names nfxd's iroh node, with its route only behind
- * the switch (`checkNerdStats`). On failure the window is screenshotted and every process's log kept
- * in `NUTFLIX_EXIT_LOGS` (the workflow uploads it).
+ * the switch (`checkNerdStats`). What watching shares (ADR 0027): the page says so once, a minute
+ * watched puts the video into the history, kept and seeded, and the switch in Settings ends the
+ * seeding while the video stays. On failure the window is screenshotted and every process's log
+ * kept in `NUTFLIX_EXIT_LOGS` (the workflow uploads it).
  */
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
@@ -40,6 +42,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -62,6 +65,10 @@ const SEED_WITHIN_MS = 180_000;
  * init and the first segment.
  */
 const PLAY_WITHIN_MS = 150_000;
+/** The clip: long enough to play a minute of it after the quality was switched (ADR 0027). */
+const CLIP_SECONDS = 120;
+/** A minute of the video played, and a minute of time, with room for a slow start. */
+const KEPT_WITHIN_MS = 100_000;
 
 function onPath(name: string): string {
   for (const dir of (process.env['PATH'] ?? '').split(delimiter)) {
@@ -340,7 +347,7 @@ void describe(
         'the scoped relay',
       );
 
-      // nfx's side: 20 s of 1280x720 and a tone, packaged by nfx-package, published, seeded.
+      // nfx's side: 1280x720 and a tone, packaged by nfx-package, published, seeded.
       const clip = join(work, 'clip.mp4');
       await mustRun('ffmpeg (the clip)', BIN.ffmpeg, [
         '-hide_banner',
@@ -355,7 +362,7 @@ void describe(
         '-i',
         'sine=frequency=440:sample_rate=48000',
         '-t',
-        '20',
+        String(CLIP_SECONDS),
         '-c:v',
         'libx264',
         '-preset',
@@ -486,6 +493,20 @@ void describe(
       });
     });
 
+    void it('says once, under the video, what watching it shares', async () => {
+      const { page } = the();
+      await evidence('notice', async () => {
+        const notice = page.locator('.nf-nfxwatch__notice');
+        await notice.waitFor({ timeout: 10_000 });
+        assert.match(
+          await notice.innerText(),
+          /stays on this device, which then seeds it to other viewers\. They see your IP address/,
+        );
+        await notice.getByRole('button', { name: 'Got it' }).click();
+        await notice.waitFor({ state: 'detached', timeout: 5_000 });
+      });
+    });
+
     void it('Play — free: the real Bare worker fetches over iroh and the video plays', async () => {
       const { app, page } = the();
       await evidence('play', async () => {
@@ -541,6 +562,45 @@ void describe(
         const end = Date.now() + 15_000;
         while ((await mediaLinks(app)) !== 1 && Date.now() < end) await sleep(250);
         assert.equal(await mediaLinks(app), 1);
+      });
+    });
+
+    void it('a minute watched is kept and seeded, and the switch in Settings ends the seeding', async () => {
+      const { page } = the();
+      const goTo = (screen: string): Promise<void> =>
+        page
+          .getByRole('navigation', { name: 'Main' })
+          .getByRole('button', { name: screen, exact: true })
+          .click();
+      /** Library › History, until the video's state there reads `state`. */
+      const historySays = async (state: RegExp): Promise<void> => {
+        await goTo('Library');
+        await page
+          .locator('.nf-library__nfx .nf-library__kept', { hasText: state })
+          .waitFor({ timeout: 90_000 });
+      };
+      await evidence('seeding', async () => {
+        // The quality opened above plays on; the page says when the minute is full.
+        await page.locator('.nf-nfxwatch__kept').waitFor({ timeout: KEPT_WITHIN_MS });
+        // Leaving the page ends the play; what it had not fetched is fetched now, then seeded.
+        await historySays(/^Seeding$/);
+
+        await goTo('Settings');
+        const seed = page.getByRole('switch', { name: 'Seed free videos' });
+        await seed.waitFor({ timeout: 10_000 });
+        assert.equal(await seed.isChecked(), true, 'on until the user switches it off');
+        await seed.click();
+        const saved = (): unknown =>
+          (
+            JSON.parse(readFileSync(join(work, 'user-data', 'settings.json'), 'utf8')) as {
+              settings: { nfx?: { seed?: unknown } };
+            }
+          ).settings.nfx?.seed;
+        const end = Date.now() + 10_000;
+        while (saved() !== false && Date.now() < end) await sleep(100);
+        assert.equal(saved(), false);
+        assert.equal(await seed.isChecked(), false);
+        await historySays(/^Kept$/);
       });
     });
   },
