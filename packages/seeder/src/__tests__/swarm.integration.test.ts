@@ -19,7 +19,7 @@ import { Seeder } from '../seeder.js';
 import type { SeederEvent } from '../seeder.js';
 import type { SwarmConfig } from '../net/swarm.js';
 import { toHex } from '../util/hex.js';
-import { adapters, capturedLogger, tmpDir } from './helpers.js';
+import { adapters, capturedLogger, pubkey, tmpDir } from './helpers.js';
 import type { CapturedLog } from './helpers.js';
 
 const BLOCK = 1024;
@@ -101,6 +101,14 @@ describe('replication over hyperswarm (local hyperdht testnet)', () => {
     });
     expect(a.seeder.stats().swarmConnections).toBe(1);
     expect(a.seeder.stats().sessions).toBe(1);
+
+    // An unban of the account reaches Hyperswarm's own mark on its device.
+    const pk = pubkey('viewer');
+    session.bindPubkey(pk);
+    a.seeder.ban({ pubkey: pk, noiseKey: VIEWER_KEYS.publicKey }, 'operator');
+    expect(a.seeder.swarm!.peerInfo(viewerNoise)?.banned).toBe(true);
+    a.seeder.unban({ pubkey: pk });
+    expect(a.seeder.swarm!.peerInfo(viewerNoise)?.banned).toBe(false);
   }, 20_000);
 
   it('window exceeded on the wire: cut inside `upload`, PeerInfo banned, no reconnection, ≤ window delivered', async () => {

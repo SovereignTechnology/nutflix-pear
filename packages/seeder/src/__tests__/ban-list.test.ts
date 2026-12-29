@@ -3,6 +3,8 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import type { UnixSeconds } from '@sovit/core';
+
 import type { SeederFs } from '../adapters/fs.js';
 import { BAN_FILE, BanList } from '../store/ban-list.js';
 import { toHex } from '../util/hex.js';
@@ -112,6 +114,80 @@ describe('BanList', () => {
     expect(b.entries()).toHaveLength(3);
     expect(b.asBanEntries().map((e) => [e.pubkey, e.reason])).toEqual([[pubkey('v'), 'second']]);
   });
+
+  it('unban also finds a device that was banned again since, with another account or alone', async () => {
+    const b = await loadedBanList(dir);
+    const v = pubkey('v');
+    for (const n of [3, 4]) b.ban({ pubkey: v, noiseKey: noiseKey(n), reason: 'x' });
+    b.ban({ pubkey: pubkey('other'), noiseKey: noiseKey(3), reason: 'x' });
+    b.ban({ noiseKey: noiseKey(3), reason: 'the device alone' });
+    await b.flushed();
+    const reloaded = await loadedBanList(dir);
+    for (const list of [b, reloaded]) {
+      expect(list.unban({ pubkey: v })).toBe(true);
+      expect([3, 4].map((n) => list.isNoiseBanned(noiseKey(n)))).toEqual([false, false]);
+      expect([v, pubkey('other')].map((who) => list.isPubkeyBanned(who))).toEqual([false, true]);
+    }
+  });
+
+  it.each<[string, readonly (readonly [who: string, device: number])[]]>([
+    [
+      'two devices',
+      [
+        ['v', 3],
+        ['v', 4],
+        ['other', 5],
+      ],
+    ],
+    [
+      'two devices and the first again',
+      [
+        ['v', 3],
+        ['v', 4],
+        ['v', 3],
+        ['other', 5],
+      ],
+    ],
+    [
+      'one device, and again after another account',
+      [
+        ['v', 3],
+        ['other', 5],
+        ['v', 3],
+      ],
+    ],
+  ])(
+    'bans of one second keep their order, also after a restart and an unban: %s',
+    async (_what, bans) => {
+      const now = (): UnixSeconds => 1_700_000_000 as UnixSeconds;
+      const loaded = async (): Promise<BanList> => {
+        const list = new BanList({ ...adapters, dataDir: dir, now });
+        await list.load();
+        return list;
+      };
+      const b = await loaded();
+      bans.forEach(([who, n], i) =>
+        b.ban({ pubkey: pubkey(who), noiseKey: noiseKey(n), reason: `ban ${i}` }),
+      );
+      const last = bans.findLastIndex(([who]) => who === 'v');
+      const newest = { reason: `ban ${last}`, noiseKey: noiseKey(bans[last]?.[1] ?? 0) };
+      const devices = new Set(bans.map(([, n]) => n));
+      expect(b.entries()).toHaveLength(devices.size); // a ban that is repeated replaces the first
+      const accounts = b.asBanEntries();
+      expect(accounts.find((e) => e.pubkey === pubkey('v'))).toMatchObject(newest);
+      await b.flushed();
+      const reloaded = await loaded();
+      expect(reloaded.entries()).toEqual(b.entries());
+      expect(reloaded.asBanEntries()).toEqual(accounts);
+      expect(b.unban({ pubkey: pubkey('other') })).toBe(true);
+      await b.flushed();
+      for (const list of [b, await loaded()]) {
+        expect(list.asBanEntries()).toHaveLength(1);
+        expect(list.asBanEntries()[0]).toMatchObject(newest);
+        for (const n of devices) expect(list.isNoiseBanned(noiseKey(n))).toBe(n !== 5);
+      }
+    },
+  );
 
   it('close() waits for what was banned before it, and later bans are not written', async () => {
     const b = await loadedBanList(dir);

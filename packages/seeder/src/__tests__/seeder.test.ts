@@ -161,6 +161,40 @@ describe('Seeder façade', () => {
     expect(streams.map((st) => st.destroyed)).toEqual([true, true]);
   });
 
+  it('an account on another connection of a banned device is on the list too', async () => {
+    const s = await make();
+    for (const who of ['one', 'two'])
+      s.seeder.sessions.admit(new FakeStream(noiseKey(9)))!.bindPubkey(pubkey(who));
+    s.seeder.ban({ pubkey: pubkey('one'), noiseKey: noiseKey(9) }, 'operator');
+    await s.seeder.banList.flushed();
+    const saved = await loadedBanList(s.seeder.config.dataDir);
+    for (const who of ['one', 'two']) {
+      expect(s.engine.isBanned(pubkey(who))).toBe(true);
+      expect(saved.isPubkeyBanned(pubkey(who))).toBe(true);
+    }
+  });
+
+  it.each([
+    ['account', { pubkey: pubkey('v') }],
+    ['device', { noiseKey: noiseKey(9) }],
+  ])(
+    'an unban by the %s lifts it in the engine too, for the account and the device',
+    async (_what, key) => {
+      const s = await make();
+      s.seeder.sessions.admit(new FakeStream(noiseKey(9)))!.bindPubkey(pubkey('v'));
+      s.seeder.sessions.admit(new FakeStream(noiseKey(9))); // has not said an account yet
+      s.seeder.ban({ pubkey: pubkey('v'), noiseKey: noiseKey(9) }, 'operator');
+      expect(s.engine.bans().map((b) => b.pubkey)).toEqual([pubkey('v'), toHex(noiseKey(9))]);
+      expect(s.seeder.unban(key)).toBe(true);
+      expect(s.engine.bans()).toEqual([]);
+      await vi.waitFor(() => {
+        expect(s.seeder.sessions.admit(new FakeStream(noiseKey(9)))?.bindPubkey(pubkey('v'))).toBe(
+          true,
+        );
+      });
+    },
+  );
+
   it('a double-spend (v5: refused at verify) bans the peer on both keys and cuts its session', async () => {
     const s = await make({ windowBlocks: 8 });
     const viewer = new mocks.MockPaymentEngine({ mode: 'double-spend' });
