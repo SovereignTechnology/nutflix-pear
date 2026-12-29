@@ -6,11 +6,12 @@
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readdir, rm, stat } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import http from 'node:http';
 import { join } from 'node:path';
 
 import { nfx } from '@sovit/core';
+import type { SeederFs } from '@sovit/seeder';
 import { nodeFs, silentLogger } from '@sovit/seeder';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -56,6 +57,39 @@ function memoryFetcher(files: ReadonlyMap<string, Uint8Array>): MemoryFetcher {
       closed = true;
       for (const reject of held.splice(0)) reject(new Error('closed'));
       return Promise.resolve();
+    },
+  };
+}
+
+/** The disk with its files counted, each from before its write until its deletion is done. */
+function countedFs(fails: (nth: number) => boolean = () => false): {
+  readonly fs: SeederFs;
+  readonly deleted: string[];
+  readonly most: () => number;
+} {
+  const sizes = new Map<string, number>();
+  const deleted: string[] = [];
+  let most = 0;
+  return {
+    deleted,
+    most: () => most,
+    fs: {
+      ...nodeFs,
+      writeFile: async (path, data) => {
+        sizes.set(path, data.length);
+        most = Math.max(
+          most,
+          [...sizes.values()].reduce((sum, n) => sum + n, 0),
+        );
+        await nodeFs.writeFile(path, data);
+      },
+      unlink: async (path) => {
+        const nth = deleted.push(path);
+        await sleep(5);
+        if (fails(nth)) throw new Error('busy');
+        await nodeFs.unlink(path);
+        sizes.delete(path);
+      },
     },
   };
 }
@@ -424,20 +458,12 @@ describe('NfxWatchSession', () => {
     const v = testNfxVideo(bodies);
     const dir = await spoolDir();
     const fetcher = memoryFetcher(v.files);
-    const maxSpoolBytes = INIT.length + bodies.slice(-6).reduce((sum, b) => sum + b.length, 0);
-    const s = session(v, dir, fetcher, { prefetchSeconds: 0, maxSpoolBytes });
+    // What cannot go: the window, what four fetches bring once it has moved on, and one file whose
+    // deletion fails.
+    const maxSpoolBytes = INIT.length + bodies.slice(-9).reduce((sum, b) => sum + b.length, 0);
+    const disk = countedFs((nth) => nth === 1);
+    const s = session(v, dir, fetcher, { prefetchSeconds: 0, maxSpoolBytes, fs: disk.fs });
     const opened = await s.open();
-    const onDisk = async (): Promise<number> => {
-      const sizes = await Promise.all(
-        (await readdir(dir)).map((f) =>
-          stat(join(dir, f)).then(
-            (x) => x.size,
-            () => 0, // deleted meanwhile
-          ),
-        ),
-      );
-      return sizes.reduce((sum, n) => sum + n, 0);
-    };
     const play = async (i: number): Promise<void> => {
       const at = v.segmentAt[i]!;
       const end = v.segmentAt[i + 1] ?? v.expected.length;
@@ -448,12 +474,9 @@ describe('NfxWatchSession', () => {
       }
     };
     // Through to the end, back to the start, and to the middle.
-    for (const i of [...bodies.keys(), 0, 1, 2, 10, 11, 0]) {
-      await play(i);
-      // A deletion may still be under way.
-      for (let k = 0; k < 200 && (await onDisk()) > maxSpoolBytes; k++) await sleep(10);
-      expect(await onDisk(), `after segment ${String(i)}`).toBeLessThanOrEqual(maxSpoolBytes);
-    }
+    for (const i of [...bodies.keys(), 0, 1, 2, 10, 11, 0]) await play(i);
+    expect(disk.deleted.length).toBeGreaterThan(1);
+    expect(disk.most()).toBeLessThanOrEqual(maxSpoolBytes);
     expect(s.failed).toBe(false);
     const asked = fetcher.asked.filter((x) => x === v.segmentShas[0]);
     expect(asked.length).toBeGreaterThan(1);
@@ -469,6 +492,55 @@ describe('NfxWatchSession', () => {
     expect(handed.length).toBeGreaterThan(3);
     expect(handed.every(([, whole]) => whole)).toBe(true);
     expect(existsSync(dir)).toBe(false);
+  });
+
+  it('deletes no more than it has to, the segment farthest from the player first', async () => {
+    const bodies = segments(20);
+    const v = testNfxVideo(bodies);
+    const dir = await spoolDir();
+    const all = bodies.reduce((sum, b) => sum + b.length, INIT.length);
+    const disk = countedFs();
+    const s = session(v, dir, memoryFetcher(v.files), {
+      prefetchSeconds: 0,
+      maxSpoolBytes: all - 1,
+      fs: disk.fs,
+    });
+    const { layout } = await s.open();
+    for (const at of v.segmentAt) await s.read(nfx.locate(layout, at, 4)[0]!);
+    expect(s.readySegments).toBe(19);
+    expect(disk.deleted).toEqual([join(dir, v.segmentShas[0]!)]);
+  });
+
+  it('does not delete a file that is being read; it goes later', async () => {
+    const v = testNfxVideo(segments(20));
+    const dir = await spoolDir();
+    const first = join(dir, v.segmentShas[0]!);
+    let go = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    const s = session(v, dir, memoryFetcher(v.files), {
+      prefetchSeconds: 0,
+      maxSpoolBytes: 1, // Over it with every file.
+      fs: {
+        ...nodeFs,
+        readRange: async (path, offset, length) => {
+          if (path === first) await gate;
+          return nodeFs.readRange!(path, offset, length);
+        },
+      },
+    });
+    const { layout } = await s.open();
+    const read = async (i: number): Promise<Buffer> =>
+      Buffer.from(await s.read(nfx.locate(layout, v.segmentAt[i]!, 4)[0]!));
+    const slow = read(0);
+    for (const i of [10, 19]) await read(i);
+    go();
+    const at = v.segmentAt[0]!;
+    expect((await slow).equals(v.expected.subarray(at, at + 4))).toBe(true);
+    expect(existsSync(first)).toBe(true);
+    await read(10);
+    await until(() => !existsSync(first), 'its deletion');
   });
 
   it('wireRenditions: highest bandwidth first; what the wire cannot carry is left out', () => {
