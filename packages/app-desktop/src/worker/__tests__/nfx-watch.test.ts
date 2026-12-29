@@ -101,12 +101,16 @@ function slowFs(
 ): {
   readonly fs: SeederFs;
   readonly deleted: string[];
+  /** Those of them that worked. */
+  readonly gone: string[];
   readonly end: (works: boolean) => void;
 } {
   const deleted: string[] = [];
+  const gone: string[] = [];
   let answer: (works: boolean) => void = () => undefined;
   return {
     deleted,
+    gone,
     end: (works) => {
       answer(works);
     },
@@ -122,6 +126,35 @@ function slowFs(
             : !failing.includes(nth);
         if (!works) throw new Error('busy');
         await nodeFs.unlink(path);
+        gone.push(path);
+      },
+    },
+  };
+}
+
+/** The disk `fs`, on which reads and writes of the files in `busy` wait for `go`. */
+function gatedFs(fs: SeederFs): {
+  readonly fs: SeederFs;
+  readonly busy: Set<string>;
+  readonly go: () => void;
+} {
+  const busy = new Set<string>();
+  let go = (): void => undefined;
+  const gate = new Promise<void>((resolve) => {
+    go = resolve;
+  });
+  return {
+    busy,
+    go,
+    fs: {
+      ...fs,
+      readRange: async (path, offset, length) => {
+        if (busy.has(path)) await gate;
+        return nodeFs.readRange!(path, offset, length);
+      },
+      writeFile: async (path, data) => {
+        if (busy.has(path)) await gate;
+        await nodeFs.writeFile(path, data);
       },
     },
   };
@@ -760,25 +793,8 @@ describe('NfxWatchSession', () => {
 
   it('when others cannot be deleted, a file goes once it is read or written', async () => {
     const disk = slowFs(4, [3, 5]);
-    let go = (): void => undefined;
-    const gate = new Promise<void>((resolve) => {
-      go = resolve;
-    });
-    const busy = new Set<string>();
-    const { s, hold, read, file } = await fullSpool(
-      {
-        ...disk.fs,
-        readRange: async (path, offset, length) => {
-          if (busy.has(path)) await gate;
-          return nodeFs.readRange!(path, offset, length);
-        },
-        writeFile: async (path, data) => {
-          if (busy.has(path)) await gate;
-          await nodeFs.writeFile(path, data);
-        },
-      },
-      2,
-    );
+    const { fs, busy, go } = gatedFs(disk.fs);
+    const { s, hold, read, file } = await fullSpool(fs, 2);
     hold(4, 5);
     busy.add(file(14)).add(file(16));
     const slow = read(14); // It brings 16, which needs the room of 0 and 1.
@@ -804,6 +820,68 @@ describe('NfxWatchSession', () => {
     expect(await third).toBe(true);
     // Now 0 is the farthest from the player, not 14.
     expect(disk.deleted).toEqual([15, 0, 1].map(file));
+  });
+
+  it('a file that the player needed goes once it is elsewhere and the others stay', async () => {
+    const disk = slowFs(7, [1, 2, 3, 4, 5, 6]);
+    const { fs, busy, go } = gatedFs(disk.fs);
+    const { hold, read, file } = await fullSpool(fs);
+    hold(16);
+    busy.add(file(0));
+    const first = read(0);
+    const third = read(3);
+    // 1 is not enough, and it is the last that may go: 2 is the one before the player.
+    await until(() => disk.deleted.length === 7, 'the deletion of 1');
+    expect(await read(14)).toBe(true);
+    disk.end(true);
+    expect(await third).toBe(true);
+    expect(disk.deleted).toEqual([15, 14, 13, 12, 11, 10, 1, 2].map(file));
+    go();
+    expect(await first).toBe(true);
+  });
+
+  it('a file that was being read when the player moved goes in its new turn', async () => {
+    const disk = slowFs(3, [1, 2]);
+    const { fs, busy, go } = gatedFs(disk.fs);
+    const { read, file } = await fullSpool(fs);
+    busy.add(file(13));
+    const slow = read(13);
+    const third = read(3); // Of those that may go, 13 is the farthest but for 14 and 15.
+    await until(() => disk.deleted.length === 3, 'the deletion of 12');
+    expect(await read(10)).toBe(true);
+    go();
+    expect(await slow).toBe(true);
+    disk.end(false);
+    expect(await third).toBe(true);
+    // From there, 0 and 1 are farther than 13.
+    expect(disk.deleted).toEqual([15, 14, 12, 0, 1].map(file));
+  });
+
+  it('tries each file once for a write, though the player moves meanwhile', async () => {
+    const disk = slowFs(3, [1, 2]);
+    const { read, file } = await fullSpool(disk.fs);
+    const third = read(3);
+    await until(() => disk.deleted.length === 3, 'the third deletion');
+    expect(await read(1)).toBe(true);
+    disk.end(false);
+    expect(await third).toBe(true);
+    expect(disk.deleted).toEqual([15, 14, 13, 12].map(file));
+  });
+
+  it('a write that finds no room does not take any from the next one', async () => {
+    const disk = slowFs(8, [1, 2, 3, 4, 5, 6, 7]);
+    const { hold, read, file } = await fullSpool(disk.fs, 4);
+    hold(4, 5);
+    const third = expect(read(3)).rejects.toThrow('nfx: the session failed');
+    await until(() => disk.deleted.length === 8, 'the last that 3 can try');
+    // From now on deletions work: 16 needs the room of 0 and 2, and has it.
+    expect(await read(14)).toBe(true);
+    await until(() => disk.gone.length === 2, 'the room for 16');
+    disk.end(false);
+    await third;
+    await until(() => existsSync(file(16)), '16');
+    expect(disk.deleted).toEqual([15, 14, 13, 12, 11, 10, 0, 1, 0, 2].map(file));
+    expect(await read(10)).toBe(true);
   });
 
   it('a file that is gone already makes its room, and is fetched again', async () => {

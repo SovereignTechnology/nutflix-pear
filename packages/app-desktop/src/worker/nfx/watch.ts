@@ -170,6 +170,8 @@ interface Window {
 
 /** The segments that a write in need of room has not tried to delete yet. */
 interface Unseen {
+  /** Where the player was when it began to look: it starts again once the player is elsewhere. */
+  readonly cursor: number;
   /** It has not looked at those from `first` to `last`. */
   first: number;
   last: number;
@@ -231,10 +233,10 @@ export class NfxWatchSession {
   /** The spool writes that completed, with their sizes: the files a keep may take. */
   private readonly written = new Map<string, number>();
   /**
-   * Files being deleted to make room, by sha, and whether that worked: the writes that need the
-   * room wait for them, and so does a fetch of the same file.
+   * Files being deleted to make room, by sha, each with its segment if that did not work: the
+   * writes that need the room wait for them, and so does a fetch of the same file.
    */
-  private readonly dropping = new Map<string, Promise<boolean>>();
+  private readonly dropping = new Map<string, Promise<number | null>>();
   /** How many reads use a file now, by sha: it is not deleted meanwhile. */
   private readonly reading = new Map<string, number>();
   /** Bytes in the spool: the writes under way too, and a file until its deletion succeeded. */
@@ -678,42 +680,53 @@ export class NfxWatchSession {
   }
 
   private async write(sha: string, bytes: Uint8Array): Promise<void> {
-    this.spoolBytes += bytes.byteLength;
-    if (!(await this.makeRoom()))
-      throw new Error('nfx: the spool is full, and its files cannot be deleted');
     this.dirReady ??= this.o.fs.mkdir(this.o.dir, { recursive: true });
     await this.dirReady;
+    if (!(await this.makeRoom(bytes.byteLength)))
+      throw new Error('nfx: the spool is full, and its files cannot be deleted');
+    // Its room stays taken if this fails: a part of the file may be there.
     await this.o.fs.writeFile(this.o.fs.join(this.o.dir, sha), bytes);
     this.written.set(sha, bytes.byteLength);
   }
 
   /**
-   * Deletes segments until the spool is within its limit, the farthest from the cursor first. What
-   * the player reads or is about to read stays, whatever the limit. A file that cannot be deleted
-   * makes no room, and others go instead, each tried once: `false` when those were not enough.
+   * Takes `size` bytes of the spool, and deletes segments until it is within its limit, the
+   * farthest from the cursor first. What the player reads or is about to read stays, whatever the
+   * limit. A file that cannot be deleted makes no room, and others go instead, each tried once.
+   * When those were not enough it answers `false`, and the bytes are not taken.
    */
-  private async makeRoom(): Promise<boolean> {
+  private async makeRoom(size: number): Promise<boolean> {
+    this.spoolBytes += size;
     if (this.plan === null) return true; // `open` writes the first two files.
-    const left: Unseen = { first: 0, last: this.segments.length - 1, busy: [] };
-    let failed = false;
+    const stuck = new Set<number>();
+    let left = this.unseen();
     while (this.spoolBytes > this.maxSpoolBytes) {
-      this.dropSome(left);
-      if (this.dropping.size === 0) return !failed;
-      const gone = await Promise.all(this.dropping.values());
-      if (gone.includes(false)) failed = true;
+      // The player is elsewhere now: others may go, and in another order.
+      if (left.cursor !== this.cursor) left = this.unseen();
+      this.dropSome(left, stuck);
+      if (this.dropping.size === 0) {
+        if (stuck.size === 0) return true;
+        this.spoolBytes -= size;
+        return false;
+      }
+      for (const i of await Promise.all(this.dropping.values())) if (i !== null) stuck.add(i);
     }
     return true;
   }
 
-  /** Starts to delete files of `left`, as many as make the room that is missing. */
-  private dropSome(left: Unseen): void {
+  private unseen(): Unseen {
+    return { cursor: this.cursor, first: 0, last: this.segments.length - 1, busy: [] };
+  }
+
+  /** Starts to delete files of `left`, as many as make the room that is missing, but for `stuck`. */
+  private dropSome(left: Unseen, stuck: ReadonlySet<number>): void {
     const { end } = this.window();
     const busy = left.busy.splice(0);
     while (this.spoolBytes - this.leavingBytes > this.maxSpoolBytes) {
       const i = busy.shift() ?? this.farthest(left);
       if (i === undefined) break;
       const sha = this.plan?.segments[i]?.sha256;
-      if (sha === undefined || this.segments[i] === 'pending') continue;
+      if (sha === undefined || this.segments[i] === 'pending' || stuck.has(i)) continue;
       // The window, and the segment before the cursor.
       if (i >= this.cursor - 1 && i < end) continue;
       if (this.segments[i] === 'ready' && !this.reading.has(sha)) this.drop(i, sha);
@@ -737,15 +750,16 @@ export class NfxWatchSession {
     // No other segment is ready by this file: it says when it starts, and no two start together.
     this.segments[i] = 'pending';
     this.leavingBytes += size;
-    const ended = (deleted: boolean): boolean => {
+    const ended = (deleted: boolean): number | null => {
       this.leavingBytes -= size;
       this.dropping.delete(sha);
-      if (deleted) this.spoolBytes -= size;
-      else {
-        this.written.set(sha, size);
-        this.arrived(i);
+      if (deleted) {
+        this.spoolBytes -= size;
+        return null;
       }
-      return deleted;
+      this.written.set(sha, size);
+      this.arrived(i);
+      return i;
     };
     const gone = this.o.fs.unlink(this.o.fs.join(this.o.dir, sha)).then(
       () => ended(true),
