@@ -41,6 +41,7 @@ import type {
   UnixSeconds,
 } from '../contracts/index.js';
 import { beaconFilter, parseBeacon } from '../nfx/beacon.js';
+import { utf8 } from '../nfx/util.js';
 
 /** One republish interval (NFX-03 §3: TTL/2, TTL ≤ 120 s) and a little slack. */
 export const NFX_BEACON_WAIT_MS = 62_000;
@@ -268,10 +269,12 @@ export class NfxBeaconWatch {
   }
 
   private add(w: Watched, ev: NostrEvent): void {
-    if (this.closed || ev.content.length > MAX_BEACON_BYTES) return;
-    const had = w.events.get(ev.pubkey);
-    if (had !== undefined && had.event.created_at >= ev.created_at) return;
+    if (this.closed || utf8(ev.content).length > MAX_BEACON_BYTES) return;
     const now = this.d.now();
+    const had = w.events.get(ev.pubkey);
+    // One past its time counts no more, however far ahead it was dated.
+    const lives = had !== undefined && had.at >= now - NFX_BEACON_KEEP_S;
+    if (lives && had.event.created_at >= ev.created_at) return;
     if (!parseBeacon(ev, now).ok) return;
     w.events.set(ev.pubkey, { event: ev, at: Math.min(ev.created_at, now) });
     if (w.events.size > MAX_BEACONS_PER_VIDEO) {

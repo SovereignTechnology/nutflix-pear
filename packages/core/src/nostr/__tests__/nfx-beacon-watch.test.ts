@@ -318,6 +318,18 @@ describe('NfxBeaconWatch', () => {
     expect(w.seen(v)).toHaveLength(20);
   });
 
+  it("one dated ahead gives way to its sender's next one when its time is over", () => {
+    const { w, subs, clock, advance } = rigged();
+    const v = video(18);
+    w.watch(v, [R1]);
+    const sk = generateSecretKey();
+    subs[0]?.push(beacon(v, clock.now + 890, sk));
+    advance((NFX_BEACON_KEEP_S + 1) * 1000);
+    const next = beacon(v, clock.now, sk);
+    subs[0]?.push(next);
+    expect(w.seen(v)).toEqual([next]);
+  });
+
   it('a seeder whose clock is a little ahead is heard like the others', async () => {
     const { w, subs, clock } = rigged();
     const v = video(15);
@@ -333,12 +345,18 @@ describe('NfxBeaconWatch', () => {
     w.watch(v, [R1]);
     const good = beacon(v, clock.now);
     const tags = good.tags;
+    // With a member that NFX-03 does not know, and a reader ignores: letters of two bytes each.
+    const noted = (letters: number): NostrEvent => {
+      const content = { ...(JSON.parse(good.content) as object), note: 'é'.repeat(letters) };
+      return signed(generateSecretKey(), clock.now, tags, JSON.stringify(content));
+    };
     for (const bad of [
       { ...good, sig: '0'.repeat(128) },
       signed(generateSecretKey(), clock.now, tags, 'not JSON'),
       signed(generateSecretKey(), clock.now, [], good.content),
       // Valid but for its size: blanks around the JSON.
       signed(generateSecretKey(), clock.now, tags, good.content.padEnd(MAX_BEACON_BYTES + 1)),
+      noted(MAX_BEACON_BYTES / 2),
     ])
       subs[0]?.push(bad);
     expect(w.seen(v)).toEqual([]);
@@ -348,8 +366,10 @@ describe('NfxBeaconWatch', () => {
       tags,
       good.content.padEnd(MAX_BEACON_BYTES),
     );
+    const short = noted(10);
     subs[0]?.push(large);
-    expect(w.seen(v)).toEqual([large]);
+    subs[0]?.push(short);
+    expect(w.seen(v)).toEqual([large, short]);
   });
 
   it('a relay that floods is read no faster than MAX_BEACONS_PER_S; the others still are', () => {

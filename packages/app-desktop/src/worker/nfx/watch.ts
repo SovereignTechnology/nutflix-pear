@@ -17,7 +17,8 @@
  *
  * The disk: the durations and sizes are the creator's word, so the window ahead has a limit in
  * bytes too (`MAX_AHEAD_BYTES`), and so has the spool (`MAX_SPOOL_BYTES`). Past it, the segments
- * farthest from where the player reads are deleted; they are fetched again when it comes back.
+ * farthest from where the player reads are deleted, before anything more is written; they are
+ * fetched again when it comes back.
  *
  * `close` refuses every waiting read, closes the fetcher (its fetches and connections) and
  * deletes the spool.
@@ -211,10 +212,14 @@ export class NfxWatchSession {
   private readonly spooled = new Map<string, Promise<void>>();
   /** The spool writes that completed, with their sizes: the files a keep may take. */
   private readonly written = new Map<string, number>();
-  /** Files being deleted to make room, by sha: a new write of the same one waits for it. */
+  /** Files being deleted to make room, by sha: the writes that need the room wait for them. */
   private readonly dropping = new Map<string, Promise<void>>();
-  /** Bytes in the spool, the writes under way included. */
+  /** How many reads use a file now, by sha: it is not deleted meanwhile. */
+  private readonly reading = new Map<string, number>();
+  /** Bytes in the spool: the writes under way too, and a file until its deletion succeeded. */
   private spoolBytes = 0;
+  /** Those of them being deleted now. */
+  private leavingBytes = 0;
   private dirReady: Promise<void> | null = null;
   /** NFX-18: set once `open` answered. */
   private kept: NfxWatchKeepable | null = null;
@@ -424,18 +429,26 @@ export class NfxWatchSession {
       return part.bytes.subarray(piece.offset, piece.offset + piece.length);
     if (this.plan === null || this.isClosed()) throw new Error('nfx: the session is not open');
     const i = this.segmentOf.get(part);
-    // No index: the init, spooled before `open` answered.
-    if (i !== undefined) await this.whenReady(i);
-    if (this.isClosed()) throw new Error('nfx: the session closed');
-    const path = this.o.fs.join(this.o.dir, part.sha256);
-    const offset = (part.skip ?? 0) + piece.offset;
-    const bytes =
-      this.o.fs.readRange === undefined
-        ? (await this.o.fs.readFile(path)).subarray(offset, offset + piece.length)
-        : await this.o.fs.readRange(path, offset, piece.length);
-    if (bytes.byteLength !== piece.length) throw new Error('nfx: a short read from the spool');
-    if (i !== undefined) this.countRead(i, piece.offset, piece.length, part.size);
-    return bytes;
+    const sha = part.sha256;
+    this.reading.set(sha, (this.reading.get(sha) ?? 0) + 1);
+    try {
+      // No index: the init, spooled before `open` answered.
+      if (i !== undefined) await this.whenReady(i);
+      if (this.isClosed()) throw new Error('nfx: the session closed');
+      const path = this.o.fs.join(this.o.dir, sha);
+      const offset = (part.skip ?? 0) + piece.offset;
+      const bytes =
+        this.o.fs.readRange === undefined
+          ? (await this.o.fs.readFile(path)).subarray(offset, offset + piece.length)
+          : await this.o.fs.readRange(path, offset, piece.length);
+      if (bytes.byteLength !== piece.length) throw new Error('nfx: a short read from the spool');
+      if (i !== undefined) this.countRead(i, piece.offset, piece.length, part.size);
+      return bytes;
+    } finally {
+      const others = (this.reading.get(sha) ?? 1) - 1;
+      if (others > 0) this.reading.set(sha, others);
+      else this.reading.delete(sha);
+    }
   }
 
   /**
@@ -624,35 +637,47 @@ export class NfxWatchSession {
   private spool(sha: string, bytes: Uint8Array): Promise<void> {
     let p = this.spooled.get(sha);
     if (p === undefined) {
-      this.makeRoom(bytes.byteLength);
-      this.spoolBytes += bytes.byteLength;
-      this.dirReady ??= this.o.fs.mkdir(this.o.dir, { recursive: true });
-      p = Promise.all([this.dirReady, this.dropping.get(sha)])
-        .then(() => this.o.fs.writeFile(this.o.fs.join(this.o.dir, sha), bytes))
-        .then(() => {
-          this.written.set(sha, bytes.byteLength);
-        });
+      p = this.write(sha, bytes);
       this.spooled.set(sha, p);
     }
     return p;
   }
 
+  private async write(sha: string, bytes: Uint8Array): Promise<void> {
+    this.spoolBytes += bytes.byteLength;
+    // A deletion that fails makes no room: others are tried, while there are any.
+    while (this.spoolBytes > this.maxSpoolBytes) {
+      this.makeRoom();
+      if (this.dropping.size === 0) break;
+      await Promise.all(this.dropping.values());
+    }
+    this.dirReady ??= this.o.fs.mkdir(this.o.dir, { recursive: true });
+    await Promise.all([this.dirReady, this.dropping.get(sha)]);
+    await this.o.fs.writeFile(this.o.fs.join(this.o.dir, sha), bytes);
+    this.written.set(sha, bytes.byteLength);
+  }
+
   /**
-   * Deletes segments until `bytes` more fit in the spool: the farthest from the cursor first, and
-   * none of the window from the segment before it on, which the player reads or is about to.
+   * Deletes segments until the spool will be within its limit: the farthest from the cursor first,
+   * and none that is being read, nor any of the window from the segment before the cursor on,
+   * which the player reads or is about to.
    */
-  private makeRoom(bytes: number): void {
-    if (this.plan === null || this.spoolBytes + bytes <= this.maxSpoolBytes) return;
+  private makeRoom(): void {
+    if (this.plan === null) return;
     const segments = this.plan.segments;
     const from = Math.max(0, this.cursor - 1);
     const to = this.windowEnd();
     const near = new Set(segments.slice(from, to).map((s) => s.sha256));
     let first = 0;
     let last = segments.length - 1;
-    while (this.spoolBytes + bytes > this.maxSpoolBytes && (first < from || last >= to)) {
+    while (
+      this.spoolBytes - this.leavingBytes > this.maxSpoolBytes &&
+      (first < from || last >= to)
+    ) {
       const i = first < from && (last < to || from - first >= last - to) ? first++ : last--;
       const sha = segments[i]?.sha256;
-      if (sha !== undefined && this.segments[i] === 'ready' && !near.has(sha)) this.drop(sha);
+      if (sha === undefined || this.segments[i] !== 'ready') continue;
+      if (!near.has(sha) && !this.reading.has(sha)) this.drop(sha);
     }
   }
 
@@ -662,16 +687,23 @@ export class NfxWatchSession {
     if (size === undefined) return;
     this.written.delete(sha);
     this.spooled.delete(sha);
-    this.spoolBytes -= size;
+    this.leavingBytes += size;
     this.plan?.segments.forEach((s, i) => {
       if (s.sha256 === sha && this.segments[i] === 'ready') this.segments[i] = 'pending';
     });
-    const gone = this.o.fs
-      .unlink(this.o.fs.join(this.o.dir, sha))
-      .catch(() => undefined)
-      .finally(() => {
-        if (this.dropping.get(sha) === gone) this.dropping.delete(sha);
-      });
+    const ended = (freed: number): void => {
+      this.spoolBytes -= freed;
+      this.leavingBytes -= size;
+      this.dropping.delete(sha);
+    };
+    const gone = this.o.fs.unlink(this.o.fs.join(this.o.dir, sha)).then(
+      () => {
+        ended(size);
+      },
+      () => {
+        ended(0); // Still there, so it still counts.
+      },
+    );
     this.dropping.set(sha, gone);
   }
 
