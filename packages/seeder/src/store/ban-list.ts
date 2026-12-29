@@ -167,12 +167,17 @@ export class BanList {
   }
 
   /**
-   * `flushed()`, and nothing is written any more: a late ban counts in this process only. The file
-   * may belong to the next seeder by then, and a write would replace its bans with the ones of here.
+   * Resolves once every ban is on disk, also those that come meanwhile. From then on nothing is
+   * written: a late ban counts in this process only. The file may belong to the next seeder by then,
+   * and a write would replace its bans with the ones of here.
    */
-  close(): Promise<void> {
+  async close(): Promise<void> {
+    let written: Promise<void>;
+    do {
+      written = this.writeChain;
+      await written;
+    } while (written !== this.writeChain);
     this.closed = true;
-    return this.writeChain;
   }
 
   private index(b: PersistedBan): void {

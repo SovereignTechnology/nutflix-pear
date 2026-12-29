@@ -736,6 +736,7 @@ export class BlossomHandler {
     if (pubkey !== null && claimed !== undefined) {
       // Only a blob that is stored for good: the put of these bytes by somebody else may still fail.
       const existing = await this.seeder.storedBlob(claimed);
+      if (req.destroyed) return; // the sender is gone, and has not uploaded anything
       // F15: the quota is checked, and held, before any body byte is accepted. Nothing waits between
       // the two, or uploads that come together would all pass the check.
       if (this.overQuota(pubkey, claimed, declared)) {

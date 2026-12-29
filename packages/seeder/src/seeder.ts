@@ -178,6 +178,9 @@ export class Seeder {
   private readonly owedSent = new WeakSet<PeerSession>();
   private started = false;
   private closed = false;
+  private closing: Promise<void> | undefined;
+  /** The sessions that `close()` has cut. */
+  private lastSessions: readonly PeerSession[] = [];
 
   private constructor(
     config: ResolvedSeederConfig,
@@ -340,13 +343,18 @@ export class Seeder {
   }
 
   /** Graceful stop: drop every connection, final flush, close swarm + store, persist. */
-  async close(): Promise<void> {
-    if (this.closed) return;
+  close(): Promise<void> {
+    this.closing ??= this.shutDown();
+    return this.closing;
+  }
+
+  private async shutDown(): Promise<void> {
     this.closed = true;
     this.started = false;
     for (const off of this.unsubs) off();
     // The connections first: a PAY that came while the last flush runs would miss it. And a peer
     // whose PAYs are not taken any more must get no more blocks, or it would run into its window.
+    this.lastSessions = this.sessions.all();
     this.sessions.closeAll();
     await this.lastChecks();
     await this.scheduler.stop({ flush: true });
@@ -355,13 +363,10 @@ export class Seeder {
     this.gates.clear();
     if (this.swarm) await this.swarm.destroy();
     await this.blobs.close();
-    await Promise.all([
-      this.banList.close(), // the check of a PAY may end later, with a ban
-      this.index.flushed(),
-      this.corePolicyStore.flushed(),
-    ]);
+    await Promise.all([this.index.flushed(), this.corePolicyStore.flushed()]);
     if (this.corePolicyStore.lastPersistError !== null)
       this.log.warn('core policies could not be written: they are unpriced after a restart');
+    await this.banList.close(); // the last: the check of a PAY may end at any time, with a ban
     this.log.info('seeder closed');
   }
 
@@ -924,7 +929,11 @@ export class Seeder {
         mint: detail.mint,
         amount: detail.amount,
       });
-      const noise = this.sessions.find(peer)[0]?.noiseKey ?? null;
+      // The last flush runs when the sessions are cut: their keys are banned all the same.
+      const session =
+        this.sessions.find(peer)[0] ??
+        this.lastSessions.find((s) => s.pubkey === peer || s.noiseKeyHex === peer);
+      const noise = session?.noiseKey ?? null;
       this.banList.ban({ pubkey: peer, noiseKey: noise, reason: 'double-spend' });
       this.sessions.cutPubkey(peer, 'banned');
       if (noise) this.swarm?.peerInfo(noise)?.ban(true);
