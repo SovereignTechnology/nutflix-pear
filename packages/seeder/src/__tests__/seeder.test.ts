@@ -7,9 +7,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Seeder } from '../seeder.js';
 import type { SeederEvent } from '../seeder.js';
+import type { BanList } from '../store/ban-list.js';
 import { toHex } from '../util/hex.js';
 import { FakePayProtocol, hello } from './fake-pay-protocol.js';
-import { FakeStream, adapters, capturedLogger, noiseKey, pubkey, tmpDir } from './helpers.js';
+import {
+  FakeStream,
+  adapters,
+  capturedLogger,
+  loadedBanList,
+  noiseKey,
+  pubkey,
+  tmpDir,
+} from './helpers.js';
 
 const BLOCK = 1024;
 const cleanups: (() => Promise<void>)[] = [];
@@ -643,7 +652,8 @@ describe('Seeder façade', () => {
         return msg;
       };
       const flushes = (): number => s.engine.log.filter((l) => l.kind === 'flush').length;
-      return { ...s, stream, pay, flushes };
+      const savedBans = (): Promise<BanList> => loadedBanList(s.seeder.config.dataDir);
+      return { ...s, stream, pay, flushes, savedBans };
     }
     /** Holds a call of the engine until it is opened. */
     const gate = (): { readonly opened: Promise<void>; readonly open: () => void } => {
@@ -690,8 +700,9 @@ describe('Seeder façade', () => {
       });
       checked.open();
       await closing;
-      expect(s.seeder.banList.isPubkeyBanned(pubkey('closing'))).toBe(true);
-      expect(s.seeder.banList.isNoiseBanned(noiseKey(30))).toBe(true);
+      const saved = await s.savedBans();
+      expect(saved.isPubkeyBanned(pubkey('closing'))).toBe(true);
+      expect(saved.isNoiseBanned(noiseKey(30))).toBe(true);
     });
 
     it('one that the last flush finds spent gets its viewer on the saved ban list', async () => {
@@ -702,7 +713,7 @@ describe('Seeder façade', () => {
       });
       s.engine.markSpentAtMint(seederProofs.proofs.map((p) => p.secret));
       await s.seeder.close();
-      expect(s.seeder.banList.isPubkeyBanned(pubkey('closing'))).toBe(true);
+      expect((await s.savedBans()).isPubkeyBanned(pubkey('closing'))).toBe(true);
     });
 
     it('one whose check does not end keeps the others waiting for 2 s, and the shutdown no longer', async () => {
@@ -733,6 +744,27 @@ describe('Seeder façade', () => {
       expect(s.engine.log.filter((l) => l.kind === 'flush').map((l) => l.detail)).toEqual([
         'swapped=1 nutzapped=1 failed=0',
       ]);
+    });
+
+    it('one whose check ends later writes nothing: the ban list may be the one of the next seeder', async () => {
+      const s = await paying();
+      const checked = gate();
+      s.engine.verify = async (peer) => {
+        await checked.opened;
+        s.engine.ban(peer, 'forged-proof');
+        return { ok: false, reason: 'bad-dleq' };
+      };
+      await s.pay(0);
+      await s.seeder.close();
+      const next = await s.savedBans();
+      next.ban({ pubkey: pubkey('banned by the next'), reason: 'double-spend' });
+      await next.flushed();
+      checked.open();
+      await vi.waitFor(() => {
+        expect(s.seeder.banList.isPubkeyBanned(pubkey('closing'))).toBe(true);
+      });
+      await s.seeder.banList.flushed();
+      expect((await s.savedBans()).entries()).toEqual(next.entries());
     });
 
     it('none is taken any more while the last flush runs, nor is anybody served', async () => {

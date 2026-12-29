@@ -1782,6 +1782,18 @@ describe('T11 HTTP limits', () => {
     expect((await put(r, fixtureBytes(1, 23))).status).toBe(201);
   });
 
+  it('so does one that first waits as long for another put of the same bytes', async () => {
+    const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
+    const r = await rig({ auth, raw: { http: { socketIdleTimeoutMs: 300 } } });
+    const { seeder } = r.gateway;
+    const storedBlob = seeder.storedBlob.bind(seeder);
+    vi.spyOn(seeder, 'storedBlob').mockImplementationOnce(async (hash) => {
+      await settle(1500);
+      return storedBlob(hash);
+    });
+    expect((await put(r, fixtureBytes(1, 27))).status).toBe(201);
+  });
+
   it('of two uploads on one connection, the end of the first leaves the second its time', async () => {
     const auth = new FakeBlossomAuth({ ok: true, pubkey: UPLOADER });
     const r = await rig({ auth, raw: { http: { socketIdleTimeoutMs: 300 } } });

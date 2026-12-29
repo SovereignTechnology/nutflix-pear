@@ -3,6 +3,7 @@
  * one that is slow: they must not end, the sender is waiting for us.
  * `createWriteStream` is the real one, except for a path that ends in `.full` or `.slow`.
  */
+import { once } from 'node:events';
 import type * as Fs from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
@@ -95,6 +96,16 @@ describe('a body spooled to a disk that fails', () => {
       pace: { bytes: 30, withinMs: 150 }, // it takes 200 ms to start, and our disk 900
     });
     expect(r).toMatchObject({ ok: true, size: 30 });
+  });
+
+  it('a sender that has gone before we begin to read ends the upload at once', async () => {
+    const file = path.join(dir, 'up.part');
+    const body = Readable.from(CHUNKS);
+    body.destroy();
+    await once(body, 'close');
+    const r = await spoolToFile(body, file, { maxBytes: 100, idleMs: 60_000 });
+    expect(r).toEqual({ ok: false, reason: 'aborted' });
+    expect(await exists(file)).toBe(false);
   });
 
   it('a disk that works gives the size and the hash', async () => {

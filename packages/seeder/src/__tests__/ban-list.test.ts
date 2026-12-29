@@ -67,6 +67,17 @@ describe('BanList', () => {
     expect(b2.entries()).toHaveLength(0);
   });
 
+  it('close() waits for what was banned before it, and later bans are not written', async () => {
+    const b = await loadedBanList(dir);
+    b.ban({ pubkey: pubkey('before'), reason: 'x' });
+    await b.close();
+    expect((await loadedBanList(dir)).entries()).toEqual(b.entries());
+    b.ban({ pubkey: pubkey('after'), reason: 'x' });
+    await b.flushed();
+    expect(b.isPubkeyBanned(pubkey('after'))).toBe(true);
+    expect((await loadedBanList(dir)).isPubkeyBanned(pubkey('after'))).toBe(false);
+  });
+
   it('ignores a corrupt file (flagging it) and refuses to mutate before load', async () => {
     await writeFile(path.join(dir, BAN_FILE), '{not json');
     const b = await loadedBanList(dir);
