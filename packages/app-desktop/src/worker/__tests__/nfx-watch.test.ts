@@ -936,27 +936,24 @@ describe('NfxWatchSession', () => {
     await until(() => !existsSync(first), 'its deletion');
   });
 
-  it('does not delete a file until a keep and the player have read it; it goes later', async () => {
+  it('does not delete a file until a keep has read it, though the player has; it goes later', async () => {
     const disk = countedFs();
     const { fs, busy, go } = gatedFs(disk.fs);
     const { s, read, file } = await fullSpool(fs);
-    const kept = async (i: number): Promise<boolean> => {
-      const sha = basename(file(i));
-      const bytes = await s.spooledFile(sha);
-      return bytes !== null && sha256(bytes) === sha;
-    };
-    busy.add(file(13)).add(file(15));
-    const slow = [read(13), kept(15)];
-    busy.delete(file(13));
-    expect(await kept(13)).toBe(true); // The player still reads it.
+    const sha = basename(file(13));
+    busy.add(file(13));
+    const kept = s.spooledFile(sha);
+    busy.delete(file(13)); // It waits already.
+    expect(await read(13)).toBe(true);
     expect(await read(3)).toBe(true);
     await until(() => existsSync(file(5)), 'the third write');
-    expect(disk.deleted).toEqual([14, 12, 11].map(file));
+    expect(disk.deleted).toEqual([15, 14, 12].map(file));
     go();
-    expect(await Promise.all(slow)).toEqual([true, true]);
-    for (const i of [4, 5]) expect(await read(i)).toBe(true);
-    await until(() => existsSync(file(7)), 'the fifth write');
-    expect(disk.deleted).toEqual([14, 12, 11, 15, 13].map(file));
+    const bytes = await kept;
+    expect(bytes === null ? null : sha256(bytes)).toBe(sha);
+    expect(await read(4)).toBe(true);
+    await until(() => existsSync(file(6)), 'the fourth write');
+    expect(disk.deleted).toEqual([15, 14, 12, 13].map(file));
   });
 
   it('wireRenditions: highest bandwidth first; what the wire cannot carry is left out', () => {
