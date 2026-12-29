@@ -131,6 +131,7 @@ export interface PaymentEngineDeps {
    * spentByUs`). Given, a redeem the mint answers "spent" is first checked: our own swap whose
    * response was lost is not a double-spend — no ban, and the creator set is still nutzapped
    * (security review F31). It rejects when it cannot tell: the PAY then waits for the next flush.
+   * Without it nobody ever can, so "spent" always counts as a double-spend.
    */
   readonly spentByUs?: (set: {
     readonly mint: MintUrl;
@@ -1107,7 +1108,10 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
         nutzapped += sum(proofs);
         for (const i of send) this.inHand.delete(i);
       } catch (e) {
-        if (isNotSent(e)) for (const i of unanswered) i.creatorChecked = false;
+        if (isNotSent(e) && unanswered.length > 0) {
+          for (const i of unanswered) i.creatorChecked = false;
+          this.persist(); // the next call may take long
+        }
         // Kept for the next flush, which begins with the others: there may be time for one only.
         for (const i of send) {
           this.inHand.delete(i);

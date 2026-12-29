@@ -16,8 +16,9 @@
  *     `JOURNAL_COMPACT_FACTOR` lines per live PAY (and at least 64). Disk traffic stays
  *     proportional to changes, not to the queue: a whole-file rewrite per change is quadratic
  *     while a mint is down and the queue grows.
- *   - Additions are written before removals, and an addition replaces an older line of the same PAY:
- *     an append that is cut short never takes a PAY away.
+ *   - Additions are written before removals, and an addition replaces an older line of the same PAY,
+ *     in its place: an append that is cut short never takes a PAY away, and the queue keeps its order
+ *     (a redeem that is made again must be for the same PAYs).
  *   - A torn LAST line is a crash mid-append and is skipped. Any other damage throws
  *     `JournalReadError`: the caller refuses to start rather than drop accepted payments.
  *
@@ -81,9 +82,10 @@ export function replayJournal(text: string): PendingPay[] {
   };
   const rows = text.split('\n');
   const last = rows.length - 1;
-  const live = new Map<string, PendingPay>();
-  /** The key of the newest line of each PAY. */
-  const newest = new Map<string, string>();
+  /** The newest line of each PAY, by `payId`: one that is replaced keeps its place in the queue. */
+  const live = new Map<string, { readonly key: string; readonly pay: PendingPay }>();
+  /** `journalKey` → `payId` of every line. */
+  const ids = new Map<string, string>();
   let header = false;
   for (const [i, row] of rows.entries()) {
     if (row === '') continue;
@@ -102,22 +104,25 @@ export function replayJournal(text: string): PendingPay[] {
       header = true;
       continue;
     }
-    if (typeof o?.d === 'string') live.delete(o.d);
-    else if (typeof o?.a === 'object' && o.a !== null) {
-      let k: string;
+    if (typeof o?.d === 'string') {
+      const id = ids.get(o.d);
+      // Not when a newer line has replaced the one that goes.
+      if (id !== undefined && live.get(id)?.key === o.d) live.delete(id);
+    } else if (typeof o?.a === 'object' && o.a !== null) {
+      const pay = o.a as PendingPay;
+      let key: string;
       let id: string;
       try {
-        k = journalKey(o.a as PendingPay);
-        id = payId(o.a as PendingPay);
+        key = journalKey(pay);
+        id = payId(pay);
       } catch {
         return refuse();
       }
-      live.delete(newest.get(id) ?? k);
-      newest.set(id, k);
-      live.set(k, o.a as PendingPay);
+      ids.set(key, id);
+      live.set(id, { key, pay });
     } else return refuse();
   }
-  return header ? [...live.values()] : refuse();
+  return header ? [...live.values()].map((l) => l.pay) : refuse();
 }
 
 /** Where the journal's bytes go. Both must be durable (fsynced) before returning. */
