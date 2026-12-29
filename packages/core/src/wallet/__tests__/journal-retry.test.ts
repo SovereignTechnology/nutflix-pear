@@ -29,7 +29,7 @@ import {
   RateLimitError,
   type RequestFn,
 } from '@cashu/cashu-ts';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { CashuP2pkPubkey, MintUrl, Sats, UnixSeconds } from '../../contracts/index.js';
 import { TestMint } from '../../mocks/test-mint.js';
@@ -57,6 +57,9 @@ function retrying(inner: RequestFn) {
     lose: new Map<string, number>(),
     refuse: new Map<string, number>(),
     restoreDown: false,
+    /** How long a restore that fails takes, and who is told of it. */
+    restoreMs: 0,
+    onRestore: (_ms: number): void => undefined,
     /** No swap reaches the mint, and no answer comes back. */
     unreachable: false,
     /** A paid mint quote reads PAID also once it is issued: the answer is from before that. */
@@ -65,7 +68,10 @@ function retrying(inner: RequestFn) {
   };
   const request: RequestFn = async <T>(args: Parameters<RequestFn>[0]): Promise<T> => {
     const path = new URL(args.endpoint).pathname;
-    if (st.restoreDown && path.endsWith('/v1/restore')) throw new NetworkError('connect ETIMEDOUT');
+    if (st.restoreDown && path.endsWith('/v1/restore')) {
+      st.onRestore(st.restoreMs);
+      throw new NetworkError('connect ETIMEDOUT');
+    }
     if (st.unreachable && path.endsWith('/v1/swap')) throw new NetworkError('connect ETIMEDOUT');
     const code = st.refuse.get(path);
     if (code !== undefined) throw new MintOperationError(code, 'refused');
@@ -324,22 +330,67 @@ describe('a second attempt with the outputs of the first, whose answer never cam
       expect(await wallet.balance(MINT)).toBe(16);
     });
 
-  it('a top-up that is refused as "already issued": the same', async () => {
-    const { mint, net, store, wallet } = rig();
-    const q = await wallet.mintQuote(MINT, 16 as Sats);
-    mint.payQuote(q.quoteId);
-    net.st.lose.set('/v1/mint/bolt11', 1);
+  // "Already issued", and what cdk-mintd says instead: "invoice already paid or pending".
+  for (const code of [20002, 20006])
+    it(`a top-up refused with ${String(code)}: the same`, async () => {
+      const { mint, net, store, wallet } = rig();
+      const q = await wallet.mintQuote(MINT, 16 as Sats);
+      mint.payQuote(q.quoteId);
+      net.st.lose.set('/v1/mint/bolt11', 1);
+      net.st.restoreDown = true;
+      net.st.stalePaid = true;
+      await expect(wallet.pollQuote(q)).rejects.toMatchObject({ code: 'mint-error' });
+      const first = await store.pending(MINT);
+      expect(first).toHaveLength(1);
+      net.st.refuse.set('/v1/mint/bolt11', code);
+      await expect(wallet.pollQuote(q)).rejects.toMatchObject({ code: 'mint-error' });
+      expect(await store.pending(MINT)).toEqual(first);
+      net.st.restoreDown = false;
+      expect(await wallet.recoverPending()).toEqual({ recovered: 1, left: 0 });
+      expect(await wallet.balance(MINT)).toBe(16);
+    });
+
+  it('that gets no answer either: the wait begins again, for this one may still be in flight', async () => {
+    const { clock, mint, net, store, wallet } = rig();
+    const set = { mint: MINT, proofs: mint.issue(16) };
+    net.st.unreachable = true;
+    await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+    const [first] = await store.pending(MINT);
+    clock.t += PENDING_SETTLE_AFTER_S - 10;
+    await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+    clock.t += 20;
+    expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 1 });
+    expect(await store.pending(MINT)).toEqual([{ ...first, created: clock.t - 20 }]);
+    clock.t += PENDING_SETTLE_AFTER_S;
+    expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 0 });
+  });
+
+  it('a mint that hangs when asked what it signed is asked about one entry, not about each', async () => {
+    const { mint, net, wallet } = rig();
+    let late = 0;
+    const real = Date.now.bind(Date);
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => real() + late);
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    net.st.unreachable = true;
+    for (const amount of [1, 2, 4])
+      await expect(
+        wallet.receive({ mint: MINT, proofs: mint.issue(amount) }),
+      ).rejects.toMatchObject({ code: 'mint-error' });
+    const asked = { n: 0 };
+    net.st.onRestore = (ms: number) => {
+      asked.n++;
+      late += ms;
+    };
     net.st.restoreDown = true;
-    net.st.stalePaid = true;
-    await expect(wallet.pollQuote(q)).rejects.toMatchObject({ code: 'mint-error' });
-    const first = await store.pending(MINT);
-    expect(first).toHaveLength(1);
-    net.st.refuse.set('/v1/mint/bolt11', 20002);
-    await expect(wallet.pollQuote(q)).rejects.toMatchObject({ code: 'mint-error' });
-    expect(await store.pending(MINT)).toEqual(first);
-    net.st.restoreDown = false;
-    expect(await wallet.recoverPending()).toEqual({ recovered: 1, left: 0 });
-    expect(await wallet.balance(MINT)).toBe(16);
+    net.st.restoreMs = 30_000;
+    expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 3 });
+    expect(asked.n).toBe(1);
+    // An answer that comes soon, whatever it is, does not stop the others.
+    net.st.restoreMs = 100;
+    expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 3 });
+    expect(asked.n).toBe(4);
   });
 
   it('that is refused although the first never ran: the entry goes when its wait is over', async () => {
@@ -348,10 +399,11 @@ describe('a second attempt with the outputs of the first, whose answer never cam
     net.st.unreachable = true;
     await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
     net.st.unreachable = false;
+    clock.t += 60;
     net.st.refuse.set('/v1/swap', 12002);
     await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
     expect(await store.pending(MINT)).toHaveLength(1);
-    clock.t += PENDING_SETTLE_AFTER_S;
+    clock.t += PENDING_SETTLE_AFTER_S - 60;
     expect(await wallet.recoverPending()).toMatchObject({ left: 0 });
     expect(await store.pending(MINT)).toEqual([]);
     net.st.refuse.clear();

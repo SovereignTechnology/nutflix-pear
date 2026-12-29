@@ -1223,13 +1223,18 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
 
   it('F31: a swap whose answer was lost is not forgotten when the mint refuses to make it again', async () => {
     const st = { lose: false, restoreDown: false };
+    const time = clock();
+    const timeout = (): never => {
+      time.pass(30_000);
+      throw new Error('timeout');
+    };
     const w = await world({
       own: true,
       check: true,
       wrap: (inner) => async (args) => {
-        if (st.restoreDown && args.endpoint.endsWith('/v1/restore')) throw new Error('timeout');
+        if (st.restoreDown && args.endpoint.endsWith('/v1/restore')) timeout();
         const answer = await inner(args);
-        if (st.lose && args.endpoint.endsWith('/v1/swap')) throw new Error('timeout');
+        if (st.lose && args.endpoint.endsWith('/v1/swap')) timeout();
         return answer as never;
       },
     });
@@ -1242,6 +1247,42 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
     st.restoreDown = false;
     expect(await w.seederWallet.recoverPending()).toEqual({ recovered: 1, left: 0 });
     expect(await w.seederWallet.balance(MINT)).toBe(12);
+  });
+
+  it('"spent" after a long wait is an answer: that call is settled, and only the next ones wait', async () => {
+    const w = await world();
+    const time = clock();
+    const asked: string[] = [];
+    const seeder = new RealPaymentEngine({
+      ...w.seederDeps,
+      seen: new SeenSecrets(),
+      redeem: (set) => {
+        asked.push('redeem');
+        time.pass(30_000);
+        return set.proofs.some((p) => p.secret.endsWith(' 0'))
+          ? Promise.reject(Object.assign(new Error('already spent'), { code: 'spent' }))
+          : Promise.resolve(sats(total(set.proofs)));
+      },
+      checkSpent: (set) => {
+        asked.push('check');
+        // The seeder's share of the first PAY, and no creator's.
+        const first = asked.length === 2;
+        return Promise.resolve(set.proofs.map((p) => first && p.secret.endsWith(' 0')));
+      },
+      spentByUs: () => {
+        asked.push('whose');
+        return Promise.resolve(true);
+      },
+      nutzap: () => Promise.resolve(),
+    });
+    const each = Math.floor(MAX_PROOFS_PER_SET / w.msg.seederProofs.proofs.length);
+    seeder.restorePending(
+      waiting(w.msg, each + 1).map((p, at) => (at === 0 ? { ...p, redeemTried: true } : p)),
+    );
+    expect(await seeder.flush()).toMatchObject({ swapped: each * 12 });
+    expect(asked.slice(0, 4)).toEqual(['redeem', 'check', 'whose', 'redeem']);
+    expect(asked.filter((a) => a === 'redeem')).toHaveLength(2);
+    expect(seeder.pendingCount()).toBe(1);
   });
 
   it('a mint that falls silent while it is asked whose spend it was is asked no more in that flush', async () => {
@@ -1331,7 +1372,7 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
         const own = set.lockedTo === w.seederDeps.config.ownP2pk;
         asked.push(own ? 'own' : 'creator');
         if (!own) return Promise.resolve();
-        time.pass(5_000);
+        time.pass(30_000);
         return Promise.reject(new Error('the mint refuses'));
       },
     });
