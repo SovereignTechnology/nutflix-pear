@@ -125,6 +125,13 @@ export async function runProbe(deps: ProbeDeps): Promise<ProbeReport> {
       bytesPerSec: 1_000_000,
       prefetchSeconds: 10,
       credit: new CreditPool(4),
+      // Every block is local: nothing is ever asked of anybody.
+      wire: {
+        expected: () => new Set(),
+        abandon: (_blocks, release) => {
+          release();
+        },
+      },
       logger: silentLogger,
     });
     server = new PlaybackServer({ logger: silentLogger, randomHex });
