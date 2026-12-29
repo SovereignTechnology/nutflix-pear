@@ -275,6 +275,12 @@ function readPlaylist(
   return ok(undefined);
 }
 
+/**
+ * The most bytes of a tag's value that is no attribute list (NFX-05 §3.1 (3)). A player may look
+ * for an attribute at every place in such a value, and a long one would hold up its page.
+ */
+const MAX_PLAIN_VALUE = 200;
+
 /** What NFX-05 §3.1 (1) keeps out of a line: control characters and the two line separators. */
 const ODD = /[\p{Cc}\u2028\u2029]/u;
 const ODD_BUT_TAB = /(?!\t)[\p{Cc}\u2028\u2029]/u;
@@ -305,7 +311,10 @@ function readLine(line: string): { tag: string; name?: string | undefined } | st
     if (info === null) return '`#EXTINF` needs a number, then nothing or a comma and a title';
     return ADDRESS.test(info[1] ?? '') ? elsewhere : { tag };
   }
-  if (!/[="]/.test(value)) return ADDRESS.test(value) ? elsewhere : { tag };
+  if (!/[="]/.test(value)) {
+    if (utf8(value).length > MAX_PLAIN_VALUE) return 'a long value that is no attribute list';
+    return ADDRESS.test(value) ? elsewhere : { tag };
+  }
   // An attribute list: `NAME=value` or `NAME="value"`, one comma between two, none after the last.
   const attribute = /([0-9A-Z-]+)=(?:"([^"]*)"|([0-9A-Za-z._-]+))(,|$)/y;
   let uri: string | undefined;

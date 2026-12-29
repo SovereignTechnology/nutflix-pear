@@ -196,7 +196,8 @@ describe('hash list reader (serde struct rules)', () => {
   it.each([
     ['a long run of \\r', `#EXT-X-CUSTOM${'\r'.repeat(200_000)}x`, false],
     ['a long word in a comment', `# ${'a'.repeat(200_000)}`, true],
-    ['a long attribute name', `#EXT-X-CUSTOM:${'A'.repeat(200_000)}`, true],
+    ['a long attribute name', `#EXT-X-CUSTOM:${'A'.repeat(200_000)}=a`, true],
+    ['a long value without a name', `#EXT-X-CUSTOM:${'A'.repeat(200_000)}`, false],
     ['a long value that ends badly', `#EXT-X-CUSTOM:A=${'a'.repeat(200_000)}!`, false],
     ['a value that never ends', `#EXT-X-CUSTOM:A="${'a'.repeat(200_000)}`, false],
     ['very many attributes', `#EXT-X-CUSTOM:${'A=a,'.repeat(50_000)}A=a`, true],
