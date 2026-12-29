@@ -1,12 +1,12 @@
-# The NFX web mesh (NFX-10), end to end, against nfxd built from nfx at a pinned commit: video
-# data reaching a browser over WebRTC from nfxd. The suites are nfx's own, in web/player:
+# The NFX web mesh (NFX-10), end to end, against nutflixd built from nfx at a pinned commit: video
+# data reaching a browser over WebRTC from nutflixd. The suites are nfx's own, in web/player:
 #   - `e2e`       the test player resolves a video by address over Nostr and plays it over HTTP,
 #                 every file checked against its sha256 and the hash list in WASM (NFX-05 §4);
-#   - `e2e:mesh`  two headless Chromium contexts share segments over WebRTC through nfxd's embedded
-#                 tracker, a tampered segment is rejected, and then the BRIDGE phase: a second nfxd
+#   - `e2e:mesh`  two headless Chromium contexts share segments over WebRTC through nutflixd's embedded
+#                 tracker, a tampered segment is rejected, and then the BRIDGE phase: a second nutflixd
 #                 with `--bridge` (a native WebRTC peer) and a viewer whose HTTP path is cut once
 #                 playback starts, so the rest of the video can only arrive over WebRTC from
-#                 nfxd's verified store.
+#                 nutflixd's verified store.
 # Both run on 127.0.0.1 with throwaway keys and a generated clip; nothing leaves the runner.
 #
 # Why here and not in nfx: nfx's lock pins .github/workflows whole, so a new nfx workflow needs the
@@ -38,8 +38,9 @@ concurrency:
 
 env:
   RUST_VERSION: '1.98.0'
-  # nfx 0.1.4's release commit (#148). wasm-pack is the release that commit's own CI pins.
-  NFX_SHA: '78eb6a83494bdb3b666b400d347eebeb12054fc4'
+  # The commit nfx-web.lock pins, as nfx-exit.yml: nutflix main after 0.2.0. wasm-pack is the
+  # release that commit's own CI pins.
+  NFX_SHA: 'f9f80675d3d80d2d21e042900552ea0b0d3588ec'
   WASM_PACK_VERSION: '0.15.1'
   WASM_PACK_SHA256: '410101009739b9d01c7d5affaaad6e9c9a24b4cba6791a4805db8e89b9bf7af2'
   CARGO_TERM_COLOR: never
@@ -81,9 +82,9 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
-      - name: nfxd and nfx-package, debug builds (the tests look in crates/target/debug)
+      - name: nutflixd and nutflix-package, debug builds (the tests look in crates/target/debug)
         working-directory: nfx/crates
-        run: cargo build --locked -p nfxd -p nfx-media --bins
+        run: cargo build --locked -p nutflixd -p nfx-media --bins
       - name: the player's dependencies, and Chromium
         working-directory: nfx/web/player
         run: |

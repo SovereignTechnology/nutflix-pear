@@ -359,22 +359,24 @@ export class WebNetworkAdapter implements NetworkAdapter {
     const origins = playOrigins(found, WEB_FALLBACK_ORIGIN);
     // Pear #97: when the seeders hold different renditions, the player may play only those
     // someone this page can reach holds, the most-held first (and a rendition the viewer picked
-    // first, when it is one of them); each origin is asked only for what it serves.
-    const allowed = await renditionsFor(
-      this.#o.fetch,
-      video,
-      origins,
-      webAvailability(video, events, now()),
-    );
+    // first, when it is one of them); each origin is asked only for what it serves. That reads the
+    // hash list over HTTPS, so not where the viewer switched HTTPS off: the player then offers
+    // what the peers it meets say they hold. (Without signaling relays there are no peers, and no
+    // switch: the play is from origins.)
+    const meshRelays = this.#settings().nfx?.meshRelays ?? WEB_MESH_RELAYS;
+    const peersOnly = meshRelays.length > 0 && this.#peersOnly();
+    const allowed = peersOnly
+      ? undefined
+      : await renditionsFor(this.#o.fetch, video, origins, webAvailability(video, events, now()));
     const session = new WebNfxSession({
       videoId: a,
       manifestJson: JSON.stringify(toWire(video.event)),
       origins,
       renditions:
         allowed === undefined || rendition === undefined ? allowed : preferring(allowed, rendition),
-      meshRelays: this.#settings().nfx?.meshRelays ?? WEB_MESH_RELAYS,
+      meshRelays,
       // ADR 0025: peers first; peers only where the viewer switched HTTPS off (stats for nerds).
-      segmentSource: this.#peersOnly() ? 'peers-only' : WEB_SEGMENT_SOURCE,
+      segmentSource: peersOnly ? 'peers-only' : WEB_SEGMENT_SOURCE,
       onPeersOnly: (on) => {
         this.#keepPeersOnly(on);
       },

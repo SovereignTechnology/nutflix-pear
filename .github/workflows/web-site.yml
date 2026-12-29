@@ -1,6 +1,6 @@
 # The web client's site (ADR 0022, M4): nfx's player library built from the source
 # packages/app-web/nfx-web.lock pins, the static site built from it twice (two checkouts, two paths)
-# and compared byte for byte, and the end-to-end run of that site in headless Chromium against nfxd
+# and compared byte for byte, and the end-to-end run of that site in headless Chromium against nutflixd
 # (built from the same nfx commit) and a stock Nostr relay without NIP-50 (strfry).
 #
 #   nfx-lib  fetch the nfx source archive the lock names (sha256-checked), build the library tar
@@ -241,13 +241,13 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ${{ runner.temp }}/nfx/crates/target
-          key: web-site-nfxd-${{ needs.nfx-lib.outputs.rust }}-${{ needs.nfx-lib.outputs.commit }}
-      - name: nfxd and nfx-package (debug builds, as nfx's own e2e uses them)
+          key: web-site-nutflixd-${{ needs.nfx-lib.outputs.rust }}-${{ needs.nfx-lib.outputs.commit }}
+      - name: nutflixd and nutflix-package (debug builds, as nfx's own e2e uses them)
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path "$RUNNER_TEMP/nfx/crates/Cargo.toml" -p nfxd -p nfx-media --bins
+          cargo build --locked --manifest-path "$RUNNER_TEMP/nfx/crates/Cargo.toml" -p nutflixd -p nfx-media --bins
           mkdir -p "$RUNNER_TEMP/bin"
-          install -m 0755 "$RUNNER_TEMP/nfx/crates/target/debug/nfxd" "$RUNNER_TEMP/nfx/crates/target/debug/nfx-package" "$RUNNER_TEMP/bin/"
+          install -m 0755 "$RUNNER_TEMP/nfx/crates/target/debug/nutflixd" "$RUNNER_TEMP/nfx/crates/target/debug/nutflix-package" "$RUNNER_TEMP/bin/"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: hoytech/strfry

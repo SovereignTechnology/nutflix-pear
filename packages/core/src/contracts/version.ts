@@ -155,5 +155,8 @@
  *       `Settings.confirmPlayAboveSats?` (absent = `PLAY_CONFIRM_DEFAULT_SATS`, 10 000; 0 asks
  *       before every paid play), `PLAY_CONFIRM_MAX_SATS` (10 000 000). A stored v21 settings file
  *       stays valid. Every v21 consumer compiles.
+ *  23 — 2026-12-29 (ADR 0025, amended: nutflix #142 carries start-up files over WebRTC, so the web
+ *       client's "No HTTPS" covers the whole video). Additive: `NfxPlayStats.startFiles?` (the
+ *       start-up files peers sent, and their bytes). Every v22 consumer compiles.
  */
-export const CONTRACTS_VERSION = 22 as const;
+export const CONTRACTS_VERSION = 23 as const;

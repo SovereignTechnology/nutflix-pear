@@ -3,7 +3,7 @@
 # job a fresh VM of its own, behind its own cloud NAT) run one role each of
 # packages/app-desktop/src/host/__tests__/nfx-exit-two-host.integration.test.ts:
 #
-#   host-nfx   nfxd + nfx-package: A packaged, published, seeded; B fetched, verified, served
+#   host-nfx   nutflixd + nutflix-package: A packaged, published, seeded; B fetched, verified, served
 #   host-pear  this app's real worker (Node) + the real iroh helper + the host's NFX code: B packaged
 #              like Studio, published, served and beaconed; A played over iroh, byte for byte
 #
@@ -11,16 +11,16 @@
 # (wss://) for manifests, beacons and the run's signals, and iroh relays (https://, by default n0's
 # public ones, with publicly trusted TLS and QUIC address discovery, so the runners can holepunch).
 # The same suite takes a private relay set (option 1: home and a VPS) through the same inputs, with
-# NFX_IROH_RELAY_CA for a private CA (wired for nfxd; this app's worker has no CA input yet).
+# NFX_IROH_RELAY_CA for a private CA (wired for nutflixd; this app's worker has no CA input yet).
 #
-# relay_only (default false): nfxd then runs with --relay-only, so every byte it moves goes through
-# the iroh relays and none direct (nfxd refuses that flag without an --iroh-relay, and with
+# relay_only (default false): nutflixd then runs with --relay-only, so every byte it moves goes through
+# the iroh relays and none direct (nutflixd refuses that flag without an --iroh-relay, and with
 # --gossip, which the suite never passes). It is how a relay's own path is exercised, for example
 # nfx:testnet:1's public iroh relay, https://iroh.nutflix.xyz/ (see nfx docs/nfx/testnet.md), whose
-# QUIC address discovery is off. The pear role is unchanged: nfxd offers it no direct path.
+# QUIC address discovery is off. The pear role is unchanged: nutflixd offers it no direct path.
 #
 # nostr_only (default false; pear #79 item 4, nfx #30): no iroh relay on either side, so the
-# runners meet only on the scoped Nostr relays: nfxd runs with no --iroh-relay and the app's
+# runners meet only on the scoped Nostr relays: nutflixd runs with no --iroh-relay and the app's
 # worker with an empty iroh relay list (relays disabled in the helper). Clear iroh_relays to use
 # it: a run with both is refused, and so is nostr_only with relay_only (which needs a relay).
 # Until nfx #30 lands, two runners behind their own cloud NATs are not expected to connect this
@@ -28,7 +28,7 @@
 #
 # DISPATCH ONLY: it publishes to the relays it is given. With the defaults that is
 #   - 2 kind-38504 manifests on wss://offchain.pub (throwaway keys derived from the run id): A's
-#     withdrawn at the end by `nfxd delete` (kind 5), B's with a NIP-40 expiration an hour out and
+#     withdrawn at the end by `nutflixd delete` (kind 5), B's with a NIP-40 expiration an hour out and
 #     a kind-5 deletion at the end;
 #   - kind-20464 beacons and kind-21464 run signals, ephemeral (never stored);
 #   - iroh traffic through n0's relays (use1-1, euc1-1) as any iroh app's.
@@ -50,7 +50,7 @@ on:
         required: false
         default: 'https://use1-1.relay.n0.iroh.link/ https://euc1-1.relay.n0.iroh.link/'
       relay_only:
-        description: 'Run nfxd with --relay-only: every byte through the iroh relays, none direct'
+        description: 'Run nutflixd with --relay-only: every byte through the iroh relays, none direct'
         type: boolean
         required: false
         default: false
@@ -69,8 +69,8 @@ concurrency:
 
 env:
   RUST_VERSION: '1.98.0'
-  # nfx 0.1.4's release commit (#148): the nfxd code that release ships.
-  NFX_SHA: '78eb6a83494bdb3b666b400d347eebeb12054fc4'
+  # The commit nfx-web.lock pins, as nfx-exit.yml: nutflix main after 0.2.0.
+  NFX_SHA: 'f9f80675d3d80d2d21e042900552ea0b0d3588ec'
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: '0'
   NFX_SCOPED_RELAYS: ${{ inputs.scoped_relays }}
@@ -103,11 +103,11 @@ jobs:
           check scoped_relays '^wss://[a-z0-9.-]{1,253}(:[1-9][0-9]{0,4})?/?$' "$NFX_SCOPED_RELAYS" 1
           if [ "$NFX_NOSTR_ONLY" = true ]; then
             # No iroh relay on either side: an iroh relay given anyway would be a contradiction, and
-            # nfxd --relay-only needs one.
+            # nutflixd --relay-only needs one.
             [ "$NFX_RELAY_ONLY" = false ] || { echo "::error::nostr_only and relay_only: pick one"; exit 1; }
             [ -z "${NFX_IROH_RELAYS//[[:space:]]/}" ] || { echo "::error::nostr_only: clear iroh_relays (a Nostr-only run has none)"; exit 1; }
           else
-            # nfxd --relay-only needs an --iroh-relay; this demands 1 to 4.
+            # nutflixd --relay-only needs an --iroh-relay; this demands 1 to 4.
             check iroh_relays '^https://[a-z0-9_.-]{1,253}[a-z0-9_](:[1-9][0-9]{0,4})?/$' "$NFX_IROH_RELAYS" 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -142,12 +142,12 @@ jobs:
           set -euo pipefail
           cargo build --release --locked
           install -m 0755 target/release/nutflix-iroh-helper ../../bins/
-      - name: nfxd and nfx-package (nfx at the pinned commit)
+      - name: nutflixd and nutflix-package (nfx at the pinned commit)
         working-directory: nfx/crates
         run: |
           set -euo pipefail
-          cargo "+$RUST_VERSION" build --release --locked -p nfxd -p nfx-media --bins
-          install -m 0755 target/release/nfxd target/release/nfx-package ../../bins/
+          cargo "+$RUST_VERSION" build --release --locked -p nutflixd -p nfx-media --bins
+          install -m 0755 target/release/nutflixd target/release/nutflix-package ../../bins/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nfx-exit2-bins
@@ -205,8 +205,8 @@ jobs:
           NFX_EXIT_ROLE: ${{ matrix.role }}
           NFX_EXIT_RUN_ID: ${{ github.run_id }}
           NUTFLIX_EXIT_LOGS: ${{ runner.temp }}/exit2-logs
-          NFXD: ${{ runner.temp }}/bins/nfxd
-          NFX_PACKAGE: ${{ runner.temp }}/bins/nfx-package
+          NFXD: ${{ runner.temp }}/bins/nutflixd
+          NFX_PACKAGE: ${{ runner.temp }}/bins/nutflix-package
           NUTFLIX_IROH_HELPER: ${{ runner.temp }}/bins/nutflix-iroh-helper
         run: npx vitest run --project app-desktop packages/app-desktop/src/host/__tests__/nfx-exit-two-host.integration.test.ts
       - name: the path meter's reading

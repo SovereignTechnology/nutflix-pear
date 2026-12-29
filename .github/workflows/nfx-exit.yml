@@ -1,13 +1,13 @@
 # Slice 5f (ADR 0020; nfx ADR 0101 §6, ADR 0103 §3): the exit run. Free NFX videos cross between
 # nfx and this app over iroh-blobs (NFX-06) on nfx:testnet:1, every file sha256-checked, nothing
-# mocked on the wire: nfxd and nfx-package built from nfx at a pinned commit, the stock
+# mocked on the wire: nutflixd and nutflix-package built from nfx at a pinned commit, the stock
 # iroh-relay, the iroh helper, and this app's real worker and host NFX code. Both directions:
-# nfxd seeds and this app plays every rendition; this app packages like Studio and seeds, and nfxd
+# nutflixd seeds and this app plays every rendition; this app packages like Studio and seeds, and nutflixd
 # fetches, verifies, seeds and serves it. The suite is
 # packages/app-desktop/src/host/__tests__/nfx-exit.integration.test.ts (it skips without
 # NUTFLIX_EXIT_RUN=1, and fails, never skips, when a binary is missing).
 #
-# Tier 3, job `exit-app`: the same nfxd video played by the app a user runs (Electron under xvfb,
+# Tier 3, job `exit-app`: the same nutflixd video played by the app a user runs (Electron under xvfb,
 # the host, main's media proxy, the REAL Bare worker spawning the REAL helper), found through the
 # header search and played from its NFX page, quality switched
 # (packages/app-desktop/e2e/nfx-exit-app.e2e.ts). Chromium's sandbox stays on (SUID helper, as
@@ -41,9 +41,11 @@ concurrency:
 
 env:
   RUST_VERSION: '1.98.0'
-  # The nfx commit whose nfxd and nfx-package this app is judged against: nfx 0.1.4's release
-  # commit (#148). (The repository is SovereignTechnology/nutflix since the 2026-11-26 rename.)
-  NFX_SHA: '78eb6a83494bdb3b666b400d347eebeb12054fc4'
+  # The nfx commit whose nutflixd and nutflix-package this app is judged against: the one
+  # nfx-web.lock pins (nutflix main after 0.2.0; it refuses playlists players read differently,
+  # NFX-05 §3.1, so what this app packages is judged by that rule too). The repository is
+  # SovereignTechnology/nutflix since the 2026-11-26 rename.
+  NFX_SHA: 'f9f80675d3d80d2d21e042900552ea0b0d3588ec'
   IROH_RELAY_VERSION: '1.2.0'
   # strfry 1.1.3 (released 2026-09-04), as web-site.yml pins it: the commit its tag names.
   STRFRY_SHA: '16c00df04e264f4d68db5e10a48127f015c7824b'
@@ -91,12 +93,12 @@ jobs:
           set -euo pipefail
           cargo build --release --locked
           install -m 0755 target/release/nutflix-iroh-helper ../../bins/
-      - name: nfxd and nfx-package (nfx at the pinned commit)
+      - name: nutflixd and nutflix-package (nfx at the pinned commit)
         working-directory: nfx/crates
         run: |
           set -euo pipefail
-          cargo "+$RUST_VERSION" build --release --locked -p nfxd -p nfx-media --bins
-          install -m 0755 target/release/nfxd target/release/nfx-package ../../bins/
+          cargo "+$RUST_VERSION" build --release --locked -p nutflixd -p nfx-media --bins
+          install -m 0755 target/release/nutflixd target/release/nutflix-package ../../bins/
       - name: iroh-relay (the stock binary, from its published Cargo.lock)
         run: |
           set -euo pipefail
@@ -138,8 +140,8 @@ jobs:
         env:
           NUTFLIX_EXIT_RUN: '1'
           NUTFLIX_EXIT_LOGS: ${{ runner.temp }}/exit-logs
-          NFXD: ${{ runner.temp }}/bins/nfxd
-          NFX_PACKAGE: ${{ runner.temp }}/bins/nfx-package
+          NFXD: ${{ runner.temp }}/bins/nutflixd
+          NFX_PACKAGE: ${{ runner.temp }}/bins/nutflix-package
           IROH_RELAY: ${{ runner.temp }}/bins/iroh-relay
           NUTFLIX_IROH_HELPER: ${{ runner.temp }}/bins/nutflix-iroh-helper
         run: npx vitest run --project app-desktop packages/app-desktop/src/host/__tests__/nfx-exit.integration.test.ts
@@ -183,13 +185,13 @@ jobs:
           path: ${{ runner.temp }}/bins
       - name: binaries (artifacts drop the executable bit)
         run: chmod 0755 "$RUNNER_TEMP"/bins/* && mkdir -p "$RUNNER_TEMP/exit-app-logs"
-      - name: the app plays nfxd's free video (Electron, the Bare worker, the iroh helper)
+      - name: the app plays nutflixd's free video (Electron, the Bare worker, the iroh helper)
         working-directory: packages/app-desktop
         env:
           NUTFLIX_EXIT_RUN: '1'
           NUTFLIX_EXIT_LOGS: ${{ runner.temp }}/exit-app-logs
-          NFXD: ${{ runner.temp }}/bins/nfxd
-          NFX_PACKAGE: ${{ runner.temp }}/bins/nfx-package
+          NFXD: ${{ runner.temp }}/bins/nutflixd
+          NFX_PACKAGE: ${{ runner.temp }}/bins/nutflix-package
           IROH_RELAY: ${{ runner.temp }}/bins/iroh-relay
           NUTFLIX_IROH_HELPER: ${{ runner.temp }}/bins/nutflix-iroh-helper
         run: xvfb-run -a node --test --test-concurrency=1 e2e/nfx-exit-app.e2e.ts
@@ -205,7 +207,7 @@ jobs:
   # stock Nostr relay (strfry) as the only signaling path:
   # packages/app-desktop/src/host/__tests__/nfx-mesh-browser.integration.test.ts. The library is
   # the tar packages/app-web/nfx-web.lock pins, built as helper-webrtc.yml builds it; strfry is
-  # built as web-site.yml builds it; nfxd (the build job's) only fetches the video over iroh and
+  # built as web-site.yml builds it; nutflixd (the build job's) only fetches the video over iroh and
   # serves the browser's origin. Chromium's sandbox stays on. Everything runs on 127.0.0.1:
   # nothing here is a server for anyone but the run's own browser.
   mesh-browser:
@@ -315,8 +317,8 @@ jobs:
         env:
           NUTFLIX_MESH_RUN: '1'
           NUTFLIX_EXIT_LOGS: ${{ runner.temp }}/mesh-logs
-          NFXD: ${{ runner.temp }}/bins/nfxd
-          NFX_PACKAGE: ${{ runner.temp }}/bins/nfx-package
+          NFXD: ${{ runner.temp }}/bins/nutflixd
+          NFX_PACKAGE: ${{ runner.temp }}/bins/nutflix-package
           IROH_RELAY: ${{ runner.temp }}/bins/iroh-relay
           NUTFLIX_IROH_HELPER: ${{ runner.temp }}/bins/nutflix-iroh-helper
           STRFRY: ${{ runner.temp }}/strfry-bin/strfry

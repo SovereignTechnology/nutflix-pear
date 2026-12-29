@@ -978,6 +978,42 @@ describe('playNfx: beacons → endpoints → nfx’s player', () => {
     ]);
     expect(r.player.last.session.setLevelCalls).toEqual([]);
     expect(unheld.rendition).toBe(AUTO_RENDITION);
+
+    // With HTTPS off nothing is asked of an origin, not even the hash list: the player is given
+    // no list, and offers what the peers it meets hold.
+    await r.adapter.updateSettings({
+      nfx: { enabled: true, network: NS, scopedRelays: [SCOPED], peersOnly: true },
+    });
+    const held = [
+      beacon(new Key(), addr, [{ ...https('https://seed-1.example/o'), renditions: ['360p'] }]),
+      beacon(new Key(), addr, [
+        { ...https('https://seed-2.example/o'), renditions: ['360p', '720p'] },
+      ]),
+    ];
+    put(r.relays, [SCOPED], ...held);
+    const before = served.length;
+    const alone = await r.adapter.playNfx(addr);
+    if (alone.source.kind !== 'element') throw new Error('not an element source');
+    alone.source.attach(document.createElement('video'));
+    await tick();
+    expect(r.player.last.options.segmentSource).toBe('peers-only');
+    expect('renditions' in r.player.last.options).toBe(false);
+    expect(served.slice(before)).toEqual([]);
+    await alone.close();
+
+    // Without signaling relays there are no peers: the choice does not apply, and origins serve.
+    await r.adapter.updateSettings({
+      nfx: { enabled: true, network: NS, scopedRelays: [SCOPED], peersOnly: true, meshRelays: [] },
+    });
+    put(r.relays, [SCOPED], ...held);
+    const noMesh = await r.adapter.playNfx(addr);
+    if (noMesh.source.kind !== 'element') throw new Error('not an element source');
+    noMesh.source.attach(document.createElement('video'));
+    await tick();
+    expect(r.player.last.options.segmentSource).toBeUndefined();
+    expect(r.player.last.options.renditions).toEqual(['360p', '720p']);
+    expect(served.slice(before)).toContain(`https://seed-1.example/o/${root}`);
+    await noMesh.close();
   });
 
   it('close() of the adapter closes every play', async () => {

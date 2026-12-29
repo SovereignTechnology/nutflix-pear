@@ -64,22 +64,25 @@ function hostOf(url: string): string {
 
 /**
  * Contracts v19 (ADR 0024): the library's `stats()` as stats for nerds reads it. The origin is one
- * source (what its loader took plus the segments the mesh fetched over HTTP); each mesh peer
- * another. A library pinned before nfx #99 has no per-peer list: its peers are one row of totals.
+ * source (what its loader took plus the segments the mesh fetched over HTTP), in use unless HTTPS
+ * is off; each mesh peer another. A library pinned before nfx #99 has no per-peer list: its peers
+ * are one row of totals. Contracts v23: the start-up files peers sent are counted together (the
+ * library does not say which peer sent one).
  */
 export function playStats(s: NfxLibStats): NfxPlayStats {
   const mesh = s.mesh;
-  const sources: PlaySourceStat[] = [
-    {
+  const sources: PlaySourceStat[] = [];
+  if (s.origin !== null) {
+    sources.push({
       kind: 'origin',
       id: hostOf(s.origin),
       via: 'beacon',
       bytesDown: (s.originBytes ?? 0) + (mesh?.bytes.http ?? 0),
       bytesUp: 0,
       files: mesh?.segments?.http ?? s.verified,
-      connected: true,
-    },
-  ];
+      connected: mesh?.source !== 'peers-only',
+    });
+  }
   if (mesh !== null) {
     if (mesh.peerList !== undefined) {
       for (const p of mesh.peerList) {
@@ -92,7 +95,7 @@ export function playStats(s: NfxLibStats): NfxPlayStats {
           bytesUp: p.up,
           files: p.segments,
           connected: p.connected,
-          ...(id.startsWith('-NX0100-') ? { label: 'nfxd bridge?' } : {}),
+          ...(id.startsWith('-NX0100-') ? { label: 'nutflixd bridge?' } : {}),
         });
       }
     } else if (mesh.bytes.p2p > 0 || mesh.uploaded > 0) {
@@ -140,6 +143,9 @@ export function playStats(s: NfxLibStats): NfxPlayStats {
             ...(mesh.webrtc === 'ok' || mesh.webrtc === 'blocked' ? { webrtc: mesh.webrtc } : {}),
           },
         }),
+    ...(mesh?.files === undefined || mesh.files === null
+      ? {}
+      : { startFiles: { files: mesh.files.files, bytes: mesh.files.bytes } }),
     ...(s.bandwidthEstimate === undefined ? {} : { bandwidthEstimate: s.bandwidthEstimate }),
   };
 }
@@ -237,6 +243,7 @@ export function problemOf(e: NfxPlayerEvent): NfxPlayProblem | null {
     case 'waiting':
     case 'resumed':
     case 'rescue':
+    case 'keep':
       return null;
   }
 }
@@ -274,9 +281,23 @@ export interface WebNfxSessionOptions {
 }
 
 interface Attachment {
-  readonly ac: AbortController;
+  readonly el: HTMLVideoElement;
+  /** Ends the player it was given to; a new one when the player starts again on the same element. */
+  ac: AbortController;
   session: NfxLibSession | null;
+  /** Whether the player is opening: neither open nor refused yet. */
+  opening: boolean;
 }
+
+/**
+ * How long a play with HTTPS off opens before the page says it waits for peers. The library says so
+ * itself only once a session is open, and with peers alone that takes as long as peers do.
+ */
+export const PEERS_ONLY_OPEN_WAIT_MS = 4_000;
+
+/** What a play with HTTPS off says in a browser whose WebRTC reaches no peer. */
+export const PEERS_ONLY_BLOCKED =
+  'HTTPS is off for this browser (“No HTTPS” in stats for nerds) and it cannot connect to peers, so nothing can deliver the video.';
 
 /** Switch an open player's segment source; one from before nfx 0109 cannot, and is an error. */
 function switchSource(session: NfxLibSession, source: NfxSegmentSource): void {
@@ -306,14 +327,16 @@ export class WebNfxSession implements NfxPlaySession {
   #problems: NfxPlayProblem[] = [];
   /** Contracts v20: why the play is waiting for a peer, or `null` while it is not. */
   #waiting: 'no-peer' | 'slow' | null = null;
+  /** Whether `#waiting` was set for a player still opening, not by the player. */
+  #openWaits = false;
   /** Whether `pin` was set on the player's levels (once). */
   #pinned = false;
   /** Where the mesh takes segments from now (it can change while the play is open). */
   #segmentSource: NfxSegmentSource | undefined;
   readonly #listeners = new Set<() => void>();
   /**
-   * Contracts v20: the switch that turns HTTPS off for segments. There only with a mesh that
-   * has a segment source to switch: without one there are no peers to take them from.
+   * Contracts v20: the switch that turns HTTPS off for the video. There only with a mesh that
+   * has a segment source to switch: without one there are no peers to take it from.
    */
   readonly setPeersOnly?: (on: boolean) => Promise<void>;
 
@@ -327,7 +350,7 @@ export class WebNfxSession implements NfxPlaySession {
         if (this.#closed) return rejectWith('invalid-argument', 'the play is closed');
         const next: NfxSegmentSource = on ? 'peers-only' : 'peers-then-https';
         try {
-          // A player not open yet starts with it (or takes it as it opens, `#open`).
+          // A player not open yet starts with it, or starts again with it (below).
           const session = this.#attached?.session ?? null;
           if (session !== null) switchSource(session, next);
         } catch (e) {
@@ -336,8 +359,13 @@ export class WebNfxSession implements NfxPlaySession {
             e instanceof Error ? e.message : 'the player refused the segment source',
           );
         }
+        const changed = this.#segmentSource !== next;
         this.#segmentSource = next;
         this.#o.onPeersOnly?.(on);
+        // One that is opening cannot be switched, and with peers alone it opens only once peers
+        // have delivered, which may be never: turning HTTPS back on has to start it again.
+        const slot = this.#attached;
+        if (changed && slot?.opening === true) this.#restart(slot);
         this.#changed();
         return Promise.resolve();
       };
@@ -474,16 +502,40 @@ export class WebNfxSession implements NfxPlaySession {
     if (this.#closed) return () => undefined;
     const video = asVideoElement(el);
     this.#detach();
-    const slot: Attachment = { ac: new AbortController(), session: null };
+    const slot: Attachment = {
+      el: video,
+      ac: new AbortController(),
+      session: null,
+      opening: false,
+    };
     this.#attached = slot;
-    void this.#open(video, slot);
+    void this.#open(slot);
     return () => {
       if (this.#attached === slot) this.#detach();
     };
   }
 
-  async #open(el: HTMLVideoElement, slot: Attachment): Promise<void> {
-    const live = (): boolean => this.#attached === slot && !slot.ac.signal.aborted;
+  /** Give `slot`'s element a new player; the one that was opening is told to stop. */
+  #restart(slot: Attachment): void {
+    slot.ac.abort();
+    slot.ac = new AbortController();
+    void this.#open(slot);
+  }
+
+  async #open(slot: Attachment): Promise<void> {
+    const { el, ac } = slot;
+    const live = (): boolean => this.#attached === slot && slot.ac === ac && !ac.signal.aborted;
+    slot.opening = true;
+    this.#endOpenWait();
+    const wait =
+      this.#segmentSource === 'peers-only'
+        ? setTimeout(() => {
+            if (!live() || this.#waiting !== null) return;
+            this.#openWaits = true;
+            this.#waiting = 'no-peer';
+            this.#changed();
+          }, PEERS_ONLY_OPEN_WAIT_MS)
+        : undefined;
     try {
       const player = await this.#o.player();
       if (!live()) return;
@@ -505,23 +557,17 @@ export class WebNfxSession implements NfxPlaySession {
         onEvent: (e) => {
           if (live()) this.#hear(e);
         },
-        signal: slot.ac.signal,
+        signal: ac.signal,
       };
       const session = await player.open(el, options);
       if (!live()) {
         session.destroy();
         return;
       }
-      // Switched while the player opened: it opened with the source from before.
-      if (this.#segmentSource !== undefined && this.#segmentSource !== source) {
-        try {
-          switchSource(session, this.#segmentSource);
-        } catch (e) {
-          session.destroy();
-          throw e;
-        }
-      }
       slot.session = session;
+      slot.opening = false;
+      clearTimeout(wait);
+      this.#endOpenWait();
       if (session.levels.length > 0) {
         this.#levels = [...session.levels];
         this.#pinLevel();
@@ -529,12 +575,28 @@ export class WebNfxSession implements NfxPlaySession {
       }
     } catch (e) {
       if (live()) {
-        this.#problem({
-          kind: 'stopped',
-          message: e instanceof Error ? e.message : 'the player did not start',
-        });
+        slot.opening = false;
+        clearTimeout(wait);
+        this.#endOpenWait();
+        const message = e instanceof Error ? e.message : 'the player did not start';
+        // With HTTPS off the library refuses to open where WebRTC reaches nobody (nfx 0112).
+        const blocked =
+          this.#segmentSource === 'peers-only' &&
+          message.includes("this browser's WebRTC is blocked");
+        if (blocked) this.#problem({ kind: 'peers', message: capped(message) });
+        this.#problem({ kind: 'stopped', message: blocked ? PEERS_ONLY_BLOCKED : message });
       }
+    } finally {
+      clearTimeout(wait);
     }
+  }
+
+  /** The player opened, failed or starts again: it no longer waits to open. */
+  #endOpenWait(): void {
+    if (!this.#openWaits) return;
+    this.#openWaits = false;
+    this.#waiting = null;
+    this.#changed();
   }
 
   #hear(e: NfxPlayerEvent): void {
@@ -546,6 +608,8 @@ export class WebNfxSession implements NfxPlaySession {
     }
     if (e.type === 'waiting' || e.type === 'resumed') {
       const waiting = e.type === 'waiting' ? e.reason : null;
+      // From here on it is the player's own word.
+      this.#openWaits = false;
       if (waiting === this.#waiting) return;
       this.#waiting = waiting;
       this.#changed();
@@ -588,6 +652,7 @@ export class WebNfxSession implements NfxPlaySession {
     slot.session?.destroy();
     slot.session = null;
     // Nothing waits once the player is gone; the next one tells its own waiting.
+    this.#openWaits = false;
     if (this.#waiting !== null) {
       this.#waiting = null;
       this.#changed();
