@@ -1382,6 +1382,9 @@ describe('OnePeerRouter', () => {
       const key = toHex(w.viewer.key);
       w.links[0]!.hold();
       const range = w.viewer.download({ start: 2, end: 4 });
+      // A look asks one peer for one block of a range. The next one mostly comes with a message
+      // of that peer, and this one may have sent its last before it was held.
+      r.refresh();
       await until(() => w.uploads[0] === 2, 5000, 'the blocks to be asked for');
       w.links[0]!.destroy();
       await until(() => w.viewer.peers.length === 0, 5000, 'the seeder to leave');
