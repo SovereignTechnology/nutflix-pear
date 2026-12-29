@@ -12,7 +12,7 @@ import { NfxStore } from '../nfx-store/store.js';
 import type { NfxStoredFile } from '../nfx-store/store.js';
 import { adapters, tmpDir } from './helpers.js';
 import type { Pkg } from './nfx-keep-fixtures.js';
-import { pkg } from './nfx-keep-fixtures.js';
+import { listed, names, pkg, sha } from './nfx-keep-fixtures.js';
 
 const dirs: { rm(): Promise<void> }[] = [];
 afterEach(async () => {
@@ -112,6 +112,36 @@ describe('keepRendition', () => {
     expect(store.hasVideo(p.video)).toBe(false);
     expect(store.keepMissing(p.video)).toEqual([]);
   });
+
+  it('keeps a file of very many without a look through the others', async () => {
+    const store = await openStore(await dir());
+    const files = new Map<string, Uint8Array>();
+    for (let i = 0; i < 200; i++) {
+      const bytes = new TextEncoder().encode(`file ${String(i).padStart(3, '0')}`);
+      files.set(sha(bytes), bytes);
+    }
+    const [init, ...segments] = [...files.keys()];
+    const ac = new AbortController();
+    const at: number[] = [];
+    const result = await keepRendition({
+      ...listed('job-long', init!, [...segments, ...names(60_000)], 8),
+      store,
+      reason: 'watched',
+      fetch: (f) => Promise.resolve(files.get(f.sha256)!),
+      signal: ac.signal,
+      maxFileBytes: 1024,
+      onProgress: ({ done, total }) => {
+        // The hash list and the playlist are there from the start.
+        expect([done, total]).toEqual([2 + at.length, 60_202]);
+        at.push(performance.now());
+        if (at.length > files.size) ac.abort();
+      },
+    });
+    expect(result).toMatchObject({ state: 'stopped', why: 'aborted', fetchedBytes: 1_600 });
+    // Many times what it takes to write files this small; one look through the others for each
+    // takes longer.
+    expect(at.at(-1)! - at[0]!).toBeLessThan(1_500);
+  }, 30_000);
 
   it('does not spend or fetch when aborted during the held lookup', async () => {
     const store = await openStore(await dir());
