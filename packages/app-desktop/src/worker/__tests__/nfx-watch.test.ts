@@ -511,6 +511,41 @@ describe('NfxWatchSession', () => {
     expect(disk.deleted).toEqual([join(dir, v.segmentShas[0]!)]);
   });
 
+  it('makes room among very many files without a look through all of them for each', async () => {
+    const n = 20_000;
+    // The last one is as large as most of the others together.
+    const v = testNfxVideo(
+      Array.from({ length: n }, (_, i) => segment(i * 25_600, i < n - 1 ? 8 : 2_500_000)),
+    );
+    const files = new Map<string, Uint8Array>();
+    const deletedAt: number[] = [];
+    const s = session(v, await spoolDir(), memoryFetcher(v.files), {
+      prefetchSeconds: 2 * (n - 1), // From the start, all but the last.
+      maxSpoolBytes: 3_000_000,
+      fs: {
+        ...nodeFs,
+        writeFile: (path, data) => {
+          files.set(path, data as Uint8Array);
+          return Promise.resolve();
+        },
+        readRange: (path, offset, length) =>
+          Promise.resolve(files.get(path)!.subarray(offset, offset + length)),
+        unlink: (path) => {
+          deletedAt.push(performance.now());
+          files.delete(path);
+          return Promise.resolve();
+        },
+      },
+    });
+    const { layout } = await s.open();
+    await until(() => s.readySegments === n - 1, 'all but the last');
+    expect(deletedAt).toEqual([]);
+    await s.read(nfx.locate(layout, v.segmentAt[n - 1]!, 4)[0]!);
+    expect(deletedAt.length).toBeGreaterThan(n / 2);
+    // Many times what it takes, and a fraction of what a look through the list for each takes.
+    expect(deletedAt.at(-1)! - deletedAt[0]!).toBeLessThan(1_000);
+  });
+
   it('a file that could not be deleted counts once when it is fetched again', async () => {
     const bodies = segments(20);
     const v = testNfxVideo(bodies);
