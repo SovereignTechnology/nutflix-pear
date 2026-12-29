@@ -992,6 +992,43 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
     expect(zaps).toHaveLength(1);
   });
 
+  it.each([
+    ['is checked again if neither its check nor its nutzap got out', true, 'not-sent', true],
+    ['is not checked again if its nutzap may be out', true, undefined, false],
+    ['is not checked again if the mint had answered', false, 'not-sent', false],
+  ])('F11: a creator set %s, also after a restart', async (_name, mintDown, code, again) => {
+    const snapshots: (readonly PendingPay[])[] = [];
+    let first = true;
+    const w = await world({
+      persist: (items) => snapshots.push(items),
+      nutzap: () =>
+        first ? Promise.reject(Object.assign(new Error('no nutzap'), { code })) : Promise.resolve(),
+    });
+    const start = (): RealPaymentEngine => {
+      const engine = new RealPaymentEngine({
+        ...w.seederDeps,
+        checkSpent: (set) =>
+          first && mintDown
+            ? Promise.reject(new Error('mint down'))
+            : w.seederWallet.checkSpent(set),
+        seen: new SeenSecrets(),
+      });
+      engine.restorePending(snapshots.at(-1) ?? []);
+      return engine;
+    };
+    expect(await start().flush()).toEqual({ swapped: 12, nutzapped: 0, failed: 0 });
+    expect(snapshots.at(-1)?.map((p) => p.creatorChecked)).toEqual([again ? undefined : true]);
+    first = false;
+    w.mint.markSpent(w.msg.creatorProofs.proofs);
+    const after = start();
+    expect(await after.flush()).toEqual({
+      swapped: 0,
+      nutzapped: again ? 0 : 8,
+      failed: again ? 1 : 0,
+    });
+    expect(after.isBanned(VIEWER)).toBe(again);
+  });
+
   it('F12: accepted PAYs are handed to persistPending before verify resolves, and restorePending brings them back after a crash', async () => {
     const snapshots: (readonly PendingPay[])[] = [];
     const w = await world({ persist: (items) => snapshots.push(items) });

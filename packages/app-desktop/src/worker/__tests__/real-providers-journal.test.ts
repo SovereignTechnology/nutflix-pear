@@ -12,7 +12,9 @@ import type { CashuP2pkPubkey, MintUrl, NostrPubkey } from '@sovit/core';
 import { replayJournal, silentLogger } from '@sovit/seeder';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { IpcError } from '../../ipc/errors.js';
 import { WORKER_MAX_PENDING_PAYS, realProviders } from '../pay/real-providers.js';
+import { HostGoneError } from '../rpc.js';
 import { nodeStateFs } from './helpers/harness.js';
 
 const dirs: string[] = [];
@@ -27,6 +29,7 @@ async function start(
   setup?: (dir: string) => Promise<void>,
   maxPendingPays?: number,
   p2pk = publicKey(),
+  lost = (): Error => new Error('no host in this test'),
 ) {
   const root = await mkdtemp(join(tmpdir(), 'nf-worker-journal-'));
   dirs.push(root);
@@ -44,7 +47,7 @@ async function start(
     dir,
     join,
     state: nodeStateFs,
-    request: () => Promise.reject(new Error('no host in this test')),
+    request: () => Promise.reject(lost()),
     sidsFor: () => [],
     priceCeiling: () => 0 as never,
     logger: silentLogger,
@@ -52,6 +55,38 @@ async function start(
   });
   return { p, dir };
 }
+
+/** An accepted PAY of 2 sat for block `n`, as the journal holds it. */
+function accepted(key: CashuP2pkPubkey, n: number, stage: 'redeem' | 'nutzap' = 'redeem') {
+  const set = (lockedTo: CashuP2pkPubkey, at: string) => ({
+    mint: 'https://mint.example',
+    unit: 'sat',
+    lockedTo,
+    proofs: [{ id: '00'.repeat(8), amount: 1, secret: at, C: publicKey() }],
+  });
+  return {
+    peer: 'ef'.repeat(32),
+    stage,
+    msg: {
+      type: 'PAY',
+      range: { core: '12'.repeat(32), fromBlock: n, toBlock: n },
+      carryIn: 0,
+      seederProofs: set(key, `s${String(n)}`),
+      creatorProofs: set(publicKey(), `c${String(n)}`),
+    },
+  };
+}
+
+const holding =
+  (...pays: readonly ReturnType<typeof accepted>[]) =>
+  (dir: string): Promise<void> =>
+    writeFile(
+      join(dir, 'pending.jsonl'),
+      [{ format: 'nutflix-seeder-pending-journal', v: 1 }, ...pays.map((a) => ({ a }))]
+        .map((l) => `${JSON.stringify(l)}\n`)
+        .join(''),
+      { mode: 0o600 },
+    );
 
 const exists = (p: string): Promise<boolean> =>
   access(p).then(
@@ -85,41 +120,8 @@ describe('worker pending-PAY journal', () => {
 
   it('what another account of this app was paid waits in the journal, and is not redeemed with ours', async () => {
     const current = publicKey();
-    const other = publicKey();
-    const creator = publicKey();
-    const point = publicKey();
-    const set = (lockedTo: CashuP2pkPubkey, at: string) => ({
-      mint: 'https://mint.example',
-      unit: 'sat',
-      lockedTo,
-      proofs: [{ id: '00'.repeat(8), amount: 1, secret: at, C: point }],
-    });
-    const accepted = (key: CashuP2pkPubkey, n: number) => ({
-      peer: 'ef'.repeat(32),
-      stage: 'redeem',
-      msg: {
-        type: 'PAY',
-        range: { core: '12'.repeat(32), fromBlock: n, toBlock: n },
-        carryIn: 0,
-        seederProofs: set(key, `s${String(n)}`),
-        creatorProofs: set(creator, `c${String(n)}`),
-      },
-    });
     const { p, dir } = await start(
-      async (d) => {
-        const lines = [
-          { format: 'nutflix-seeder-pending-journal', v: 1 },
-          { a: accepted(other, 1) },
-          { a: accepted(current, 2) },
-        ];
-        await writeFile(
-          join(d, 'pending.jsonl'),
-          lines.map((l) => `${JSON.stringify(l)}\n`).join(''),
-          {
-            mode: 0o600,
-          },
-        );
-      },
+      holding(accepted(publicKey(), 1), accepted(current, 2)),
       2,
       current,
     );
@@ -130,6 +132,28 @@ describe('worker pending-PAY journal', () => {
       [1, undefined],
       [2, true],
     ]);
+  });
+
+  it.each([
+    ['the host is gone', () => new HostGoneError(), undefined],
+    [
+      'the host knows no creator for it',
+      () => new IpcError('not-found', 'not-found: x'),
+      undefined,
+    ],
+    ['the host does not answer', () => new IpcError('backend-down', 'backend-down: x'), true],
+  ])('a share that no mint has checked, while %s', async (_name, lost, checked) => {
+    const current = publicKey();
+    const { p, dir } = await start(
+      holding(accepted(current, 1, 'nutzap')),
+      undefined,
+      current,
+      lost,
+    );
+    expect(await p.seederEngine.flush()).toEqual({ swapped: 0, nutzapped: 0, failed: 0 });
+    // Kept as checked only where the nutzap may be out: its creator may have redeemed it by then.
+    const held = replayJournal(await readFile(join(dir, 'pending.jsonl'), 'utf8'));
+    expect(held.map((x) => [x.stage, x.creatorChecked])).toEqual([['nutzap', checked]]);
   });
 
   it('an unreadable journal keeps payments off rather than drop what it held', async () => {

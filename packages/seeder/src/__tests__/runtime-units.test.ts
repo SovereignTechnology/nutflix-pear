@@ -780,6 +780,9 @@ describe('NIP-61 nutzap and kind 10019', () => {
     await expect(call(rejecting, CREATOR)).rejects.toThrow(/no relay accepted/);
     const ok = new nostr.FakeRelayPool();
     await expect(call(ok, undefined)).rejects.toThrow(/no creator pubkey/);
+    // The engine must know which of the two may have reached a relay.
+    await expect(call(ok, undefined)).rejects.toMatchObject({ code: 'not-sent' });
+    await expect(call(rejecting, CREATOR)).rejects.not.toHaveProperty('code');
     expect(ok.published).toEqual([]);
   });
 
