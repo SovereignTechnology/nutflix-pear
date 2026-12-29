@@ -404,7 +404,7 @@ describe('a second attempt with the outputs of the first, whose answer never cam
   });
 
   it('a mint that hangs when asked what it signed is asked about one entry, not about each', async () => {
-    const { mint, net, wallet } = rig();
+    const { mint, net, store, wallet } = rig();
     let late = 0;
     const real = Date.now.bind(Date);
     const spy = vi.spyOn(Date, 'now').mockImplementation(() => real() + late);
@@ -412,10 +412,9 @@ describe('a second attempt with the outputs of the first, whose answer never cam
       spy.mockRestore();
     });
     net.st.unreachable.add('/v1/swap');
-    for (const amount of [1, 2, 4])
-      await expect(
-        wallet.receive({ mint: MINT, proofs: mint.issue(amount) }),
-      ).rejects.toMatchObject({ code: 'mint-error' });
+    const sets = [1, 2, 4].map((amount) => ({ mint: MINT, proofs: mint.issue(amount) }));
+    for (const set of sets)
+      await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
     /** How often a settle asks, when the answers take so long, and come or do not. */
     const settle = async (...answers: readonly (readonly [number, 'comes' | 'never'])[]) => {
       let asked = 0;
@@ -431,6 +430,13 @@ describe('a second attempt with the outputs of the first, whose answer never cam
     expect(await settle([6_000, 'never'], [6_000, 'never'])).toBe(2);
     expect(await settle([100, 'never'], [100, 'never'], [100, 'never'])).toBe(3);
     expect(await settle([30_000, 'comes'], [100, 'never'], [100, 'never'])).toBe(3);
+    // One that was not asked about is known all the same: its receive goes on with that entry.
+    net.st.onRestore = () => {
+      late += 30_000;
+      throw new NetworkError('connect ETIMEDOUT');
+    };
+    await expect(wallet.receive(sets[2]!)).rejects.toMatchObject({ code: 'mint-error' });
+    expect(await store.pending(MINT)).toHaveLength(3);
   });
 
   it('that is refused although the first never ran: the entry goes when its wait is over', async () => {
