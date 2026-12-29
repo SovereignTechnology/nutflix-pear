@@ -59,6 +59,7 @@ import type {
   Wallet,
 } from '../contracts/index.js';
 import { checkPayLock, PAY1_TAG } from './lock.js';
+import { isNotSent } from './not-sent.js';
 import {
   OWED_LIMITS,
   boundOwed,
@@ -118,7 +119,8 @@ export interface PaymentEngineDeps {
   /**
    * Seeder side: NUT-07 spent flags for a proof set (`CashuWallet.checkSpent`). Given, the
    * creator set is checked before its first nutzap and a spent proof is a double-spend of the
-   * creator's share: ban, no nutzap (security review F11). A failed check does not block the nutzap.
+   * creator's share: ban, no nutzap (security review F11). A failed check does not block the nutzap,
+   * and is made again only if that nutzap was not sent (`NotSentError`).
    */
   readonly checkSpent?: (set: {
     readonly mint: MintUrl;
@@ -164,7 +166,10 @@ export interface PendingPay {
   readonly peer: NostrPubkey;
   readonly msg: PayMessage;
   readonly stage: 'redeem' | 'nutzap';
-  /** The creator set was checked at the mint already (F11: never re-checked after a restart). */
+  /**
+   * The creator set was checked at the mint, or may be with the creator already (F11: never checked
+   * again, also after a restart).
+   */
   readonly creatorChecked?: boolean;
   /**
    * A redeem of this seeder set was sent to the mint before (persisted BEFORE each attempt). Only
@@ -1052,6 +1057,8 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
       const who = own ? mint : RELAYS;
       if (own ? silent.isSlow(mint) : silent.has(RELAYS)) continue;
       let send = group;
+      /** Not checked: the mint did not say. */
+      const unanswered: Pending[] = [];
       const unchecked = group.filter((i) => i.creatorChecked !== true);
       const check = this.deps.checkSpent;
       if (check !== undefined && unchecked.length > 0) {
@@ -1068,7 +1075,10 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
         for (const i of unchecked) {
           const n = i.msg.creatorProofs.proofs.length;
           if (flags?.slice(k, k + n).some(Boolean) === true) spent.add(i);
-          else i.creatorChecked = true;
+          else {
+            i.creatorChecked = true;
+            if (flags === null) unanswered.push(i);
+          }
           k += n;
         }
         // On disk before the nutzap: after a crash, the creator's own spend must not read as fraud.
@@ -1096,7 +1106,8 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
         );
         nutzapped += sum(proofs);
         for (const i of send) this.inHand.delete(i);
-      } catch {
+      } catch (e) {
+        if (isNotSent(e)) for (const i of unanswered) i.creatorChecked = false;
         // Kept for the next flush, which begins with the others: there may be time for one only.
         for (const i of send) {
           this.inHand.delete(i);

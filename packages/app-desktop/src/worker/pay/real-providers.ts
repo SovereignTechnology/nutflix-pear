@@ -38,10 +38,12 @@ import { DEFAULT_WINDOW_BLOCKS, payProtocol, payment } from '@sovit/core';
 import { JournalReadError, PendingJournalCore, replayJournal } from '@sovit/seeder';
 import type { Logger } from '@sovit/seeder';
 
+import { IpcError } from '../../ipc/errors.js';
 import type { SessionId } from '../../ipc/protocol.js';
 import type { HostMethod, HostMethodTable, WorkerInit } from '../../ipc/worker-protocol.js';
 import type { StateFs } from '../runtime.js';
 import type { WorkerProviders } from '../providers.js';
+import { HostGoneError } from '../rpc.js';
 import { dleqVerifier, type DleqVerifier, type SpawnDleqThread } from './dleq-thread.js';
 
 export type HostRequester = <M extends HostMethod>(
@@ -266,7 +268,14 @@ export function realProviders(o: RealProviderOptions): RealProviders {
     checkSpent: (set) => request('seller.checkSpent', { mint: set.mint, proofs: set.proofs }),
     spentByUs: (set) => request('seller.spentByUs', { mint: set.mint, proofs: set.proofs }),
     nutzap: async (set, ctx) => {
-      await request('seller.nutzap', { set, core: ctx.core });
+      try {
+        await request('seller.nutzap', { set, core: ctx.core });
+      } catch (err) {
+        // The host was gone, or it knows no creator for this share yet: nothing was published.
+        if (err instanceof HostGoneError || (err instanceof IpcError && err.code === 'not-found'))
+          throw new payment.NotSentError(err.message, { cause: err });
+        throw err;
+      }
     },
     persistPending: (items) => {
       try {

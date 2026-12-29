@@ -24,6 +24,7 @@ import type {
   UnixSeconds,
 } from '../contracts/index.js';
 import { NostrKind } from '../contracts/index.js';
+import { NotSentError } from '../payment/not-sent.js';
 import type { PoolLike } from './types.js';
 
 /** Publish, resolving with the relays that accepted; throws when none did. */
@@ -74,7 +75,7 @@ export function nutzapPublisher(
   return async (set, ctx) => {
     const recipient = o.recipientFor(set.lockedTo);
     if (recipient === undefined)
-      throw new Error('nutzap: no creator pubkey is configured for this P2PK key');
+      throw new NotSentError('nutzap: no creator pubkey is configured for this P2PK key');
     const video = o.videoEventFor?.(ctx.core);
     const ev = await o.signer.signEvent({
       kind: NostrKind.NutzapPayout,
