@@ -145,6 +145,11 @@ function consume(
   });
 }
 
+/** Take a body that nobody needs, within the same limits as one that is kept. */
+export async function dropBody(req: Readable, limits: BodyLimits): Promise<BodyFailure | null> {
+  return (await consume(req, limits, () => undefined)).failure;
+}
+
 /** Read a small (JSON) body into a string. */
 export async function readTextBody(req: Readable, limits: BodyLimits): Promise<TextBodyResult> {
   const parts: Buffer[] = [];

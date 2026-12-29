@@ -335,22 +335,28 @@ export class PeerSession {
    * cannot reconnect (S-A finding 6). Other reasons just drop the connection.
    */
   cut(reason: CutReason): void {
-    if (this.cutWith !== null) return;
-    this.cutWith = reason;
     const banning = reason === 'window-exceeded' || reason === 'banned';
-    if (banning) {
-      const pubkey = this.pubkeyBound;
-      // Record the Noise key if it is not banned yet; keep an existing pubkey ban's reason.
-      if (!this.banList.isNoiseBanned(this.noiseKey)) {
-        const prior = pubkey !== null ? this.banList.entryFor(pubkey) : undefined;
-        this.banList.ban({ pubkey, noiseKey: this.noiseKey, reason: prior?.reason ?? reason });
-      }
-      const id = this.accountId();
-      if (!this.engine.isBanned(id)) this.engine.ban(id, reason, this.noiseKey);
-      this.peerInfo?.ban(true);
+    if (this.cutWith !== null) {
+      // The check of its last PAY may end only now.
+      if (banning && this.engineBanned) this.saveBan(reason);
+      return;
     }
+    this.cutWith = reason;
+    if (banning) this.saveBan(reason);
     this.log.info('cut', { reason, pubkey: this.pubkeyBound, banned: banning });
     if (!this.stream.destroyed) this.stream.destroy();
+  }
+
+  private saveBan(reason: CutReason): void {
+    const pubkey = this.pubkeyBound;
+    // Record the Noise key if it is not banned yet; keep an existing pubkey ban's reason.
+    if (!this.banList.isNoiseBanned(this.noiseKey)) {
+      const prior = pubkey !== null ? this.banList.entryFor(pubkey) : undefined;
+      this.banList.ban({ pubkey, noiseKey: this.noiseKey, reason: prior?.reason ?? reason });
+    }
+    const id = this.accountId();
+    if (!this.engine.isBanned(id)) this.engine.ban(id, reason, this.noiseKey);
+    this.peerInfo?.ban(true);
   }
 }
 

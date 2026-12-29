@@ -54,6 +54,7 @@ export class SessionRegistry {
   private readonly byNoise = new Map<string, PeerSession>();
   /** Every session whose stream is still open (a same-key reconnect replaces `byNoise` only). */
   private readonly live = new Set<PeerSession>();
+  private closed = false;
   private readonly listeners = new Set<(e: SessionEvent) => void>();
   private readonly engine: PaymentEngineSeeder;
   private readonly banList: BanList;
@@ -102,8 +103,8 @@ export class SessionRegistry {
 
   /**
    * Admit a connection whose Noise handshake has completed. Refuses (destroys) when the
-   * Noise key is banned or a rate limit / cap is hit, and ignores a stream that has closed
-   * already. Returns the session or `null`.
+   * Noise key is banned or a rate limit / cap is hit, or after `closeAll()`, and ignores a stream
+   * that has closed already. Returns the session or `null`.
    */
   admit(stream: ReplicationStream, peerInfo: PeerInfo | null = null): PeerSession | null {
     const noiseKey = stream.remotePublicKey;
@@ -116,6 +117,10 @@ export class SessionRegistry {
     if (existing?.stream === stream) return existing;
     // Its `close` has been: a slot taken now would never be given back.
     if (stream.destroyed) return null;
+    if (this.closed) {
+      stream.destroy();
+      return null;
+    }
 
     if (this.banList.isNoiseBanned(hex)) {
       this.log.info('refused banned noise key', { noiseKey: hex });
@@ -245,8 +250,10 @@ export class SessionRegistry {
     return n;
   }
 
+  /** Cut every session, without a ban, and admit no more: no block is sent and no PAY taken. */
   closeAll(): void {
-    for (const s of this.all()) if (!s.stream.destroyed) s.stream.destroy();
+    this.closed = true;
+    for (const s of [...this.live]) s.cut('local');
   }
 
   /**

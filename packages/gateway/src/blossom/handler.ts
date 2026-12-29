@@ -16,6 +16,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readdir, unlink } from 'node:fs/promises';
+import type { Socket } from 'node:net';
 import path from 'node:path';
 
 import type { NostrPubkey, Sha256Hex } from '@sovit/core';
@@ -23,8 +24,8 @@ import type { CasEntry, Logger, Seeder } from '@sovit/seeder';
 
 import type { BlossomAuth, BlossomVerb } from '../auth/index.js';
 import type { BlossomConfig, HttpLimits } from '../config.js';
-import { drained, readTextBody, spoolIterableToFile, spoolToFile } from '../http/body.js';
-import type { BodyFailure } from '../http/body.js';
+import { drained, dropBody, readTextBody, spoolIterableToFile, spoolToFile } from '../http/body.js';
+import type { BodyFailure, BodyLimits } from '../http/body.js';
 import { resolveRange } from './range.js';
 import type { OwnerIndex, ReportStore, StoredReport } from './store.js';
 
@@ -586,6 +587,33 @@ export class BlossomHandler {
     };
   }
 
+  /** How many uploads of a connection keep it open while it is idle. */
+  private readonly storing = new WeakMap<Socket, number>();
+
+  /**
+   * Storing an upload may take longer than a connection may be idle, and the client has nothing to
+   * send meanwhile. Keeps its connection open until the returned function is called, and until then
+   * for every other upload that has come on it.
+   */
+  private keepOpen(socket: Socket): () => void {
+    this.storing.set(socket, (this.storing.get(socket) ?? 0) + 1);
+    socket.setTimeout(0);
+    return () => {
+      const others = (this.storing.get(socket) ?? 1) - 1;
+      this.storing.set(socket, others);
+      if (others === 0) socket.setTimeout(this.limits.socketIdleTimeoutMs);
+    };
+  }
+
+  /** What the body of an upload has to keep to. */
+  private uploadLimits(declared: number): BodyLimits {
+    return {
+      maxBytes: this.limits.maxUploadBytes,
+      idleMs: this.limits.bodyIdleTimeoutMs,
+      pace: { bytes: declared, withinMs: MAX_UPLOAD_TIME_MS },
+    };
+  }
+
   private spoolPath(): string {
     return path.join(this.spoolDir, `up-${String(this.now())}-${String(++this.spoolSeq)}.part`);
   }
@@ -691,9 +719,19 @@ export class BlossomHandler {
         return;
       }
       if (existing) {
-        // The answer is known without the body, which Node reads and drops.
-        if (existing.size !== declared) fail(res, 409, 'X-SHA-256 does not match body');
-        else this.answerExisting(res, pubkey, existing);
+        if (existing.size !== declared) {
+          fail(res, 409, 'X-SHA-256 does not match body');
+          return;
+        }
+        // The answer is known without the body, and the client may stop when it has it. But many
+        // read it only after they have sent everything, and could lose it if the connection closed
+        // now. So the rest is taken too, within the limits of any upload.
+        this.owners.add(pubkey, existing.sha256); // before anything waits: the quota counts it
+        const rest = dropBody(req, this.uploadLimits(declared));
+        // Node throws away a body that nobody has begun to read when the answer is out.
+        await new Promise((resolve) => setImmediate(resolve));
+        this.answerExisting(res, pubkey, existing);
+        if ((await rest) !== null) req.socket.destroy();
         return;
       }
     }
@@ -703,13 +741,12 @@ export class BlossomHandler {
     }
     const held = this.hold();
     if (pubkey !== null && claimed !== undefined) held.quota(pubkey, claimed, declared);
-    // Storing may take longer than a connection may be idle, and the client has nothing to send
-    // meanwhile. While its body comes in, the limits of `spoolToFile` hold.
-    req.socket.setTimeout(0);
+    // While its body comes in, the limits of `spoolToFile` hold.
+    const stored = this.keepOpen(req.socket);
     try {
       await this.storeUpload(req, res, { declared, claimed, mime, pubkey, held });
     } finally {
-      req.socket.setTimeout(this.limits.socketIdleTimeoutMs);
+      stored();
       held.release();
     }
   }
@@ -741,9 +778,7 @@ export class BlossomHandler {
     let { pubkey } = o;
     const tmp = this.spoolPath();
     const spooled = await spoolToFile(req, tmp, {
-      maxBytes: this.limits.maxUploadBytes,
-      idleMs: this.limits.bodyIdleTimeoutMs,
-      pace: { bytes: declared, withinMs: MAX_UPLOAD_TIME_MS },
+      ...this.uploadLimits(declared),
       room: held.disk,
     });
     if (!spooled.ok) {
