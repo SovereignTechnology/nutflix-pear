@@ -690,8 +690,9 @@ describe('Seeder façade', () => {
       });
       checked.open();
       await closing;
-      expect(s.seeder.banList.isPubkeyBanned(pubkey('closing'))).toBe(true);
-      expect(s.seeder.banList.isNoiseBanned(noiseKey(30))).toBe(true);
+      const reloaded = await make({ dataDir: s.seeder.config.dataDir });
+      expect(reloaded.seeder.banList.isPubkeyBanned(pubkey('closing'))).toBe(true);
+      expect(reloaded.seeder.banList.isNoiseBanned(noiseKey(30))).toBe(true);
     });
 
     it('one that the last flush finds spent gets its viewer on the saved ban list', async () => {
@@ -705,13 +706,18 @@ describe('Seeder façade', () => {
       expect(s.seeder.banList.isPubkeyBanned(pubkey('closing'))).toBe(true);
     });
 
-    it('one whose check does not end keeps the others waiting for 2 s, and the shutdown no longer', async () => {
+    it('waits 2 s for a pending check and leaves replacement bans intact after a late verdict', async () => {
       const s = await paying();
       await s.pay(0);
       await vi.waitFor(() => {
         expect(s.engine.pendingCount()).toBe(1);
       });
-      s.engine.verify = () => new Promise(() => undefined);
+      const checked = gate();
+      s.engine.verify = async (peer) => {
+        await checked.opened;
+        s.engine.ban(peer, 'forged-proof');
+        return { ok: false, reason: 'bad-dleq' };
+      };
       await s.pay(1);
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       try {
@@ -733,6 +739,18 @@ describe('Seeder façade', () => {
       expect(s.engine.log.filter((l) => l.kind === 'flush').map((l) => l.detail)).toEqual([
         'swapped=1 nutzapped=1 failed=0',
       ]);
+
+      const dataDir = s.seeder.config.dataDir;
+      const replacement = await make({ dataDir });
+      const operatorBan = pubkey('replacement-ban');
+      replacement.seeder.ban({ pubkey: operatorBan }, 'operator');
+      await replacement.seeder.close();
+      checked.open();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(s.engine.isBanned(pubkey('closing'))).toBe(true);
+      await s.seeder.banList.flushed();
+      const reloaded = await make({ dataDir });
+      expect(reloaded.seeder.bans().map((b) => b.pubkey)).toEqual([operatorBan]);
     });
 
     it('none is taken any more while the last flush runs, nor is anybody served', async () => {

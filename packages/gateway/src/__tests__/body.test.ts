@@ -3,6 +3,7 @@
  * one that is slow: they must not end, the sender is waiting for us.
  * `createWriteStream` is the real one, except for a path that ends in `.full` or `.slow`.
  */
+import { once } from 'node:events';
 import type * as Fs from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,7 +11,7 @@ import { Readable } from 'node:stream';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { spoolIterableToFile, spoolToFile } from '../http/body.js';
+import { dropBody, spoolIterableToFile, spoolToFile } from '../http/body.js';
 import { settle, tmpDir } from './helpers.js';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -53,6 +54,12 @@ const exists = (file: string): Promise<boolean> =>
     () => true,
     () => false,
   );
+
+it('reports an abort when the request closed before the body reader started', async () => {
+  const req = Readable.from(CHUNKS);
+  await once(req.destroy(), 'close');
+  await expect(dropBody(req, { maxBytes: 100, idleMs: 10 })).resolves.toBe('aborted');
+});
 
 describe('a body spooled to a disk that fails', () => {
   let dir: string;

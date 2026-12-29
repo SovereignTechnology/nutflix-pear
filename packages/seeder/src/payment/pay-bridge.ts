@@ -50,6 +50,8 @@ export interface PayBridgeOptions {
   readonly outstanding?: (core: CoreKeyHex) => number;
   /** Called for every `PAY` as soon as its check has begun. */
   readonly onVerify?: (verdict: Promise<VerifyResult>) => void;
+  /** Whether the owner can still apply a completed check's side effects. */
+  readonly canApplyVerdict?: () => boolean;
   /**
    * Runs once the channel opened and the pubkey bound (not after a refused bind). Fails closed: if
    * it throws, the session is cut (`local`, no ban) in the same tick — for the seeder's `OWED`
@@ -83,6 +85,7 @@ export function attachPayBridge(opts: PayBridgeOptions): () => void {
         const verdict = session.verifyPay(msg, opts.policy(core, msg.range));
         opts.onVerify?.(verdict);
         const r = await verdict;
+        if (opts.canApplyVerdict?.() === false) return;
         if (session.closed) {
           if (session.engineBanned) session.cut('banned');
           return;

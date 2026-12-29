@@ -46,6 +46,7 @@ function consume(
   limits: BodyLimits,
   onChunk: (chunk: Buffer) => Promise<void> | void,
 ): Promise<{ readonly failure: BodyFailure | null; readonly size: number }> {
+  if (req.destroyed) return Promise.resolve({ failure: 'aborted', size: 0 });
   return new Promise((resolve) => {
     let size = 0;
     let done = false;

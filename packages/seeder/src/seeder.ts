@@ -178,6 +178,8 @@ export class Seeder {
   private readonly owedSent = new WeakSet<PeerSession>();
   private started = false;
   private closed = false;
+  private closing: Promise<void> | null = null;
+  private payVerdictsClosed = false;
 
   private constructor(
     config: ResolvedSeederConfig,
@@ -340,9 +342,16 @@ export class Seeder {
   }
 
   /** Graceful stop: drop every connection, final flush, close swarm + store, persist. */
-  async close(): Promise<void> {
-    if (this.closed) return;
+  close(): Promise<void> {
+    if (this.closing !== null) return this.closing;
     this.closed = true;
+    this.closing = this.finishClose().finally(() => {
+      this.payVerdictsClosed = true;
+    });
+    return this.closing;
+  }
+
+  private async finishClose(): Promise<void> {
     this.started = false;
     for (const off of this.unsubs) off();
     // The connections first: a PAY that came while the last flush runs would miss it. And a peer
@@ -355,11 +364,14 @@ export class Seeder {
     this.gates.clear();
     if (this.swarm) await this.swarm.destroy();
     await this.blobs.close();
-    await Promise.all([
-      this.banList.flushed(),
-      this.index.flushed(),
-      this.corePolicyStore.flushed(),
-    ]);
+    await Promise.all([this.index.flushed(), this.corePolicyStore.flushed()]);
+    // A verdict can still queue a ban while a previous snapshot is being written.
+    let bans: Promise<void>;
+    do {
+      bans = this.banList.flushed();
+      await bans;
+    } while (bans !== this.banList.flushed());
+    this.payVerdictsClosed = true;
     if (this.corePolicyStore.lastPersistError !== null)
       this.log.warn('core policies could not be written: they are unpriced after a restart');
     this.log.info('seeder closed');
@@ -528,6 +540,7 @@ export class Seeder {
         };
         verdict.then(checked, checked);
       },
+      canApplyVerdict: () => !this.payVerdictsClosed,
     });
     this.protocols.set(session, protocol);
     session.stream.once('close', () => this.protocols.delete(session));
