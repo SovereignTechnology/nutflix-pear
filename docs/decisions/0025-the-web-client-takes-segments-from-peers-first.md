@@ -79,8 +79,9 @@ serve them. With the library pinned since this amendment:
    hold. The panel's text says so. Pictures and the page itself still come over HTTPS.
 3. **A play that starts with HTTPS off waits for peers for as long as it takes.** After 4 s the page
    says "Waiting for peers…". Turning HTTPS back on meanwhile starts the player again with it, on the
-   same element; the player that was waiting is ended. In a browser whose WebRTC reaches no peer the
-   play stops at once and names the switch.
+   same element; the player that was waiting is ended. Such a play has no numbers yet, so it says
+   itself whether the switch holds (contracts v23, `NfxPlaySession.peersOnly`). In a browser whose
+   WebRTC reaches no peer the play stops at once and names the switch.
 4. **Stats for nerds counts them** (contracts v23, `NfxPlayStats.startFiles`): "Start-up files: 5 from
    peers", and their bytes in the share from peers. The library does not say which peer sent one, so
    no source's row has them. With HTTPS off, the origin's row reads as not in use.

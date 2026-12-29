@@ -540,6 +540,9 @@ describe('WebNfxSession', () => {
       expect(s.waiting).toBeNull();
       await vi.advanceTimersByTimeAsync(1);
       expect(s.waiting).toBe('no-peer');
+      // No player, so no numbers; the switch still says what holds.
+      expect(await s.stats()).toEqual({ sources: [] });
+      expect(s.peersOnly).toBe(true);
       opened[0]?.();
       await vi.advanceTimersByTimeAsync(0);
       expect(s.waiting).toBeNull();
@@ -555,6 +558,7 @@ describe('WebNfxSession', () => {
       expect(s.waiting).toBe('no-peer');
       hold();
       await s.setPeersOnly?.(false);
+      expect(s.peersOnly).toBe(false);
       expect(s.waiting).toBeNull();
       await vi.advanceTimersByTimeAsync(PEERS_ONLY_OPEN_WAIT_MS);
       expect(s.waiting).toBeNull();

@@ -234,8 +234,9 @@ function NfxPlayer({
     [source],
   );
 
-  // v20 (ADR 0025): the viewer's last flip of "No HTTPS", shown at once; the play's own numbers
-  // say the same a moment later. A new session starts from what it reports.
+  // v20 (ADR 0025): the viewer's last flip of "No HTTPS", shown at once; the play says the same a
+  // moment later. A new session starts from what it reports (v23: `peersOnly`, known while it
+  // still waits for its first peer and has no numbers).
   const [peersOnlyPick, setPeersOnlyPick] = useState<boolean | null>(null);
   useEffect(() => {
     setPeersOnlyPick(null);
@@ -357,7 +358,10 @@ function NfxPlayer({
                 session.setPeersOnly === undefined
                   ? undefined
                   : {
-                      on: peersOnlyPick ?? nerd.stats?.transport?.source === 'peers-only',
+                      on:
+                        peersOnlyPick ??
+                        session.peersOnly ??
+                        nerd.stats?.transport?.source === 'peers-only',
                       onChange: (on) => {
                         setPeersOnlyPick(on);
                         session.setPeersOnly?.(on).catch(() => {

@@ -415,6 +415,11 @@ export class WebNfxSession implements NfxPlaySession {
     return this.#waiting;
   }
 
+  /** Contracts v23: whether HTTPS is off for this play, its player open or not. */
+  get peersOnly(): boolean {
+    return this.#segmentSource === 'peers-only';
+  }
+
   /** Contracts v15: told after the renditions, the rendition or the problems change. */
   onChange(cb: () => void): Unsubscribe {
     if (this.#closed) return () => undefined;

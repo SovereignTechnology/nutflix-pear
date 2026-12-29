@@ -327,6 +327,12 @@ export interface NfxPlaySession {
    */
   setPeersOnly?(on: boolean): Promise<void>;
   /**
+   * v23 (ADR 0025): whether `setPeersOnly` holds now, known before the player is open: a play that
+   * waits for its first peer has no `stats` yet, and turning HTTPS back on is its way out. Absent:
+   * `NfxPlayStats.transport.source` alone says it.
+   */
+  readonly peersOnly?: boolean;
+  /**
    * v15 (ADR 0022): `cb` is called after `renditions`, `rendition` or `problems` change, for a
    * session that learns them while it plays (an `element` source learns its renditions once
    * attached). Returns the unsubscribe; nothing is called after `close`. Absent: they are fixed

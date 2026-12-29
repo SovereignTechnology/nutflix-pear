@@ -157,6 +157,7 @@
  *       stays valid. Every v21 consumer compiles.
  *  23 — 2026-12-29 (ADR 0025, amended: nutflix #142 carries start-up files over WebRTC, so the web
  *       client's "No HTTPS" covers the whole video). Additive: `NfxPlayStats.startFiles?` (the
- *       start-up files peers sent, and their bytes). Every v22 consumer compiles.
+ *       start-up files peers sent, and their bytes), `NfxPlaySession.peersOnly?` (whether the
+ *       switch holds, for a play not open yet). Every v22 consumer compiles.
  */
 export const CONTRACTS_VERSION = 23 as const;
