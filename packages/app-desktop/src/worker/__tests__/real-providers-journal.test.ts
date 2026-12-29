@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { CashuP2pkPubkey, MintUrl, NostrPubkey } from '@sovit/core';
-import { silentLogger } from '@sovit/seeder';
+import { replayJournal, silentLogger } from '@sovit/seeder';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { WORKER_MAX_PENDING_PAYS, realProviders } from '../pay/real-providers.js';
@@ -73,6 +73,47 @@ describe('worker pending-PAY journal', () => {
     });
     expect(await exists(join(dir, 'pending.json'))).toBe(false);
     expect(await exists(join(dir, 'pending.jsonl'))).toBe(true);
+  });
+
+  it('what another account of this app was paid waits in the journal, and is not redeemed with ours', async () => {
+    const set = (key: string, at: string) => ({
+      mint: 'https://mint.example',
+      unit: 'sat',
+      lockedTo: `02${key.repeat(32)}`,
+      proofs: [{ id: '00'.repeat(8), amount: 1, secret: at, C: `02${'11'.repeat(32)}` }],
+    });
+    const accepted = (key: string, n: number) => ({
+      peer: 'ef'.repeat(32),
+      stage: 'redeem',
+      msg: {
+        type: 'PAY',
+        range: { core: '12'.repeat(32), fromBlock: n, toBlock: n },
+        carryIn: 0,
+        seederProofs: set(key, `s${String(n)}`),
+        creatorProofs: set('77', `c${String(n)}`),
+      },
+    });
+    const { p, dir } = await start(async (d) => {
+      const lines = [
+        { format: 'nutflix-seeder-pending-journal', v: 1 },
+        { a: accepted('99', 1) },
+        { a: accepted('cd', 2) },
+      ];
+      await writeFile(
+        join(d, 'pending.jsonl'),
+        lines.map((l) => `${JSON.stringify(l)}\n`).join(''),
+        {
+          mode: 0o600,
+        },
+      );
+    }, 2);
+    expect(p.accepting?.()).toBe(true); // the cap of 2 counts only ours
+    await p.seederEngine.flush(); // no host in this test: ours stays too, now as tried
+    const held = replayJournal(await readFile(join(dir, 'pending.jsonl'), 'utf8'));
+    expect(held.map((x) => [x.msg.range.fromBlock, x.redeemTried])).toEqual([
+      [1, undefined],
+      [2, true],
+    ]);
   });
 
   it('an unreadable journal keeps payments off rather than drop what it held', async () => {

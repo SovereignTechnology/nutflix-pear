@@ -114,6 +114,24 @@ describe('PendingJournalCore', () => {
     expect(() => replayJournal('')).toThrow(JournalReadError);
   });
 
+  it('an append that is cut short anywhere takes no PAY away, and brings none twice', () => {
+    const m = memory();
+    const j = new PendingJournalCore(m.io, []);
+    j.compact();
+    j.persist([pay(1), pay(2), pay(3)]);
+    const before = m.disk();
+    // All of them move on, and one to another account.
+    j.persist([
+      { ...pay(1, 'nutzap'), peer: 'ef'.repeat(32) },
+      pay(2, 'nutzap'),
+      { ...pay(3), redeemTried: true },
+    ] as PendingPay[]);
+    const appended = m.disk().slice(before.length);
+    for (let n = 0; n <= appended.length; n++)
+      expect(blocks(before + appended.slice(0, n)).sort((a, b) => a - b)).toEqual([4, 8, 12]);
+    expect(replayJournal(m.disk()).map((p) => p.stage)).toEqual(['nutzap', 'nutzap', 'redeem']);
+  });
+
   // The engine swallows the hook's error and acknowledges the PAY anyway, so a write that failed
   // must be made good by the next one (nutflix-pear #169).
   it('a PAY whose append failed is written by the next call, over the torn line', () => {
