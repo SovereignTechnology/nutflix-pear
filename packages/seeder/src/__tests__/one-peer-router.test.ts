@@ -466,18 +466,26 @@ describe('OnePeerRouter', () => {
   it('a spare seeder beside one holding blocks in flight: the queue is consulted and races nothing (each block sent once, no failover before stallMs)', async () => {
     const N = 8;
     const w = await world(N, 2);
-    const r = routed(w.viewer, { budget: unlimited, stallMs: 60_000 });
+    // Seeder 0 alone is asked for the first half: whom hypercore asks for a block is a coin toss,
+    // and once in 256 runs seeder 1 won all eight and nobody held anything.
+    let open = new Set([w.remotes[0]!]);
+    const r = routed(w.viewer, {
+      budget: (remote) => (open.has(remote) ? UNCAPPED : 0),
+      stallMs: 60_000,
+    });
     const holder = w.links[0]!;
     holder.hold();
-    const gets = Array.from({ length: N }, (_, i) => w.viewer.get(i));
-    await until(() => (w.uploads[0] ?? 0) > 0, 5000, 'seeder 0 to take requests');
+    const get = (i: number): Promise<Uint8Array | null> => w.viewer.get(i);
+    const gets = [0, 1, 2, 3].map(get);
+    await until(() => w.uploads[0] === gets.length, 5000, 'seeder 0 to take the first half');
+    open = new Set(w.remotes);
+    r.refresh();
+    gets.push(...[4, 5, 6, 7].map(get));
     // Seeder 1 has spare capacity the whole time: hypercore runs the hotswap step for it.
     for (let i = 0; i < 10; i++) {
       w.viewer.replicator.updateAll?.();
       await sleep(30);
     }
-    const held = w.uploads[0] ?? 0;
-    expect(held).toBeGreaterThan(0);
     holder.release();
     await Promise.all(gets);
     await sleep(100);
