@@ -1285,6 +1285,38 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
     expect(seeder.pendingCount()).toBe(1);
   });
 
+  it('after a late "spent", the mint gets no other call that may take as long: no half, no share of our own video', async () => {
+    const w = await world();
+    const time = clock();
+    const run = async (items: readonly PendingPay[], check: boolean) => {
+      const asked: string[] = [];
+      const seeder = new RealPaymentEngine({
+        ...w.seederDeps,
+        seen: new SeenSecrets(),
+        redeem: () => {
+          asked.push('redeem');
+          time.pass(30_000);
+          return Promise.reject(Object.assign(new Error('already spent'), { code: 'spent' }));
+        },
+        checkSpent: () => Promise.reject(new Error('429')),
+        ...(check ? { spentByUs: () => Promise.resolve(true) } : {}),
+        nutzap: (set) => {
+          asked.push(set.lockedTo === w.seederDeps.config.ownP2pk ? 'own' : 'creator');
+          return Promise.resolve();
+        },
+      });
+      seeder.restorePending(items);
+      await seeder.flush();
+      return asked;
+    };
+    const tried = waiting(w.msg, 8).map((p) => ({ ...p, redeemTried: true }));
+    expect(await run(tried, false)).toEqual(['redeem']);
+    const mine = waiting(w.msg, 9)[8]!;
+    const creatorProofs = { ...mine.msg.creatorProofs, lockedTo: w.seederDeps.config.ownP2pk };
+    const own = { ...mine, stage: 'nutzap' as const, msg: { ...mine.msg, creatorProofs } };
+    expect(await run([tried[0]!, own], true)).toEqual(['redeem', 'creator']);
+  });
+
   it('a mint that falls silent while it is asked whose spend it was is asked no more in that flush', async () => {
     const w = await world();
     const time = clock();

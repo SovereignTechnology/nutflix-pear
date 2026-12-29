@@ -62,6 +62,7 @@ function retrying(inner: RequestFn) {
     onRestore: (_ms: number): void => undefined,
     /** No swap reaches the mint, and no answer comes back. */
     unreachable: false,
+    onSwap: (): Promise<void> => Promise.resolve(),
     /** A paid mint quote reads PAID also once it is issued: the answer is from before that. */
     stalePaid: false,
     rateLimited: 0,
@@ -72,6 +73,7 @@ function retrying(inner: RequestFn) {
       st.onRestore(st.restoreMs);
       throw new NetworkError('connect ETIMEDOUT');
     }
+    if (path.endsWith('/v1/swap')) await st.onSwap();
     if (st.unreachable && path.endsWith('/v1/swap')) throw new NetworkError('connect ETIMEDOUT');
     const code = st.refuse.get(path);
     if (code !== undefined) throw new MintOperationError(code, 'refused');
@@ -357,10 +359,19 @@ describe('a second attempt with the outputs of the first, whose answer never cam
     await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
     const [first] = await store.pending(MINT);
     clock.t += PENDING_SETTLE_AFTER_S - 10;
+    const again = { ...first, resent: clock.t };
+    // It is in the journal before the request goes out: the app may stop meanwhile.
+    const during: unknown[] = [];
+    net.st.onSwap = async () => {
+      during.push(...(await store.pending(MINT)));
+    };
     await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+    expect(during).toEqual([again]);
     clock.t += 20;
     expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 1 });
-    expect(await store.pending(MINT)).toEqual([{ ...first, created: clock.t - 20 }]);
+    expect(await store.pending(MINT)).toEqual([again]);
+    // The settle loop tries it as before, and who asks how old it is hears of the first attempt.
+    expect(await wallet.settleSchedule()).toMatchObject({ count: 1, overdue: 1 });
     clock.t += PENDING_SETTLE_AFTER_S;
     expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 0 });
   });
@@ -387,10 +398,13 @@ describe('a second attempt with the outputs of the first, whose answer never cam
     net.st.restoreMs = 30_000;
     expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 3 });
     expect(asked.n).toBe(1);
-    // An answer that comes soon, whatever it is, does not stop the others.
+    // Several that fail sooner add up, and what fails at once does not stop the others.
+    net.st.restoreMs = 6_000;
+    expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 3 });
+    expect(asked.n).toBe(1 + 2);
     net.st.restoreMs = 100;
     expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 3 });
-    expect(asked.n).toBe(4);
+    expect(asked.n).toBe(1 + 2 + 3);
   });
 
   it('that is refused although the first never ran: the entry goes when its wait is over', async () => {
