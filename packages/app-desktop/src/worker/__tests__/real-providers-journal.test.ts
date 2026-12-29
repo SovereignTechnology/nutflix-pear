@@ -3,6 +3,7 @@
  * append-only journal in `<storage>/payments/pending.jsonl`, an old `pending.json` migrated, an
  * unreadable journal refusing payments, and the serving cap.
  */
+import { createECDH } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +20,14 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
 });
 
-async function start(setup?: (dir: string) => Promise<void>, maxPendingPays?: number) {
+const publicKey = (): CashuP2pkPubkey =>
+  createECDH('secp256k1').generateKeys('hex', 'compressed') as CashuP2pkPubkey;
+
+async function start(
+  setup?: (dir: string) => Promise<void>,
+  maxPendingPays?: number,
+  p2pk = publicKey(),
+) {
   const root = await mkdtemp(join(tmpdir(), 'nf-worker-journal-'));
   dirs.push(root);
   const dir = join(root, 'payments');
@@ -29,8 +37,8 @@ async function start(setup?: (dir: string) => Promise<void>, maxPendingPays?: nu
   }
   const p = realProviders({
     payments: {
-      pubkey: 'ab'.repeat(32) as NostrPubkey,
-      p2pk: `02${'cd'.repeat(32)}` as CashuP2pkPubkey,
+      pubkey: p2pk.slice(2) as NostrPubkey,
+      p2pk,
       mints: ['https://mint.example' as MintUrl],
     },
     dir,
@@ -76,13 +84,17 @@ describe('worker pending-PAY journal', () => {
   });
 
   it('what another account of this app was paid waits in the journal, and is not redeemed with ours', async () => {
-    const set = (key: string, at: string) => ({
+    const current = publicKey();
+    const other = publicKey();
+    const creator = publicKey();
+    const point = publicKey();
+    const set = (lockedTo: CashuP2pkPubkey, at: string) => ({
       mint: 'https://mint.example',
       unit: 'sat',
-      lockedTo: `02${key.repeat(32)}`,
-      proofs: [{ id: '00'.repeat(8), amount: 1, secret: at, C: `02${'11'.repeat(32)}` }],
+      lockedTo,
+      proofs: [{ id: '00'.repeat(8), amount: 1, secret: at, C: point }],
     });
-    const accepted = (key: string, n: number) => ({
+    const accepted = (key: CashuP2pkPubkey, n: number) => ({
       peer: 'ef'.repeat(32),
       stage: 'redeem',
       msg: {
@@ -90,23 +102,27 @@ describe('worker pending-PAY journal', () => {
         range: { core: '12'.repeat(32), fromBlock: n, toBlock: n },
         carryIn: 0,
         seederProofs: set(key, `s${String(n)}`),
-        creatorProofs: set('77', `c${String(n)}`),
+        creatorProofs: set(creator, `c${String(n)}`),
       },
     });
-    const { p, dir } = await start(async (d) => {
-      const lines = [
-        { format: 'nutflix-seeder-pending-journal', v: 1 },
-        { a: accepted('99', 1) },
-        { a: accepted('cd', 2) },
-      ];
-      await writeFile(
-        join(d, 'pending.jsonl'),
-        lines.map((l) => `${JSON.stringify(l)}\n`).join(''),
-        {
-          mode: 0o600,
-        },
-      );
-    }, 2);
+    const { p, dir } = await start(
+      async (d) => {
+        const lines = [
+          { format: 'nutflix-seeder-pending-journal', v: 1 },
+          { a: accepted(other, 1) },
+          { a: accepted(current, 2) },
+        ];
+        await writeFile(
+          join(d, 'pending.jsonl'),
+          lines.map((l) => `${JSON.stringify(l)}\n`).join(''),
+          {
+            mode: 0o600,
+          },
+        );
+      },
+      2,
+      current,
+    );
     expect(p.accepting?.()).toBe(true); // the cap of 2 counts only ours
     await p.seederEngine.flush(); // no host in this test: ours stays too, now as tried
     const held = replayJournal(await readFile(join(dir, 'pending.jsonl'), 'utf8'));

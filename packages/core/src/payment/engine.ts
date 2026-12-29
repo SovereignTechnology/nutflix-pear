@@ -725,8 +725,11 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
     cs.paid.add(range.fromBlock, range.toBlock);
     cs.carry = owed.carryOut;
     st.lastActivity = this.now();
-    this.pending.push({ peer, msg, stage: 'redeem' });
-    this.persist();
+    // Zero-proof PAYs credit blocks but have nothing for a flush to settle.
+    if (all.length > 0) {
+      this.pending.push({ peer, msg, stage: 'redeem' });
+      this.persist();
+    }
     return { kind: 'result', result: { ok: true, credited: amount as Sats, blocks } };
   }
 
@@ -1132,9 +1135,9 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
       // Read back from the host's storage: checked like any untrusted input.
       const stage: unknown = it.stage;
       if (!isPayMessageV5(it.msg) || (stage !== 'redeem' && stage !== 'nutzap')) continue;
-      this.seen.restore(
-        [...it.msg.seederProofs.proofs, ...it.msg.creatorProofs.proofs].map((p) => p.secret),
-      );
+      const proofs = [...it.msg.seederProofs.proofs, ...it.msg.creatorProofs.proofs];
+      if (proofs.length === 0) continue;
+      this.seen.restore(proofs.map((p) => p.secret));
       this.pending.push({
         peer: it.peer,
         msg: it.msg,

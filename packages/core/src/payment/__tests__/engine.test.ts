@@ -1012,6 +1012,42 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
     });
   });
 
+  it('credits a zero-price PAY without leaving work to persist or rebind', async () => {
+    const w = await world();
+    const persistPending = vi.fn();
+    const seeder = new RealPaymentEngine({ ...w.seederDeps, persistPending });
+    const policy = { ...w.policy, satsPerBlock: sats(0) };
+    const msg = {
+      ...w.msg,
+      seederProofs: { ...w.msg.seederProofs, proofs: [] },
+      creatorProofs: { ...w.msg.creatorProofs, proofs: [] },
+    };
+    upload(seeder, NOISE_ID, 4, { core: msg.range.core, policy });
+    expect(await seeder.verify(NOISE_ID, msg, policy)).toEqual({
+      ok: true,
+      credited: 0,
+      blocks: 4,
+    });
+    expect(seeder.rebind(NOISE_ID, VIEWER)).toMatchObject({ paid: 4, outstanding: 0 });
+    expect(seeder.pendingCount()).toBe(0);
+    expect(persistPending).not.toHaveBeenCalled();
+  });
+
+  it('does not restore legacy zero-proof PAYs left on both sides of a rebind', async () => {
+    const w = await world();
+    const seeder = new RealPaymentEngine(w.seederDeps);
+    const msg = {
+      ...w.msg,
+      seederProofs: { ...w.msg.seederProofs, proofs: [] },
+      creatorProofs: { ...w.msg.creatorProofs, proofs: [] },
+    };
+    seeder.restorePending([
+      { peer: NOISE_ID, msg, stage: 'redeem' },
+      { peer: VIEWER, msg, stage: 'redeem' },
+    ]);
+    expect(seeder.pendingCount()).toBe(0);
+  });
+
   /** A flush that has redeemed `msg` of `world` and waits in its nutzap until `finish`. */
   async function flushing(before?: (w: Awaited<ReturnType<typeof world>>) => Promise<void>) {
     const snapshots: (readonly PendingPay[])[] = [];
