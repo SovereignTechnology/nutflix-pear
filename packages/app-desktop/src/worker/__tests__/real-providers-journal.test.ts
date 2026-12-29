@@ -57,7 +57,12 @@ async function start(
 }
 
 /** An accepted PAY of 2 sat for block `n`, as the journal holds it. */
-function accepted(key: CashuP2pkPubkey, n: number, stage: 'redeem' | 'nutzap' = 'redeem') {
+function accepted(
+  key: CashuP2pkPubkey,
+  n: number,
+  stage: 'redeem' | 'nutzap' = 'redeem',
+  creator = publicKey(),
+) {
   const set = (lockedTo: CashuP2pkPubkey, at: string) => ({
     mint: 'https://mint.example',
     unit: 'sat',
@@ -72,7 +77,7 @@ function accepted(key: CashuP2pkPubkey, n: number, stage: 'redeem' | 'nutzap' = 
       range: { core: '12'.repeat(32), fromBlock: n, toBlock: n },
       carryIn: 0,
       seederProofs: set(key, `s${String(n)}`),
-      creatorProofs: set(publicKey(), `c${String(n)}`),
+      creatorProofs: set(creator, `c${String(n)}`),
     },
   };
 }
@@ -134,24 +139,23 @@ describe('worker pending-PAY journal', () => {
     ]);
   });
 
+  const notFound = () => new IpcError('not-found', 'not-found: x');
   it.each([
-    ['the host is gone', () => new HostGoneError(), undefined],
-    [
-      'the host knows no creator for it',
-      () => new IpcError('not-found', 'not-found: x'),
-      undefined,
-    ],
-    ['the host does not answer', () => new IpcError('backend-down', 'backend-down: x'), true],
-  ])('a share that no mint has checked, while %s', async (_name, lost, checked) => {
+    ['the host is gone', () => new HostGoneError(), false, undefined],
+    ['the host is gone, of our own video', () => new HostGoneError(), true, undefined],
+    ['the host knows no creator for it', notFound, false, undefined],
+    ['the host failed, of our own video', notFound, true, true],
+    ['the host gave no answer', () => new IpcError('backend-down', 'backend-down: x'), false, true],
+  ])('a share that no mint has checked, while %s', async (_name, lost, own, checked) => {
     const current = publicKey();
     const { p, dir } = await start(
-      holding(accepted(current, 1, 'nutzap')),
+      holding(accepted(current, 1, 'nutzap', own ? current : publicKey())),
       undefined,
       current,
       lost,
     );
     expect(await p.seederEngine.flush()).toEqual({ swapped: 0, nutzapped: 0, failed: 0 });
-    // Kept as checked only where the nutzap may be out: its creator may have redeemed it by then.
+    // Kept as checked where the nutzap may be out, or our own share redeemed: it may be spent by then.
     const held = replayJournal(await readFile(join(dir, 'pending.jsonl'), 'utf8'));
     expect(held.map((x) => [x.stage, x.creatorChecked])).toEqual([['nutzap', checked]]);
   });

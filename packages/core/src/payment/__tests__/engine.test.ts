@@ -993,22 +993,24 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
   });
 
   it.each([
-    ['is checked again if neither its check nor its nutzap got out', true, 'not-sent', true],
-    ['is not checked again if its nutzap may be out', true, undefined, false],
-    ['is not checked again if the mint had answered', false, 'not-sent', false],
-  ])('F11: a creator set %s, also after a restart', async (_name, mintDown, code, again) => {
+    ['is checked again if neither its check nor its nutzap got out', true, ['not-sent'], true],
+    ['is not checked again if a nutzap of it may be out', true, ['relay-down', 'not-sent'], false],
+    ['is not checked again if the mint had answered', false, ['not-sent'], false],
+  ])('F11: a creator set %s, also after a restart', async (_name, mintDown, failures, again) => {
     const snapshots: (readonly PendingPay[])[] = [];
-    let first = true;
+    let code: string | undefined;
     const w = await world({
       persist: (items) => snapshots.push(items),
       nutzap: () =>
-        first ? Promise.reject(Object.assign(new Error('no nutzap'), { code })) : Promise.resolve(),
+        code === undefined
+          ? Promise.resolve()
+          : Promise.reject(Object.assign(new Error('no nutzap'), { code })),
     });
     const start = (): RealPaymentEngine => {
       const engine = new RealPaymentEngine({
         ...w.seederDeps,
         checkSpent: (set) =>
-          first && mintDown
+          code !== undefined && mintDown
             ? Promise.reject(new Error('mint down'))
             : w.seederWallet.checkSpent(set),
         seen: new SeenSecrets(),
@@ -1016,9 +1018,11 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
       engine.restorePending(snapshots.at(-1) ?? []);
       return engine;
     };
-    expect(await start().flush()).toEqual({ swapped: 12, nutzapped: 0, failed: 0 });
-    expect(snapshots.at(-1)?.map((p) => p.creatorChecked)).toEqual([again ? undefined : true]);
-    first = false;
+    for (code of failures) expect(await start().flush()).toMatchObject({ nutzapped: 0, failed: 0 });
+    expect(snapshots.at(-1)?.map((p) => [p.stage, p.creatorChecked])).toEqual([
+      ['nutzap', again ? undefined : true],
+    ]);
+    code = undefined;
     w.mint.markSpent(w.msg.creatorProofs.proofs);
     const after = start();
     expect(await after.flush()).toEqual({
