@@ -232,6 +232,9 @@ export interface SpendContext {
  */
 export const PENDING_SETTLE_AFTER_S = 600;
 
+/** A mint that cannot say within this time what it signed is not asked about the next entry. */
+const RESTORE_HANGS_MS = 10_000;
+
 export type WalletErrorCode =
   | 'invalid-argument'
   | 'insufficient-funds'
@@ -1656,7 +1659,8 @@ export class Spender {
    *
    * `again`: the entry is the one of an earlier attempt whose answer never came. A refusal is then
    * about this attempt only, and often because the first one ran ("already spent", "outputs already
-   * signed", under whatever code): the entry stays until the mint has been asked, or its wait is over.
+   * signed", under whatever code): the entry stays until the mint has been asked, or its wait is
+   * over. Without an answer this attempt too may still be in flight: the wait begins again.
    */
   private async afterFailure(
     w: CashuTsWallet,
@@ -1669,6 +1673,14 @@ export class Spender {
       await this.drop(op);
       return null;
     }
+    if (again && !isDefinitive(e))
+      await this.ctx.store.commit({
+        mint: op.mint,
+        spent: [],
+        added: [],
+        settle: [op.id],
+        begin: { ...op, created: this.now() },
+      });
     const r = await this.resolveSafe(w, op, true, memo);
     if (r.state === 'collision') throw new CounterCollision();
     return r.state === 'executed' ? r : null;
@@ -1714,8 +1726,16 @@ export class Spender {
     const left: PendingOp[] = [];
     const recovered = new Map<string, number>();
     const ops = this.ctx.store.pending === undefined ? [] : await this.ctx.store.pending(mint);
+    let hangs = false;
     for (const op of ops) {
+      // One timeout, not one for each entry: whoever settles waits for all of them.
+      if (hangs) {
+        left.push(op);
+        continue;
+      }
+      const from = Date.now();
       const r = await this.resolveSafe(w, op, false);
+      hangs = r.state === 'unknown' && Date.now() - from >= RESTORE_HANGS_MS;
       if (r.state === 'executed')
         recovered.set(opKey(op.kind, op.key), proofTotal(r.keep.map(fromCashu)));
       else if (r.state !== 'absent' && r.state !== 'collision') left.push(op);

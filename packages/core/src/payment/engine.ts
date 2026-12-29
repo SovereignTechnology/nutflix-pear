@@ -347,12 +347,24 @@ const SILENT_MINT_MS = 10_000;
 const SILENT_RELAYS_MS = 4_000;
 const RELAYS = 'relays';
 
+const isSpent = (e: unknown): boolean => (e as { code?: unknown } | null)?.code === 'spent';
+
 /** Who gave no answer in this flush. One timeout is enough: they are not called again in it. */
 class Silent {
   private readonly who = new Set<string>();
+  private readonly late = new Set<string>();
 
   has(who: string): boolean {
     return this.who.has(who);
+  }
+
+  /**
+   * No answer, or a late one. A redeem can take long and still end in "spent", as while the mint
+   * does not say what became of an earlier swap. What that answer is about is settled in this
+   * flush, so that the next one gets further; other calls that may take as long wait.
+   */
+  isSlow(who: string): boolean {
+    return this.who.has(who) || this.late.has(who);
   }
 
   /** `call`, which asks `who`: noted as silent when it fails after `afterMs` or later. */
@@ -361,7 +373,7 @@ class Silent {
     try {
       return await call();
     } catch (e) {
-      if (Date.now() - from >= afterMs) this.who.add(who);
+      if (Date.now() - from >= afterMs) (isSpent(e) ? this.late : this.who).add(who);
       throw e;
     }
   }
@@ -906,7 +918,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
     // wallet takes up the swap that it has in its journal for them (ADR 0014).
     for (const [mint, items] of byMint)
       for (const some of inCalls(items, (i) => i.msg.seederProofs.proofs.length)) {
-        if (silent.has(mint)) break;
+        if (silent.isSlow(mint)) break;
         // Record every attempt before making it: a crash mid-swap must restore as "tried" (F31).
         // Only what is sent now: "tried" lets a "spent" PAY pass as our own lost swap.
         const retried = new Set(some.filter((i) => i.redeemTried === true));
@@ -935,7 +947,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
       for (const i of items) out.set(i, 'redeemed');
       return;
     } catch (e) {
-      if ((e as { code?: unknown } | null)?.code !== 'spent') return;
+      if (!isSpent(e)) return;
     }
     // "Spent": which PAY? Spent by a double-spender — or by us, in an earlier attempt whose
     // response was lost (F31)? Only a RETRY can be the latter: a replay of a set we redeemed long
@@ -974,7 +986,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
       // others stay together as far as that goes, for the mint takes its fee for every swap.
       const half = Math.ceil(items.length / 2);
       for (const some of [items.slice(0, half), items.slice(half)]) {
-        if (silent.has(mint)) return;
+        if (silent.isSlow(mint)) return;
         await this.redeemGroup(mint, some, retried, out, silent);
       }
       return;
