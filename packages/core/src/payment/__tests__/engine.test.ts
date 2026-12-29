@@ -1221,6 +1221,128 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
     expect(seeder.isBanned(VIEWER)).toBe(false);
   });
 
+  it('F31: a swap whose answer was lost is not forgotten when the mint refuses to make it again', async () => {
+    const st = { lose: false, restoreDown: false };
+    const w = await world({
+      own: true,
+      check: true,
+      wrap: (inner) => async (args) => {
+        if (st.restoreDown && args.endpoint.endsWith('/v1/restore')) throw new Error('timeout');
+        const answer = await inner(args);
+        if (st.lose && args.endpoint.endsWith('/v1/swap')) throw new Error('timeout');
+        return answer as never;
+      },
+    });
+    st.lose = true;
+    st.restoreDown = true;
+    expect(await w.seeder.flush()).toEqual({ swapped: 0, nutzapped: 0, failed: 0 });
+    st.lose = false; // "already spent" now, and still no word on what it signed
+    expect(await w.seeder.flush()).toEqual({ swapped: 12, nutzapped: 8, failed: 0 });
+    expect(await w.seederWallet.balance(MINT)).toBe(0);
+    st.restoreDown = false;
+    expect(await w.seederWallet.recoverPending()).toEqual({ recovered: 1, left: 0 });
+    expect(await w.seederWallet.balance(MINT)).toBe(12);
+  });
+
+  it('a mint that falls silent while it is asked whose spend it was is asked no more in that flush', async () => {
+    const w = await world();
+    const time = clock();
+    const asked: string[] = [];
+    const spent = Object.assign(new Error('already spent'), { code: 'spent' });
+    const seeder = new RealPaymentEngine({
+      ...w.seederDeps,
+      seen: new SeenSecrets(),
+      redeem: () => {
+        asked.push('redeem');
+        return Promise.reject(spent);
+      },
+      // All but the last PAY.
+      checkSpent: (set) => {
+        asked.push('check');
+        return Promise.resolve(set.proofs.map((p) => !p.secret.endsWith(' 4')));
+      },
+      spentByUs: () => {
+        asked.push('whose');
+        time.pass(30_000);
+        return Promise.reject(new Error('timeout'));
+      },
+    });
+    seeder.restorePending(waiting(w.msg, 5).map((p) => ({ ...p, redeemTried: true })));
+    expect(await seeder.flush()).toEqual({ swapped: 0, nutzapped: 0, failed: 0 });
+    expect(asked).toEqual(['redeem', 'check', 'whose']);
+    expect(seeder.pendingCount()).toBe(5);
+    expect(seeder.isBanned(VIEWER)).toBe(false);
+  });
+
+  it('where nobody says which PAY is spent, the others are redeemed in few swaps, and a mint that refuses is left alone', async () => {
+    const w = await world();
+    const run = async (left: Error) => {
+      const calls: number[] = [];
+      const seeder = new RealPaymentEngine({
+        ...w.seederDeps,
+        seen: new SeenSecrets(),
+        redeem: (set) => {
+          calls.push(set.proofs.length / w.msg.seederProofs.proofs.length);
+          if (set.proofs.some((p) => p.secret.endsWith(' 0')))
+            return Promise.reject(Object.assign(new Error('already spent'), { code: 'spent' }));
+          return left.message === '' ? Promise.resolve(sats(1)) : Promise.reject(left);
+        },
+        checkSpent: () => Promise.reject(new Error('429')),
+        nutzap: () => Promise.resolve(),
+      });
+      seeder.restorePending(waiting(w.msg, 8));
+      await seeder.flush();
+      return { calls, pending: seeder.pendingCount() };
+    };
+    expect(await run(new Error(''))).toEqual({ calls: [8, 4, 2, 1, 1, 2, 4], pending: 0 });
+    expect(await run(new Error('429'))).toEqual({ calls: [8, 4, 2, 1, 1, 2, 4], pending: 7 });
+  });
+
+  it('a set whose nutzap may be out already shares no nutzap with a new one', async () => {
+    const w = await world();
+    const zaps: number[] = [];
+    const seeder = new RealPaymentEngine({
+      ...w.seederDeps,
+      seen: new SeenSecrets(),
+      nutzap: (_set, ctx) => {
+        zaps.push(ctx.pays);
+        return Promise.resolve();
+      },
+    });
+    seeder.restorePending(
+      waiting(w.msg, 5).map((p, at) => ({
+        ...p,
+        stage: 'nutzap' as const,
+        ...(at < 2 ? { creatorChecked: true } : {}),
+      })),
+    );
+    expect(await seeder.flush()).toMatchObject({ nutzapped: 5 * 8 });
+    expect(zaps).toEqual([2, 3]);
+  });
+
+  it('a mint that is slow with the share of our own video does not count as silent relays', async () => {
+    const w = await world();
+    const time = clock();
+    const asked: string[] = [];
+    const seeder = new RealPaymentEngine({
+      ...w.seederDeps,
+      seen: new SeenSecrets(),
+      nutzap: (set) => {
+        const own = set.lockedTo === w.seederDeps.config.ownP2pk;
+        asked.push(own ? 'own' : 'creator');
+        if (!own) return Promise.resolve();
+        time.pass(5_000);
+        return Promise.reject(new Error('the mint refuses'));
+      },
+    });
+    const [mine, other] = waiting(w.msg, 2).map((p) => ({ ...p, stage: 'nutzap' as const }));
+    const creatorProofs = { ...mine!.msg.creatorProofs, lockedTo: w.seederDeps.config.ownP2pk };
+    seeder.restorePending([{ ...mine!, msg: { ...mine!.msg, creatorProofs } }, other!]);
+    expect(await seeder.flush()).toMatchObject({ nutzapped: 8 });
+    expect(asked).toEqual(['own', 'creator']);
+    expect(seeder.pendingCount()).toBe(1);
+  });
+
   it('relays that give no answer are asked once in a flush, and the next begins with the other nutzaps', async () => {
     const w = await world();
     const time = clock();

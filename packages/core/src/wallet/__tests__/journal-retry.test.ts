@@ -50,12 +50,25 @@ const TO = Buffer.from(getPubKeyFromPrivKey(new Uint8Array(32).fill(0x5a))).toSt
  * A transport that retries once after a lost answer, like any retrying transport: the first
  * request to a path in `lose` reaches the mint (it executes) and its answer is lost; the retry is
  * answered 429 by a rate limiter in front of the mint. `restoreDown` keeps NUT-09 unreachable.
+ * A path in `refuse` is answered with that error code and does not reach the mint.
  */
 function retrying(inner: RequestFn) {
-  const st = { lose: new Map<string, number>(), restoreDown: false, rateLimited: 0 };
+  const st = {
+    lose: new Map<string, number>(),
+    refuse: new Map<string, number>(),
+    restoreDown: false,
+    /** No swap reaches the mint, and no answer comes back. */
+    unreachable: false,
+    /** A paid mint quote reads PAID also once it is issued: the answer is from before that. */
+    stalePaid: false,
+    rateLimited: 0,
+  };
   const request: RequestFn = async <T>(args: Parameters<RequestFn>[0]): Promise<T> => {
     const path = new URL(args.endpoint).pathname;
     if (st.restoreDown && path.endsWith('/v1/restore')) throw new NetworkError('connect ETIMEDOUT');
+    if (st.unreachable && path.endsWith('/v1/swap')) throw new NetworkError('connect ETIMEDOUT');
+    const code = st.refuse.get(path);
+    if (code !== undefined) throw new MintOperationError(code, 'refused');
     const left = st.lose.get(path) ?? 0;
     if (left > 0) {
       st.lose.set(path, left - 1);
@@ -63,7 +76,8 @@ function retrying(inner: RequestFn) {
       st.rateLimited++;
       throw new RateLimitError('429 Too Many Requests', 1000); // the retry, answered 429
     }
-    return inner<T>(args);
+    const answer = await inner<T>(args);
+    return st.stalePaid && path.includes('/v1/mint/quote/') ? { ...answer, state: 'PAID' } : answer;
   };
   return { st, request };
 }
@@ -288,5 +302,59 @@ describe('fix round 3: CashuMintConnections’ default sends each request once (
     await wallet.send(3 as Sats, { p2pk: TO, mint: MINT });
     expect(net.st.swapPosts).toBe(1);
     expect(await wallet.balance(MINT)).toBe(61);
+  });
+});
+
+describe('a second attempt with the outputs of the first, whose answer never came', () => {
+  // "Already spent", "pending" and cdk's "duplicate outputs": what a mint says when the first
+  // attempt has run, or still does.
+  for (const code of [11001, 11002, 11008])
+    it(`a receive refused with ${String(code)}: the entry stays, and what the mint signed is recovered`, async () => {
+      const { mint, net, store, wallet } = rig();
+      const set = { mint: MINT, proofs: mint.issue(16) };
+      net.st.lose.set('/v1/swap', 1);
+      net.st.restoreDown = true;
+      await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+      const first = await store.pending(MINT);
+      net.st.refuse.set('/v1/swap', code);
+      await expect(wallet.receive(set)).rejects.toThrow();
+      expect(await store.pending(MINT)).toEqual(first);
+      net.st.restoreDown = false;
+      expect(await wallet.recoverPending()).toEqual({ recovered: 1, left: 0 });
+      expect(await wallet.balance(MINT)).toBe(16);
+    });
+
+  it('a top-up that is refused as "already issued": the same', async () => {
+    const { mint, net, store, wallet } = rig();
+    const q = await wallet.mintQuote(MINT, 16 as Sats);
+    mint.payQuote(q.quoteId);
+    net.st.lose.set('/v1/mint/bolt11', 1);
+    net.st.restoreDown = true;
+    net.st.stalePaid = true;
+    await expect(wallet.pollQuote(q)).rejects.toMatchObject({ code: 'mint-error' });
+    const first = await store.pending(MINT);
+    expect(first).toHaveLength(1);
+    net.st.refuse.set('/v1/mint/bolt11', 20002);
+    await expect(wallet.pollQuote(q)).rejects.toMatchObject({ code: 'mint-error' });
+    expect(await store.pending(MINT)).toEqual(first);
+    net.st.restoreDown = false;
+    expect(await wallet.recoverPending()).toEqual({ recovered: 1, left: 0 });
+    expect(await wallet.balance(MINT)).toBe(16);
+  });
+
+  it('that is refused although the first never ran: the entry goes when its wait is over', async () => {
+    const { clock, mint, net, store, wallet } = rig();
+    const set = { mint: MINT, proofs: mint.issue(16) };
+    net.st.unreachable = true;
+    await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+    net.st.unreachable = false;
+    net.st.refuse.set('/v1/swap', 12002);
+    await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+    expect(await store.pending(MINT)).toHaveLength(1);
+    clock.t += PENDING_SETTLE_AFTER_S;
+    expect(await wallet.recoverPending()).toMatchObject({ left: 0 });
+    expect(await store.pending(MINT)).toEqual([]);
+    net.st.refuse.clear();
+    expect(await wallet.receive(set)).toBe(16);
   });
 });
