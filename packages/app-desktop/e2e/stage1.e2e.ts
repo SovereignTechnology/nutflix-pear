@@ -14,7 +14,9 @@
  * `_blank` link opens nothing); price shown → Play; `currentTime > 1`, `videoWidth > 0`; a seek
  * answered 206 through `nf-media:`; the WalletChip rate > 0; stats for nerds names a seeder, its
  * loopback address only behind the switch (`checkNerdStats`); Watch → Home mini-player;
- * Watch → Watch leaves exactly one open session (main's media-link count is 1).
+ * Watch → Watch leaves exactly one open session (main's media-link count is 1); a link to a wallet,
+ * which main stops and asks about, leaves the page and its video as they were; a reload ends the
+ * old page's session, and the new page plays and gets its live updates.
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
@@ -232,13 +234,14 @@ void describe(
       );
     });
 
-    void it('the WalletChip shows a streaming rate > 0', async () => {
-      await waitFor('a sats/min rate in the header', async () => {
+    const showsRate = (): Promise<void> =>
+      waitFor('a sats/min rate in the header', async () => {
         const t = await page.locator('.nf-shell__header-end').innerText();
         const m = /([\d,]+)\s*sats\/min/.exec(t);
         return m !== null && Number((m[1] ?? '0').replace(/,/g, '')) > 0;
       });
-    });
+
+    void it('the WalletChip shows a streaming rate > 0', showsRate);
 
     // Security review F25: a Markdown _blank link opens nothing by itself — main asks in its
     // trusted prompt window, which shows the link's real host; Cancel leaves everything as it was.
@@ -309,6 +312,52 @@ void describe(
       );
       await waitFor('exactly one media link', async () => (await mediaLinks(app)) === 1);
       assert.equal(await page.locator('aside[aria-label="Mini-player"]').count(), 0);
+    });
+
+    // The Wallet's "Open in wallet": a navigation main stops, so the page stays. It was taken for
+    // gone when the navigation STARTED, and lost its playing video and its live updates.
+    void it('a link to a wallet: main asks, and the video plays on', async () => {
+      const asked = app.waitForEvent('window', { timeout: 20_000 });
+      await page.evaluate(
+        (href) => {
+          const a = document.createElement('a');
+          a.href = href;
+          document.body.append(a);
+          a.click();
+          a.remove();
+        },
+        `lightning:lnbc10n1${'q'.repeat(40)}`,
+      );
+      const prompt = await asked;
+      await prompt.waitForSelector('form', { timeout: 20_000 });
+      await prompt.keyboard.press('Escape').catch(() => undefined);
+      await waitFor('the prompt window closing', () => Promise.resolve(app.windows().length === 1));
+      assert.equal(await externalOpens(app), 0);
+      assert.equal(await mediaLinks(app), 1, 'the open session kept its media link');
+      const at = await page.evaluate(
+        () => document.querySelector<HTMLVideoElement>('.nf-watch video')?.currentTime ?? 0,
+      );
+      await page.waitForFunction(
+        (t) => (document.querySelector<HTMLVideoElement>('.nf-watch video')?.currentTime ?? 0) > t,
+        at + 1,
+        { timeout: 20_000 },
+      );
+    });
+
+    // The other way round. What the new page subscribes to must not be ended with the old page.
+    void it('a reload ends the old page’s session; the new page plays and gets live updates', async () => {
+      await page.reload();
+      await page.waitForSelector('.nf-shell', { timeout: 30_000 });
+      await waitFor('the old session closing', async () => (await mediaLinks(app)) === 0);
+      await page.getByText(A.title, { exact: true }).first().click();
+      await page.locator('button[aria-label^="Play — costs"]').click();
+      await page.waitForFunction(
+        () => (document.querySelector<HTMLVideoElement>('.nf-watch video')?.currentTime ?? 0) > 1,
+        undefined,
+        { timeout: 30_000 },
+      );
+      await showsRate();
+      assert.equal(await mediaLinks(app), 1);
     });
 
     void it('no CSP violation was reported', () => {

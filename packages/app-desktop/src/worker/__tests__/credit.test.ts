@@ -80,6 +80,45 @@ describe('CreditPool (the seeders’ unpaid window, viewer side)', () => {
     expect(p.size).toBe(1);
   });
 
+  it('a block two requests want stays held until both gave it up, or it is settled', async () => {
+    const p = new CreditPool(1);
+    let freed = 0;
+    p.onAvailable(() => freed++);
+    p.tryAcquire(K, 0);
+    await p.acquire(K, 0).promise;
+    expect(p.size).toBe(1);
+    p.release(K, 0);
+    expect(p.holds(K, 0)).toBe(true);
+    expect(freed).toBe(0);
+    const w = p.acquire(K, 1);
+    p.release(K, 0);
+    await w.promise;
+    expect(p.holds(K, 0)).toBe(false);
+    expect(p.holds(K, 1)).toBe(true);
+    expect(freed).toBe(1);
+    p.release(K, 0); // nothing left to give up
+    expect(p.size).toBe(1);
+    // Paid: it is free whoever else asked for it, also for one served from the queue.
+    p.tryAcquire(K, 1);
+    p.settle(K, 1);
+    expect(p.size).toBe(0);
+    p.release(K, 1);
+    expect(p.size).toBe(0);
+  });
+
+  it('two that wait for the same block are served by one unit, a claim each', async () => {
+    const p = new CreditPool(1);
+    p.tryAcquire(K, 9);
+    const both = [p.acquire(K, 0), p.acquire(K, 0)];
+    p.settle(K, 9);
+    await Promise.all(both.map((w) => w.promise));
+    expect(p.size).toBe(1);
+    p.release(K, 0);
+    expect(p.holds(K, 0)).toBe(true);
+    p.release(K, 0);
+    expect(p.size).toBe(0);
+  });
+
   it('keys by core AND index', () => {
     const p = new CreditPool(2);
     p.tryAcquire(K, 1);
