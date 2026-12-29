@@ -148,6 +148,10 @@ function gatedFs(fs: SeederFs): {
     go,
     fs: {
       ...fs,
+      readFile: async (path) => {
+        if (busy.has(path)) await gate;
+        return nodeFs.readFile(path);
+      },
       readRange: async (path, offset, length) => {
         if (busy.has(path)) await gate;
         return nodeFs.readRange!(path, offset, length);
@@ -930,6 +934,29 @@ describe('NfxWatchSession', () => {
     expect(existsSync(first)).toBe(true);
     await read(10);
     await until(() => !existsSync(first), 'its deletion');
+  });
+
+  it('does not delete a file until a keep and the player have read it; it goes later', async () => {
+    const disk = countedFs();
+    const { fs, busy, go } = gatedFs(disk.fs);
+    const { s, read, file } = await fullSpool(fs);
+    const kept = async (i: number): Promise<boolean> => {
+      const sha = basename(file(i));
+      const bytes = await s.spooledFile(sha);
+      return bytes !== null && sha256(bytes) === sha;
+    };
+    busy.add(file(13)).add(file(15));
+    const slow = [read(13), kept(15)];
+    busy.delete(file(13));
+    expect(await kept(13)).toBe(true); // The player still reads it.
+    expect(await read(3)).toBe(true);
+    await until(() => existsSync(file(5)), 'the third write');
+    expect(disk.deleted).toEqual([14, 12, 11].map(file));
+    go();
+    expect(await Promise.all(slow)).toEqual([true, true]);
+    for (const i of [4, 5]) expect(await read(i)).toBe(true);
+    await until(() => existsSync(file(7)), 'the fifth write');
+    expect(disk.deleted).toEqual([14, 12, 11, 15, 13].map(file));
   });
 
   it('wireRenditions: highest bandwidth first; what the wire cannot carry is left out', () => {
