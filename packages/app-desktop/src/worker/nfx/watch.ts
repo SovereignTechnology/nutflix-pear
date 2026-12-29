@@ -679,20 +679,20 @@ export class NfxWatchSession {
       const i = first < from && (last < to || from - first >= last - to) ? first++ : last--;
       const sha = segments[i]?.sha256;
       if (sha === undefined || this.segments[i] !== 'ready') continue;
-      if (!near.has(sha) && !this.reading.has(sha)) this.drop(sha);
+      if (near.has(sha) || this.reading.has(sha)) continue;
+      this.drop(sha);
+      // No other segment is ready by this file: it says when it starts, and no two start together.
+      this.segments[i] = 'pending';
     }
   }
 
-  /** Deletes a segment's file: every segment that is this file is to be fetched again. */
+  /** Deletes a segment's file. */
   private drop(sha: string): void {
     const size = this.written.get(sha);
     if (size === undefined) return;
     this.written.delete(sha);
     this.spooled.delete(sha);
     this.leavingBytes += size;
-    this.plan?.segments.forEach((s, i) => {
-      if (s.sha256 === sha && this.segments[i] === 'ready') this.segments[i] = 'pending';
-    });
     const ended = (freed: number): void => {
       this.spoolBytes -= freed;
       this.leavingBytes -= size;
