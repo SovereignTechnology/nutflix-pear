@@ -953,7 +953,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
     const proofs = items.flatMap((i) => i.msg.seederProofs.proofs);
     try {
       await silent.ask(mint, SILENT_MINT_MS, () => redeem({ mint, proofs }));
-      for (const i of items) out.set(i, 'redeemed');
+      this.redeemed(items, out);
       return;
     } catch (e) {
       if (!isSpent(e)) return;
@@ -1016,11 +1016,27 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
         await silent.ask(mint, SILENT_MINT_MS, () =>
           redeem({ mint, proofs: clean.flatMap((i) => i.msg.seederProofs.proofs) }),
         );
-        for (const i of clean) out.set(i, 'redeemed');
+        this.redeemed(clean, out);
       } catch {
         // Next flush.
       }
     }
+  }
+
+  /**
+   * `items` are redeemed. Saved at once, for the next call may take long: after a crash the mint
+   * would call them spent, and not every mint says by whom.
+   */
+  private redeemed(
+    items: readonly Pending[],
+    out: Map<Pending, 'redeemed' | 'retry' | 'double-spend'>,
+  ): void {
+    for (const i of items) {
+      out.set(i, 'redeemed');
+      i.stage = 'nutzap';
+      if (i.msg.creatorProofs.proofs.length === 0) this.inHand.delete(i);
+    }
+    this.persist();
   }
 
   /**
@@ -1107,6 +1123,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
         );
         nutzapped += sum(proofs);
         for (const i of send) this.inHand.delete(i);
+        this.persist(); // the next call may take long
       } catch (e) {
         if (isNotSent(e) && unanswered.length > 0) {
           for (const i of unanswered) i.creatorChecked = false;
