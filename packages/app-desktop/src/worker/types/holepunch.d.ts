@@ -43,17 +43,26 @@ declare module 'hypercore' {
     readonly keepAlive?: number | false;
   }
 
+  /**
+   * The open requests of one caller. Handed to `get`, hypercore keeps the caller's requests in it
+   * (instead of the session's own list) and `clearRequests` ends just those.
+   */
+  export type HypercoreRequests = unknown[];
+
   export interface HypercoreGetOptions {
     readonly wait?: boolean;
     readonly timeout?: number;
+    readonly activeRequests?: HypercoreRequests;
+    /** Called when the block is not local, right before it is asked for; a throw rejects the get. */
+    readonly onwait?: (index: number) => void;
   }
 
   /** `lib/download.js`: a background range request. */
   export interface HypercoreDownload {
     ready(): Promise<void>;
-    /** Resolves when every block of the range is local; rejects if the range is destroyed. */
+    /** Resolves when every block of the range is local, or once the range is destroyed. */
     done(): Promise<void>;
-    /** Detaches the request (hypercore cancels in-flight block requests on the wire). */
+    /** Nothing more is asked for; blocks of it already asked for still arrive. */
     destroy(): void;
   }
 
@@ -80,6 +89,11 @@ declare module 'hypercore' {
     close(): Promise<void>;
     has(index: number): Promise<boolean>;
     get(index: number, opts?: HypercoreGetOptions): Promise<Uint8Array | null>;
+    /**
+     * Ends the requests in `requests`: their `get`s reject. A block nobody else waits for is
+     * dropped, and cancelled on the wire if it was asked for.
+     */
+    clearRequests(requests: HypercoreRequests, error?: Error | null): void;
     /** Byte offset → `[block index, offset inside the block]`, `null` when unknown. */
     seek(bytes: number, opts?: HypercoreGetOptions): Promise<[number, number] | null>;
     download(range?: { readonly start?: number; readonly end?: number }): HypercoreDownload;

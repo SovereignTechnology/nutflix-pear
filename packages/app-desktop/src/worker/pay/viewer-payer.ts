@@ -422,6 +422,16 @@ export class ViewerPayer {
     }
   }
 
+  /** Blocks of `range` a seeder was asked for and may still deliver (`OnePeerRouter.expected`). */
+  expected(range: BlockRange, quietMs: number): ReadonlySet<number> {
+    return this.seeders.router.expected(range.core, range, quietMs);
+  }
+
+  /** Give up `blocks` of `core`, which nobody reads any more (`OnePeerRouter.abandon`). */
+  abandon(core: CoreKeyHex, blocks: ReadonlySet<number>, release: () => void): void {
+    this.seeders.router.abandon(core, blocks, release);
+  }
+
   /** Nothing of `range` (of any core without one) owed, and nothing of it in flight. */
   private settled(range?: BlockRange): boolean {
     return (
