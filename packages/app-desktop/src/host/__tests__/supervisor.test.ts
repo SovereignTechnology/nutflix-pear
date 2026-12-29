@@ -283,7 +283,9 @@ describe('WorkerSupervisor', () => {
     await eventually(() => sup.state === 'failed', 'failed');
     clock.advance(60_000);
     expect(spawner.spawned).toHaveLength(4);
-    expect(await codeOf(sup.request('seeder.status', {}))).toBe('backend-down');
+    await expect(sup.request('seeder.status', {})).rejects.toThrow(
+      'backend-down: the media worker is down (it kept crashing)',
+    );
     expect(states.at(-1)).toBe('failed');
   });
 
@@ -375,7 +377,7 @@ describe('WorkerSupervisor', () => {
     sup.stop();
   });
 
-  it('an init that fails the guard (a dev fence) is a configuration error: failed, no crash loop', () => {
+  it('an init that fails the guard (a dev fence) is a configuration error: failed, no crash loop', async () => {
     const spawner = fakeSpawner();
     const clock = new ManualClock();
     const sup = new WorkerSupervisor({
@@ -398,6 +400,10 @@ describe('WorkerSupervisor', () => {
     expect(spawner.spawned).toHaveLength(1);
     expect(spawner.spawned[0]!.received).toEqual([]);
     expect(spawner.spawned[0]!.destroyed).toBe(true);
+    // It never ran, so nothing says that it crashed.
+    await expect(sup.request('seeder.status', {})).rejects.toThrow(
+      'backend-down: the media worker is down (its start settings were refused)',
+    );
   });
 
   it('stop() fails everything outstanding and never restarts', async () => {

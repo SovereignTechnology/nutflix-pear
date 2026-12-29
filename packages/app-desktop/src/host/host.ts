@@ -464,8 +464,7 @@ export async function createHost(o: HostOptions): Promise<Host> {
         const run = async (): Promise<void> => {
           await change();
           switching.set(flow.money()?.wallet, unavailableReason(flow.moneyError()));
-          if ((flow.money()?.mints.length ?? 1) === 0)
-            log.warn('the wallet lists no mints: payments stay off until one is added in Settings');
+          if (flow.money()?.payments().mints.length === 0) log.warn(NO_STREAMING_MINT);
           // Round 4: the new plane's identity finishes its open top-ups (an unlock, a swap).
           void late.autoTopUp?.resume();
         };
@@ -549,10 +548,7 @@ export async function createHost(o: HostOptions): Promise<Host> {
       fixedMoneyError = reason;
       log.error('the wallet could not be opened: payments stay unavailable', { reason });
     }
-  if (fixedMoney?.mints.length === 0)
-    log.warn(
-      'the wallet lists no mints: streaming payments stay off until one is added in Settings',
-    );
+  if (fixedMoney?.payments().mints.length === 0) log.warn(NO_STREAMING_MINT);
   const money = (): MoneyPlane | undefined => signerFlow?.money() ?? fixedMoney;
   const walletProvider: WalletProvider =
     signerFlow !== undefined
@@ -736,9 +732,13 @@ export async function createHost(o: HostOptions): Promise<Host> {
   return host;
 }
 
-/** `WorkerInit.payments` for a money plane with at least one mint (public values only). */
+const NO_STREAMING_MINT =
+  'no mint for streaming payments: they stay off until one is added in Settings and the app is restarted';
+
+/** `WorkerInit.payments` for a money plane with a mint to pay at (public values only). */
 function paymentsInit(m: MoneyPlane | undefined): Pick<WorkerInit, 'payments'> {
-  return m === undefined || m.mints.length === 0 ? {} : { payments: m.payments() };
+  const payments = m?.payments();
+  return payments === undefined || payments.mints.length === 0 ? {} : { payments };
 }
 
 /** The secret a prompt answer carries, to wipe when nobody asked. */

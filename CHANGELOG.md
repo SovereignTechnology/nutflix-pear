@@ -80,6 +80,12 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   only the private liked list cannot be read; an unlike, or a dislike in its place, then says
   that it is not done.
 - **A subscription kept private stays private** when another channel is added or removed.
+- **A wallet with an `http://` mint, or with more than 16 mints, no longer stops all playback.**
+  Other apps can add mints to your wallet, and with one of these the app's video part did not start,
+  not even for free videos. It now uses the mints it can, those in Settings first, and the others
+  stay in the wallet. When your sats are only at a mint it leaves out, it says so before a video
+  opens; it used to stop after the first seconds. The same for a mint added in Settings since the
+  app started: it is used after a restart, and until then no top-up goes there.
 
 ### Security
 
@@ -93,6 +99,10 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   app's own DHT node and on the paid swarm's when free videos use it. The iroh helper already gave
   out none. The cost: two apps on one machine, or two machines behind a router without NAT
   loopback, may not reach each other over HyperDHT, and use another source.
+- **A withdrawal names the invoice it pays.** The app's own question showed the amount and the mint
+  only, so a script smuggled into the page could have had you confirm another invoice of the same
+  amount. It now shows the start and the end of the invoice, and pays that one or none.
+- **A higher disk limit for videos is asked first,** with the old and the new number.
 
 ### CI
 

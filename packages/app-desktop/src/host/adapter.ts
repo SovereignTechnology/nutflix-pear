@@ -1313,7 +1313,13 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
   private async checkBalance(video: VideoManifest): Promise<void> {
     if (this.o.wallet.kind === 'unavailable')
       fail('payments-unavailable', 'no wallet in Stage 1 (run with --dev-mocks for fake sats)');
-    const mints = video.price.mints;
+    // Only the mints the media worker pays at (`streamingMints`). Sats at any other would let the
+    // play open, only to stop unpaid after its first blocks, and a top-up there would help nobody.
+    const payable = this.o.money?.()?.payments().mints;
+    const mints =
+      payable === undefined
+        ? video.price.mints
+        : video.price.mints.filter((m) => payable.includes(m));
     let balances = await Promise.all(mints.map((m) => this.wallet.balance(m)));
     const top = this.o.wallet.kind === 'real' ? this.o.autoTopUp : undefined;
     if (top !== undefined && mints.length > 0) {
@@ -1337,8 +1343,20 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
         });
       }
     }
-    if (mints.length === 0 || balances.every((b) => b <= 0))
-      fail('no-balance', `no balance at ${mints[0] ?? 'any accepted mint'}`);
+    if (balances.some((b) => b > 0)) return;
+    // The worker learns its mints when it starts: one added in Settings since then is not among
+    // them, and one the wallet alone lists may be left out for good.
+    const listed = this.o.settings.get().defaultMints;
+    for (const m of video.price.mints)
+      if (!mints.includes(m) && (listed.includes(m) || (await this.wallet.balance(m)) > 0))
+        fail(
+          'payments-unavailable',
+          listed.includes(m)
+            ? `this app pays at ${m} once it is restarted: the mint was added since it started`
+            : `this app cannot stream payments at ${m}, where the wallet holds sats: ` +
+                'add that mint in Settings, then restart the app',
+        );
+    fail('no-balance', `no balance at ${video.price.mints[0] ?? 'any accepted mint'}`);
   }
 
   /** `wallet.history` as the screens see it: an auto top-up's funding melt says "top-up". */

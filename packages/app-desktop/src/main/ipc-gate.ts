@@ -18,6 +18,11 @@
  *      `studio.upload` and `studio.probe`, naming the file the token resolved to (security
  *      review F7/F8); and `desktop.signer.signOut` (ADR 0013).
  *
+ * `wallet.melt` names only a quote, and a quote names no invoice. So main writes down which invoice
+ * each quote was made for as the host answers `wallet.meltQuote`, asks about that one, and sends
+ * the host the quote as it was then: a page cannot have the user confirm one invoice and pay
+ * another. A quote main did not see made is refused (`not-found`) unasked.
+ *
  * Settings changes (`updateSettings`, `seeder.setEnabled`) take one TURN at a time, across every
  * webContents (2026-12 review): each is judged against the host's settings as they are at its
  * turn — read then, through the host, never a copy an earlier reply left — so a change still in
@@ -48,7 +53,7 @@ import type {
   WireError,
 } from '../ipc/protocol.js';
 import { CHANNEL, EXCLUDED_METHODS, IPC_V, LIMITS } from '../ipc/protocol.js';
-import { isCallMsg, isGrantFileMsg, isMsgId, isSubMsg } from '../ipc/guards.js';
+import { isCallMsg, isGrantFileMsg, isMeltQuote, isMsgId, isSubMsg } from '../ipc/guards.js';
 import { wireError } from '../ipc/errors.js';
 import type { FileTokenRegistry } from './file-tokens.js';
 import type { Logger } from './log.js';
@@ -59,6 +64,16 @@ import { isAppUrl } from './schemes.js';
 
 /** Grants in flight per webContents (each costs an `lstat`). */
 export const GRANTS_INFLIGHT_PER_WC = 4;
+
+/** Melt quotes remembered at once; the oldest is forgotten first. */
+export const MAX_MELT_QUOTES = 256;
+
+type MeltQuoteValue = MethodTable['wallet.meltQuote'][1];
+
+/** Quote ids are each mint's own, so a quote is known by both. */
+function quoteKey(q: MeltQuoteValue): string {
+  return JSON.stringify([q.mint, q.quoteId]);
+}
 
 export interface GateFrame {
   readonly url: string;
@@ -160,6 +175,14 @@ export class IpcGate {
   >();
   /** Settings changes posted, still unanswered past `SETTINGS_ANSWER_MS`, by own id. */
   private readonly overdue = new Set<number>();
+  /**
+   * Which invoice each melt quote pays (see the module comment), oldest first. It outlives the page
+   * that asked: a quote made before a reload can still be paid after it.
+   */
+  private readonly meltQuotes = new Map<
+    string,
+    { readonly quote: MeltQuoteValue; readonly invoice: string }
+  >();
 
   constructor(private readonly deps: IpcGateDeps) {
     this.log = deps.log ?? silentLogger;
@@ -376,6 +399,7 @@ export class IpcGate {
         return;
       }
     }
+    let call = msg;
     let question: ConfirmRequest | undefined;
     // F7, widened (2026-12): a probe runs ffprobe on the file — as with an upload, main asks
     // first, naming the file main resolved from the token.
@@ -385,7 +409,17 @@ export class IpcGate {
         method: msg.method,
         file: { name: file.name, size: file.size },
       };
-    else if (isMoneyMethod(msg.method))
+    else if (msg.method === 'wallet.melt') {
+      const known = this.meltQuotes.get(quoteKey(msg.args[0]));
+      if (known === undefined) {
+        this.log('warn', 'gate.refused', { code: 'not-found' });
+        const error = wireError('not-found', 'this quote is not known any more: ask for a new one');
+        this.settle(st, msg.id, fail(msg.id, error));
+        return;
+      }
+      call = { ...msg, args: [known.quote] };
+      question = { wc: st.wc.id, method: msg.method, args: call.args, invoice: known.invoice };
+    } else if (isMoneyMethod(msg.method))
       question = { wc: st.wc.id, method: msg.method, args: msg.args } as MoneyRequest;
     else if (msg.method === 'desktop.signer.signOut')
       question = { wc: st.wc.id, method: 'desktop.signer.signOut' };
@@ -397,12 +431,25 @@ export class IpcGate {
       }
     }
     if (!st.calls.has(msg.id)) return; // the page went away meanwhile
-    const r = await this.postOwn(st.wc.id, msg, file).answer;
+    const r = await this.postOwn(st.wc.id, call, file).answer;
+    if (msg.method === 'wallet.meltQuote' && r?.ok === true) this.rememberQuote(msg.args, r.result);
     this.settle(
       st,
       msg.id,
       r ?? fail(msg.id, wireError('backend-down', 'the app backend is not running')),
     );
+  }
+
+  /** The host made a melt quote for `invoice` at `mint`: what `wallet.melt` may pay later. */
+  private rememberQuote([mint, invoice]: MethodTable['wallet.meltQuote'][0], quote: unknown): void {
+    if (!isMeltQuote(quote) || quote.mint !== mint) return;
+    const key = quoteKey(quote);
+    this.meltQuotes.delete(key);
+    this.meltQuotes.set(key, { quote, invoice });
+    for (const oldest of this.meltQuotes.keys()) {
+      if (this.meltQuotes.size <= MAX_MELT_QUOTES) break;
+      this.meltQuotes.delete(oldest);
+    }
   }
 
   /** Runs `f` in the settings turn: after every settings step queued before it has ended. */

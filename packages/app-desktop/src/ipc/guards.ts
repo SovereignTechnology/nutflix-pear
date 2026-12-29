@@ -488,7 +488,7 @@ const isMintQuote: Guard<MintQuote> = obj({
   state: oneOf(['UNPAID', 'PAID', 'ISSUED'] as const),
 });
 
-const isMeltQuote: Guard<MeltQuote> = obj({
+export const isMeltQuote: Guard<MeltQuote> = obj({
   mint: isMintUrl,
   quoteId: isLabel,
   amount: isSats,

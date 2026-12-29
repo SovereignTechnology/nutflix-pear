@@ -3,11 +3,14 @@
  * a native dialog, outside the renderer's reach — before relaying a call that
  *
  *   - moves sats out: `wallet.melt`, `seeder.melt`, `nutzap` (`MONEY_METHODS`; a nutzap is also
- *     capped at `MAX_NUTZAP_SATS` — a compromised renderer does not get to ask for absurd amounts);
+ *     capped at `MAX_NUTZAP_SATS` — a compromised renderer does not get to ask for absurd amounts).
+ *     A withdrawal names the invoice it pays: a melt quote carries none, so the IPC gate remembers
+ *     which invoice each was made for;
  *   - widens where money may go: an `updateSettings` patch that adds trusted mints, turns an
  *     auto top-up on (F4/F8), raises the amount a paid play may cost without asking
  *     (`confirmPlayAboveSats`, contracts v22), enables seeding (the paid seeder, or free videos
- *     over NFX), changes the relays the app talks to, or has NFX reach a server it did not; and
+ *     over NFX), raises the disk space videos may take, changes the relays the app talks to, or
+ *     has NFX reach a server it did not; and
  *     `seeder.setEnabled(true)`, the other way to switch seeding on. Each is judged against the
  *     host's CURRENT settings,
  *     which the IPC gate reads under its settings turn (`ipc-gate.ts`); settings it could not
@@ -43,7 +46,16 @@ export function isMoneyMethod(m: Method): m is MoneyMethod {
 }
 
 export type MoneyRequest = {
-  [M in MoneyMethod]: { readonly wc: number; readonly method: M; readonly args: MethodTable[M][0] };
+  [M in MoneyMethod]: {
+    readonly wc: number;
+    readonly method: M;
+    readonly args: MethodTable[M][0];
+  } & (M extends 'wallet.melt'
+    ? {
+        /** The invoice the quote was made for, as main saw it (`IpcGate`), never from the page. */
+        readonly invoice: string;
+      }
+    : unknown);
 }[MoneyMethod];
 
 type SettingsPatch = MethodTable['updateSettings'][0][0];
@@ -155,6 +167,16 @@ export function bolt11AmountSats(invoice: string): number | null {
   return msat / 1000;
 }
 
+/**
+ * How a question names the invoice it pays. The page can be made to ask for another invoice than
+ * the one the user gave it, of the same amount, so its start and its end are shown to compare.
+ */
+function invoiceLines(bolt11: string): string {
+  const s = clip(bolt11, Number.POSITIVE_INFINITY);
+  const ends = s.length > 40 ? `${s.slice(0, 24)} … ${s.slice(-12)}` : s;
+  return `Invoice: ${ends}\nCompare it with the invoice you were given: both ends must match.`;
+}
+
 /** What to ask before a money call — or why to refuse without asking. */
 export function describeMoneyCall(req: MoneyRequest): GateDecision {
   switch (req.method) {
@@ -165,7 +187,7 @@ export function describeMoneyCall(req: MoneyRequest): GateDecision {
         prompt: {
           title: 'Pay a Lightning invoice',
           message: `Pay ${sats(q.amount)} from your wallet?`,
-          detail: `Mint: ${host(q.mint)}\nUp to ${sats(q.feeReserve)} more may go to Lightning fees (unused fees come back).\nThe mint's own quote is checked before anything is paid.`,
+          detail: `${invoiceLines(req.invoice)}\nMint: ${host(q.mint)}\nUp to ${sats(q.feeReserve)} more may go to Lightning fees (unused fees come back).\nThe mint's own quote is checked before anything is paid.`,
           confirmLabel: `Pay ${sats(q.amount)}`,
         },
       };
@@ -180,7 +202,7 @@ export function describeMoneyCall(req: MoneyRequest): GateDecision {
         prompt: {
           title: 'Withdraw seeding earnings',
           message: `Pay ${sats(amount)} of your seeding earnings to this invoice?`,
-          detail: `Mint: ${host(mint)}\nInvoice: ${clip(bolt11, 24)}…${bolt11.slice(-8)}`,
+          detail: `${invoiceLines(bolt11)}\nMint: ${host(mint)}`,
           confirmLabel: `Pay ${sats(amount)}`,
         },
       };
@@ -289,13 +311,13 @@ function describeNfxPatch(
 /**
  * What to ask before a settings patch. Only the parts that widen exposure are asked about:
  * mints ADDED to the trusted list, an auto top-up switched on or changed, seeding switched ON
- * (the paid seeder, or free videos over NFX), any change to the relay set (they all see the IP
- * and the read/write filters) and servers NFX would START to reach (`describeNfxPatch`). Removing
- * mints or NFX servers, turning top-ups or seeding off and every other setting pass without a
- * question.
+ * (the paid seeder, or free videos over NFX), the disk limit for videos RAISED, any change to the
+ * relay set (they all see the IP and the read/write filters) and servers NFX would START to reach
+ * (`describeNfxPatch`). Removing mints or NFX servers, turning top-ups or seeding off, lowering
+ * the disk limit and every other setting pass without a question.
  * `known` is the host's current settings; `undefined` (they could not be read) is never taken
- * for an empty baseline: any seeding switch-on, relay set, NFX server, mint list or top-up is
- * asked about.
+ * for an empty baseline: any seeding switch-on, disk limit, relay set, NFX server, mint list or
+ * top-up is asked about.
  */
 export function describeSettingsPatch(
   patch: SettingsPatch,
@@ -308,6 +330,18 @@ export function describeSettingsPatch(
   if (patch.seeding?.enabled === true && known?.seeding.enabled !== true) {
     lines.push(SEEDING_LINE);
     facts.push(['seeding', true]);
+  }
+  // The limit covers what the paid seeder and the kept free videos store, so it counts with
+  // seeding off too. Unread settings count as 0, the lowest.
+  const cap = patch.seeding?.diskCapBytes;
+  if (cap !== undefined) {
+    const was = known?.seeding.diskCapBytes ?? 0;
+    if (cap > was) {
+      facts.push(['disk for videos', [cap, was]]);
+      lines.push(
+        `Let videos take up to ${bytes(cap)} of this device's disk (${known === undefined ? 'the current limit could not be read' : `now ${bytes(was)}`}).`,
+      );
+    }
   }
   if (patch.nfx !== undefined) lines.push(...describeNfxPatch(patch.nfx, known, facts));
   if (patch.relays !== undefined) {
@@ -405,7 +439,8 @@ export function describeSettingsPatch(
 
 /**
  * 2026-12 review: `seeder.setEnabled` is the other way to switch seeding on — the same question
- * as an `updateSettings` patch that does it; switching it off is never asked.
+ * as an `updateSettings` patch that does it; switching it off is never asked. It leaves the disk
+ * limit alone, so with unread settings the limit given here is 0, which asks nothing about it.
  */
 export function describeSeedingSwitch(on: boolean, known: SettingsValue | undefined): GateDecision {
   if (!on || known?.seeding.enabled === true) return ALLOW;
