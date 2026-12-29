@@ -1,10 +1,13 @@
 # NFX test vectors
 
-Byte-for-byte copies of fifteen files from the NFX suite's `spec/test-vectors/`, at nfx commit
-`2119bea77083e730146fc0cae076c8b6ff976c03` (SovereignTechnology/nutflix, formerly nfx, `main`: the
-merge of PR #129, which adds hyperdht `renditions` to `beacon-hyperdht.json`; the other fourteen are
-unchanged since `b5fe5e4`, the merge of PR #81). They are the golden fixtures `packages/core/src/nfx/` is written against (NFX-11 §4:
-the wire is pinned by its fixtures, not by a library version).
+Byte-for-byte copies of fifteen files from the NFX suite's `spec/test-vectors/`
+(SovereignTechnology/nutflix, formerly nfx, `main`). `hashlist.json` and `hashlist-invalid.json` are
+from commit `f9f80675d3d80d2d21e042900552ea0b0d3588ec`, the merge of PR #187, which writes down
+how a playlist may be written (NFX-05 §3.1). The other thirteen are from
+`2119bea77083e730146fc0cae076c8b6ff976c03`, the merge of PR #129, which adds hyperdht `renditions`
+to `beacon-hyperdht.json`; twelve of them are unchanged since `b5fe5e4`, the merge of PR #81. They
+are the golden fixtures `packages/core/src/nfx/` is written against (NFX-11 §4: the wire is pinned
+by its fixtures, not by a library version).
 
 | File                                                     | What it pins                                     |
 | -------------------------------------------------------- | ------------------------------------------------ |
@@ -28,7 +31,7 @@ signed fixtures can be reproduced. They sign nothing real.
 ## Refreshing
 
 Copy the files again from an nfx checkout at the new commit (`git show <commit>:spec/test-vectors/<file>`),
-regenerate `SHA256SUMS` with `sha256sum -- *.json | sort -k2` under the two comment lines, name
+regenerate `SHA256SUMS` with `sha256sum -- *.json | sort -k2` under the comment lines, name
 the commit here and in `SHA256SUMS`, and review the diff: a changed vector is a changed wire.
 
 ## Licence
