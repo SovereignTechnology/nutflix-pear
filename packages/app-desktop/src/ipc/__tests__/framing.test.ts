@@ -195,6 +195,16 @@ describe('framing', () => {
     expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
   });
 
+  it('puts a large frame together from one-byte pieces without going over them again', () => {
+    const msg = { s: 'x'.repeat(512 * 1024) };
+    const pieces = Array.from(encodeFrame(msg), (b) => Uint8Array.of(b));
+    const start = performance.now();
+    const got = decodeAll(pieces);
+    // A fraction of a second in one pass; about a minute when each piece moves the ones after it.
+    expect(performance.now() - start).toBeLessThan(10_000);
+    expect(got).toEqual([msg]);
+  }, 180_000);
+
   it('property: random garbage never escapes as anything but FramingError', () => {
     fc.assert(
       fc.property(fc.array(fc.uint8Array({ maxLength: 32 }), { maxLength: 8 }), (chunks) => {
