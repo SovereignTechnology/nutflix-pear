@@ -294,5 +294,5 @@ Decisions 3 and 6 did not look at an attempt that repeats an earlier one whose a
   (`PendingOp.resent`) before the request goes out, because the app may stop while the mint still
   works on it. A mint error code takes it back: that request is not in flight any more, and an entry
   that the mint always refuses has to go at some time. `created` stays the time of the first attempt.
-- **A mint that hangs is asked once in a settle.** When it has not said for 10 s what it signed, the
-  entries that are left stay as they are until the next settle.
+- **A mint that hangs is asked once in a settle.** After 10 s of waiting in vain for what it signed,
+  the entries that are left stay as they are until the next settle.

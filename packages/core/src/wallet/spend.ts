@@ -232,7 +232,7 @@ export interface SpendContext {
  */
 export const PENDING_SETTLE_AFTER_S = 600;
 
-/** A mint that has not said within this time what it signed is not asked about the next entry. */
+/** A mint that was waited for this long in vain, in one settle, is not asked about more entries. */
 const RESTORE_HANGS_MS = 10_000;
 
 export type WalletErrorCode =
@@ -1740,16 +1740,16 @@ export class Spender {
     const left: PendingOp[] = [];
     const recovered = new Map<string, number>();
     const ops = this.ctx.store.pending === undefined ? [] : await this.ctx.store.pending(mint);
-    const from = Date.now();
-    let hangs = false;
+    let waited = 0;
     for (const op of ops) {
       // One timeout, not one for each entry: whoever settles waits for all of them.
-      if (hangs) {
+      if (waited >= RESTORE_HANGS_MS) {
         left.push(op);
         continue;
       }
+      const from = Date.now();
       const r = await this.resolveSafe(w, op, false);
-      hangs = r.state === 'unknown' && Date.now() - from >= RESTORE_HANGS_MS;
+      if (r.state === 'unknown') waited += Date.now() - from;
       if (r.state === 'executed')
         recovered.set(opKey(op.kind, op.key), proofTotal(r.keep.map(fromCashu)));
       else if (r.state !== 'absent' && r.state !== 'collision') left.push(op);

@@ -662,8 +662,9 @@ export class CashuWallet implements Wallet {
    * When the journal next needs a settle (issue #8 review: held inputs must come back without a
    * restart). `count`: operations journaled; `next`: the earliest time one that is still young can
    * be decided (`created + PENDING_SETTLE_AFTER_S`), `null` when none is; `overdue`: how many are
-   * past that already — a melt the mint still reports PENDING, or a mint that could not be asked —
-   * and are retried. `SettleLoop` (`settle-loop.ts`) plans `recoverPending` from this. Reads the
+   * past that already — a melt the mint still reports PENDING, a mint that could not be asked, or a
+   * request that went out again later — and are retried. The last kind counts for `next` too, with
+   * the time of its last attempt (`PendingOp.resent`). `SettleLoop` (`settle-loop.ts`) plans `recoverPending` from this. Reads the
    * store only; never asks a mint.
    */
   async settleSchedule(): Promise<{
@@ -680,9 +681,12 @@ export class CashuWallet implements Wallet {
     for (const mint of await store.mints())
       for (const op of await store.pending(mint)) {
         count++;
-        const at = op.created + PENDING_SETTLE_AFTER_S;
-        if (at <= now) overdue++;
-        else if (next === null || at < next) next = at;
+        let at = op.created + PENDING_SETTLE_AFTER_S;
+        if (at <= now) {
+          overdue++;
+          at = (op.resent ?? op.created) + PENDING_SETTLE_AFTER_S;
+        }
+        if (at > now && (next === null || at < next)) next = at;
       }
     return { count, overdue, next: next === null ? null : (next as UnixSeconds) };
   }
