@@ -8,6 +8,7 @@ import type { FileEntry, HashList } from '../hashlist.js';
 import {
   MAX_PLAYLIST_BYTES,
   MAX_PLAYLIST_SEGMENTS,
+  checkFile,
   heldEntryCount,
   renditionMembers,
 } from '../hashlist.js';
@@ -87,6 +88,21 @@ describe('renditionMembers', () => {
     const body = `#EXT-X-MAP:URI="${I}.mp4"\n${`${sha(n - 1)}.m4s\n`.repeat(n)}`;
     const r = renditionMembers(long, playlist(body));
     expect(r.ok && r.value.segments).toHaveLength(n);
+  });
+
+  it('goes through a list once, however many playlists are checked against it', () => {
+    let reads = 0;
+    const counted: HashList = {
+      ...list,
+      get files() {
+        reads++;
+        return list.files;
+      },
+    };
+    for (let i = 0; i < 100; i++)
+      expect(checkFile(counted, 'playlist', playlist(`# ${String(i)}\n${good}`)).ok).toBe(true);
+    expect(renditionMembers(counted, playlist(good)).ok).toBe(true);
+    expect(reads).toBe(1);
   });
 
   it('a hash that is listed twice is its first entry', () => {

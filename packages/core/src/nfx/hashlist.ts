@@ -125,10 +125,25 @@ export function renderHashList(list: HashList): Uint8Array {
   return utf8(`${pretty('{', top, '}', 0)}\n`);
 }
 
+/**
+ * Each hash list's files by sha256; of several entries with one hash the first counts. Made once
+ * for a list, not for each playlist or name looked up in it: a list may name very many of both.
+ */
+const FILES = new WeakMap<HashList, ReadonlyMap<string, FileEntry>>();
+
+function filesByHash(list: HashList): ReadonlyMap<string, FileEntry> {
+  const known = FILES.get(list);
+  if (known !== undefined) return known;
+  const files = new Map<string, FileEntry>();
+  for (const f of list.files) if (!files.has(f.sha256)) files.set(f.sha256, f);
+  FILES.set(list, files);
+  return files;
+}
+
 /** Resolve a content name (`<sha256-hex>.<ext>`, NFX-05 §3) to its file entry. */
 export function resolveContentName(list: HashList, contentName: string): FileEntry | undefined {
   const hash = contentHash(contentName);
-  return hash === undefined ? undefined : list.files.find((f) => f.sha256 === hash);
+  return hash === undefined ? undefined : filesByHash(list).get(hash);
 }
 
 /**
@@ -174,7 +189,7 @@ export interface RenditionFiles {
  * A rendition's init (its one `#EXT-X-MAP`) and its segments in playlist order (nfx-node
  * `video.rs`): what NFX-06 collects and what a progressive view concatenates. Membership comes
  * from the playlist, which must pass `checkPlaylist`, never from the hash list's file order, and
- * every name must resolve to a listed file of the right role.
+ * every line that is a name alone must name a segment.
  */
 export function renditionMembers(
   list: HashList,
@@ -184,8 +199,6 @@ export function renditionMembers(
   const segments: FileEntry[] = [];
   const read = readPlaylist(list, playlistBytes, (tag, file) => {
     if (tag === 'EXT-X-MAP') {
-      if (file?.role !== 'init') return '`#EXT-X-MAP` does not name a listed init';
-      if (init !== undefined) return 'more than one `#EXT-X-MAP`';
       init = file;
     } else if (tag === '' && file !== undefined) {
       if (file.role !== 'segment') return 'the file it names is not listed as a segment';
@@ -238,13 +251,10 @@ function readPlaylist(
     return fail('playlist', `over ${String(MAX_PLAYLIST_BYTES)} bytes`);
   const text = decodeUtf8(bytes);
   if (text === undefined) return fail('playlist', 'not UTF-8');
-  // Once for the playlist, not a search of the whole list per line (`resolveContentName`), which
-  // for a long list and a long playlist takes hours. As there, a hash's first entry counts.
-  const bySha = new Map<string, FileEntry>();
-  for (const f of list.files) if (!bySha.has(f.sha256)) bySha.set(f.sha256, f);
   const isStream = (tag: string): boolean => tag.startsWith('EXT-X-STREAM-INF');
   let n = 0;
   let before = '';
+  let init = false;
   const refused = (reason: string): NfxResult<never> =>
     fail('playlist', `line ${String(n)}: ${reason}`);
   for (const line of lines(text)) {
@@ -259,11 +269,16 @@ function readPlaylist(
     const stream = isStream(before);
     if (stream && (name === undefined || tag !== ''))
       return refused('a stream’s content name belongs here');
-    const file = name === undefined ? undefined : bySha.get(contentHash(name) ?? '');
+    const file = name === undefined ? undefined : resolveContentName(list, name);
     if (name !== undefined && file === undefined) return refused('not a listed content name');
     const playlist = stream || tag.includes('STREAM-INF') || tag.startsWith('EXT-X-MEDIA');
     if (playlist && file !== undefined && !isPlaylist(file.role))
       return refused('the file it names is not listed as a playlist');
+    if (tag === 'EXT-X-MAP') {
+      if (file?.role !== 'init') return refused('`#EXT-X-MAP` names no init');
+      if (init) return refused('a second `#EXT-X-MAP`');
+      init = true;
+    }
     const reason = each(tag, file);
     if (reason !== undefined) return refused(reason);
     before = tag;
