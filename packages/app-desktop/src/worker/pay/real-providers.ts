@@ -241,12 +241,15 @@ export function realProviders(o: RealProviderOptions): RealProviders {
   });
   // The folder is the same for every account of this app. What another one was paid stays in the
   // journal until it is back: only its key can redeem it, and it would hold up what is redeemed
-  // together with it.
-  const others = pending.filter(
-    (p) =>
-      p.stage === 'redeem' &&
-      p.msg.seederProofs.lockedTo.toLowerCase() !== payments.p2pk.toLowerCase(),
-  );
+  // together with it. A creator's share can go out from any account, but not that of the other
+  // account's own video: it redeems that one itself.
+  const others = pending.filter((p) => {
+    const paid = p.msg.seederProofs.lockedTo.toLowerCase();
+    return (
+      paid !== payments.p2pk.toLowerCase() &&
+      (p.stage === 'redeem' || p.msg.creatorProofs.lockedTo.toLowerCase() === paid)
+    );
+  });
   const engine = new payment.RealPaymentEngine({
     config: {
       windowBlocks: DEFAULT_WINDOW_BLOCKS,

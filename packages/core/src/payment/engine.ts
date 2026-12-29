@@ -977,9 +977,14 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
         return 'retry';
       }
     };
+    const settle = async (i: Pending): Promise<void> => {
+      const v = await verdict(i);
+      if (v === 'redeemed') this.redeemed([i], out);
+      else out.set(i, v);
+    };
     if (items.length === 1) {
       const [only] = items;
-      if (only !== undefined) out.set(only, await verdict(only));
+      if (only !== undefined) await settle(only);
       return;
     }
     const check = this.deps.checkSpent;
@@ -1006,7 +1011,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
       const n = i.msg.seederProofs.proofs.length;
       const spent = flags.slice(k, k + n).some(Boolean);
       k += n;
-      if (spent) out.set(i, await verdict(i));
+      if (spent) await settle(i);
       else clean.push(i);
     }
     // The rest were not spent: redeem them together now (no recursion into another "spent"
@@ -1130,7 +1135,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
           this.persist(); // the next call may take long
         }
         // Kept for the next flush, which begins with the others: there may be time for one only.
-        // Not in the journal: after a restart they come in their old order.
+        // The journal may keep the old order: after a restart these can be the first again.
         for (const i of send) {
           this.inHand.delete(i);
           this.inHand.add(i);
