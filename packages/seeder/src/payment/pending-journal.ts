@@ -16,6 +16,8 @@
  *     `JOURNAL_COMPACT_FACTOR` lines per live PAY (and at least 64). Disk traffic stays
  *     proportional to changes, not to the queue: a whole-file rewrite per change is quadratic
  *     while a mint is down and the queue grows.
+ *   - Additions are written before removals, and an addition replaces an older line of the same PAY:
+ *     an append that is cut short never takes a PAY away.
  *   - A torn LAST line is a crash mid-append and is skipped. Any other damage throws
  *     `JournalReadError`: the caller refuses to start rather than drop accepted payments.
  *
@@ -55,6 +57,13 @@ export function journalKey(p: PendingPay): string {
   ].join('|');
 }
 
+/** Which PAY it is, whatever its stage, flags and account. */
+function payId(p: PendingPay): string {
+  const s = p.msg.seederProofs.proofs[0]?.secret ?? '';
+  const c = p.msg.creatorProofs.proofs[0]?.secret ?? '';
+  return s === '' && c === '' ? journalKey(p) : `${s}|${c}`;
+}
+
 /** The journal as just `items` (what a compaction writes). */
 export function journalText(items: Iterable<PendingPay>): string {
   let text = `${JSON.stringify({ format: JOURNAL_FORMAT, v: 1 })}\n`;
@@ -73,6 +82,8 @@ export function replayJournal(text: string): PendingPay[] {
   const rows = text.split('\n');
   const last = rows.length - 1;
   const live = new Map<string, PendingPay>();
+  /** The key of the newest line of each PAY. */
+  const newest = new Map<string, string>();
   let header = false;
   for (const [i, row] of rows.entries()) {
     if (row === '') continue;
@@ -94,11 +105,15 @@ export function replayJournal(text: string): PendingPay[] {
     if (typeof o?.d === 'string') live.delete(o.d);
     else if (typeof o?.a === 'object' && o.a !== null) {
       let k: string;
+      let id: string;
       try {
         k = journalKey(o.a as PendingPay);
+        id = payId(o.a as PendingPay);
       } catch {
         return refuse();
       }
+      live.delete(newest.get(id) ?? k);
+      newest.set(id, k);
       live.set(k, o.a as PendingPay);
     } else return refuse();
   }
@@ -149,14 +164,14 @@ export class PendingJournalCore {
     for (const it of items) next.set(journalKey(it), it);
     let out = '';
     let n = 0;
-    for (const k of this.live.keys())
-      if (!next.has(k)) {
-        out += `${JSON.stringify({ d: k })}\n`;
-        n++;
-      }
     for (const [k, it] of next)
       if (!this.live.has(k)) {
         out += `${JSON.stringify({ a: it })}\n`;
+        n++;
+      }
+    for (const k of this.live.keys())
+      if (!next.has(k)) {
+        out += `${JSON.stringify({ d: k })}\n`;
         n++;
       }
     if (n === 0 && !this.mustRewrite) return;

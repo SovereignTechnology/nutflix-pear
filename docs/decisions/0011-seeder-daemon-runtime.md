@@ -292,7 +292,8 @@ While a mint is down nothing redeems: the engine's queue of accepted PAYs grew w
   - a header line, then one line per PAY added or gone, fsynced before the engine's synchronous
     `persistPending` hook returns — so a viewer is still told "paid" only once its proofs are on
     disk;
-  - a PAY that moves on (redeem → nutzap, a redeem tried) is one removal plus one addition;
+  - a PAY that moves on (redeem → nutzap, a redeem tried) is one addition plus one removal, in this
+    order: the addition replaces the older line, so an append that is cut short loses no PAY;
   - compaction rewrites just the live queue atomically once the journal passes
     `max(64, 4 × live)` lines, and at every start;
   - a torn LAST line is a crash mid-append; any other damage refuses to start;

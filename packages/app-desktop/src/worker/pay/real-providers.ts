@@ -237,6 +237,14 @@ export function realProviders(o: RealProviderOptions): RealProviders {
     verify: (proof, keyset) => payment.proofDleqOk(proof, keyset),
     logger: log,
   });
+  // The folder is the same for every account of this app. What another one was paid stays in the
+  // journal until it is back: only its key can redeem it, and it would hold up what is redeemed
+  // together with it.
+  const others = pending.filter(
+    (p) =>
+      p.stage === 'redeem' &&
+      p.msg.seederProofs.lockedTo.toLowerCase() !== payments.p2pk.toLowerCase(),
+  );
   const engine = new payment.RealPaymentEngine({
     config: {
       windowBlocks: DEFAULT_WINDOW_BLOCKS,
@@ -262,7 +270,7 @@ export function realProviders(o: RealProviderOptions): RealProviders {
     },
     persistPending: (items) => {
       try {
-        journal.persist(items);
+        journal.persist([...others, ...items]);
       } catch (err) {
         log.error('pending-PAY write failed: accepted payments are in memory only', {
           error: err,
@@ -271,8 +279,12 @@ export function realProviders(o: RealProviderOptions): RealProviders {
       }
     },
   });
-  engine.restorePending(pending);
-  if (pending.length > 0) log.info('restored accepted PAYs', { pending: engine.pendingCount() });
+  engine.restorePending(pending.filter((p) => !others.includes(p)));
+  if (pending.length > 0)
+    log.info('restored accepted PAYs', {
+      pending: engine.pendingCount(),
+      otherAccounts: others.length,
+    });
 
   // The host signs our HELLO; it sees only the challenge (and signs nothing else for us).
   const hostSigner = {
