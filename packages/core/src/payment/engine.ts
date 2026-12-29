@@ -1113,6 +1113,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
           this.persist(); // the next call may take long
         }
         // Kept for the next flush, which begins with the others: there may be time for one only.
+        // Not in the journal: after a restart they come in their old order.
         for (const i of send) {
           this.inHand.delete(i);
           this.inHand.add(i);

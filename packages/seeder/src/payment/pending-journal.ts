@@ -40,7 +40,7 @@ export class JournalReadError extends Error {
 /**
  * Which PAY a journal line is about. The first proof secrets make it unique (a secret is accepted
  * once); stage and flags are part of it, so a PAY that moves on (redeem → nutzap, a redeem tried)
- * is one removal plus one addition.
+ * is one addition plus one removal.
  */
 export function journalKey(p: PendingPay): string {
   const s = p.msg.seederProofs.proofs[0]?.secret ?? '';

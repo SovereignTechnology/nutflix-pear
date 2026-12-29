@@ -10,7 +10,7 @@ import { join } from 'node:path';
 
 import type { CashuP2pkPubkey, MintUrl, NostrPubkey } from '@sovit/core';
 import { replayJournal, silentLogger } from '@sovit/seeder';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { IpcError } from '../../ipc/errors.js';
 import { WORKER_MAX_PENDING_PAYS, realProviders } from '../pay/real-providers.js';
@@ -161,13 +161,15 @@ describe('worker pending-PAY journal', () => {
   });
 
   it('a share that another account may have sent stays checked, though our host knows no creator for it', async () => {
+    const asked = vi.fn(notFound);
     const { p, dir } = await start(
       holding({ ...accepted(publicKey(), 1, 'nutzap'), creatorChecked: true }),
       undefined,
       undefined,
-      notFound,
+      asked,
     );
     expect(await p.seederEngine.flush()).toEqual({ swapped: 0, nutzapped: 0, failed: 0 });
+    expect(asked).toHaveBeenCalledOnce();
     const held = replayJournal(await readFile(join(dir, 'pending.jsonl'), 'utf8'));
     expect(held.map((x) => [x.stage, x.creatorChecked])).toEqual([['nutzap', true]]);
   });
