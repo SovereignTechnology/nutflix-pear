@@ -179,13 +179,13 @@ describe('worker pending-PAY journal', () => {
     const other = publicKey();
     const { p, dir } = await start(
       holding(accepted(other, 1, 'nutzap', other)),
-      undefined,
+      1,
       undefined,
       asked,
     );
+    expect(p.accepting?.()).toBe(true); // the cap of 1 counts only ours
     await p.seederEngine.flush();
     expect(asked).not.toHaveBeenCalled();
-    expect(p.seederEngine.pendingCount()).toBe(0);
     const held = replayJournal(await readFile(join(dir, 'pending.jsonl'), 'utf8'));
     expect(held.map((x) => [x.stage, x.creatorChecked])).toEqual([['nutzap', undefined]]);
   });
