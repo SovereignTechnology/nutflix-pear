@@ -1390,16 +1390,22 @@ describe('BUD-04 PUT /mirror', () => {
         },
       },
     });
-    const got: number[] = [];
-    for (const hash of blobs.keys()) {
-      const res = await request(`${r.url}/mirror`, {
-        method: 'PUT',
-        headers: { Authorization: 'Nostr x' },
-        body: JSON.stringify({ url: `https://cdn.example/${hash}.mp4` }),
-      });
-      got.push(res.status);
-    }
-    expect(got).toEqual([201, 201]);
+    const mirrorAll = async (): Promise<number[]> => {
+      const got: number[] = [];
+      for (const hash of blobs.keys()) {
+        const res = await request(`${r.url}/mirror`, {
+          method: 'PUT',
+          headers: { Authorization: 'Nostr x' },
+          body: JSON.stringify({ url: `https://cdn.example/${hash}.mp4` }),
+        });
+        got.push(res.status);
+      }
+      return got;
+    };
+    expect(await mirrorAll()).toEqual([201, 201]);
+    // Nothing of what was declared is still held: a stored blob would hide that until it is gone.
+    for (const hash of blobs.keys()) await r.gateway.seeder.removeBlob(hash);
+    expect(await mirrorAll()).toEqual([201, 201]);
   });
 
   it.each([
