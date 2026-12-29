@@ -291,6 +291,19 @@ describe('NfxBeaconWatch', () => {
     expect(w.seen(v)).toEqual([other, newer]);
   });
 
+  it("another video's beacon does not take the place of its seeder's for this one", () => {
+    const { w, subs, clock } = rigged();
+    const [v, other] = [video(19), video(20)];
+    w.watch(v, [R1]);
+    const sk = generateSecretKey();
+    const own = beacon(v, clock.now - 10, sk);
+    subs[0]?.push(own);
+    // From a relay that does not keep to the filter.
+    subs[0]?.push(beacon(other, clock.now, sk));
+    subs[0]?.push(beacon(other, clock.now));
+    expect(w.seen(v)).toEqual([own]);
+  });
+
   it('beacons dated ahead neither stay longer nor push the honest ones out', () => {
     const { w, subs, clock, advance } = rigged();
     const v = video(14);

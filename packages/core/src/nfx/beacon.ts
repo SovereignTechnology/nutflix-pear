@@ -246,6 +246,11 @@ export function beaconServes(beacon: Beacon, manifest: Manifest): boolean {
   return beacon.creator === manifest.author && beacon.content.video.equals(manifest.addr);
 }
 
+/** The address of the video a beacon announces: its `a` tag, and the `id` of an `NfxVideo`. */
+export function beaconAddress(beacon: Beacon): string {
+  return `${String(KIND_MANIFEST)}:${beacon.creator}:${beacon.content.video.toString()}`;
+}
+
 /**
  * The free beacons of `events` that serve `video` (its author and address) at `now`: of each
  * seeder its newest valid one, and only that one, whatever it names (NFX-03 §2), so a seeder can
@@ -269,8 +274,7 @@ export function* freeBeacons(
       const parsed = parseBeacon(ev, now);
       if (!parsed.ok) continue;
       const b = parsed.value;
-      const address = `${String(KIND_MANIFEST)}:${b.creator}:${b.content.video.toString()}`;
-      if (b.creator === video.author && address === video.id && b.content.free) yield b;
+      if (b.creator === video.author && beaconAddress(b) === video.id && b.content.free) yield b;
       break;
     }
   }

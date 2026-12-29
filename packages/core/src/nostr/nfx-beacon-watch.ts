@@ -22,7 +22,8 @@
  * - **Anybody can send beacons:** one over `MAX_BEACON_BYTES` (which NFX-04's own relays refuse,
  *   and others may not) is dropped, and so is what a relay sends past `MAX_BEACONS_PER_S`. The
  *   rest are parsed as they arrive (`parseBeacon`, which remembers what it read of an event): what
- *   is no valid beacon takes no place, and Play does not have to read them all at once.
+ *   is no valid beacon of this video takes no place, not even its own seeder's, and Play does not
+ *   have to read them all at once.
  * - **One subscription per relay, reopened when it closes** (ADR 0026, 2026-11-26): a relay that
  *   cannot be reached, or drops the connection, is asked again after `NFX_BEACON_RETRY_MS`,
  *   doubling up to `NFX_BEACON_RETRY_MAX_MS`, while the video is watched. Before, one subscription
@@ -40,7 +41,7 @@ import type {
   RelayUrl,
   UnixSeconds,
 } from '../contracts/index.js';
-import { beaconFilter, parseBeacon } from '../nfx/beacon.js';
+import { beaconAddress, beaconFilter, parseBeacon } from '../nfx/beacon.js';
 import { utf8 } from '../nfx/util.js';
 
 /** One republish interval (NFX-03 §3: TTL/2, TTL ≤ 120 s) and a little slack. */
@@ -95,6 +96,8 @@ interface Heard {
 }
 
 interface Watched {
+  /** The video's address. */
+  readonly video: string;
   readonly relaysKey: string;
   /** The newest beacon of each seeder, by its key. */
   readonly events: Map<string, Heard>;
@@ -183,6 +186,7 @@ export class NfxBeaconWatch {
       w = { ...w, relaysKey, unsubscribe: null, stopTimer: null };
     }
     w ??= {
+      video: video.id,
       relaysKey,
       events: new Map(),
       waiters: new Set(),
@@ -277,7 +281,8 @@ export class NfxBeaconWatch {
     // One past its time counts no more, however far ahead it was dated.
     const lives = had !== undefined && had.at >= now - NFX_BEACON_KEEP_S;
     if (lives && had.event.created_at >= ev.created_at) return;
-    if (!parseBeacon(ev, now).ok) return;
+    const beacon = parseBeacon(ev, now);
+    if (!beacon.ok || beaconAddress(beacon.value) !== w.video) return;
     w.events.set(ev.pubkey, { event: ev, at: Math.min(ev.created_at, now) });
     if (w.events.size > MAX_BEACONS_PER_VIDEO) {
       const oldest = [...w.events].sort(([, a], [, b]) => a.at - b.at)[0];
