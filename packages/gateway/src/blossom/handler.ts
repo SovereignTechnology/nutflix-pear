@@ -232,6 +232,15 @@ export async function clearSpool(dir: string, log: Logger): Promise<void> {
   }
 }
 
+/** What the headers and the token of an upload say. */
+interface Upload {
+  readonly declared: number;
+  readonly claimed: string | undefined;
+  readonly mime: string;
+  /** Whose it is; `null` until its hash is known (an upload without `X-SHA-256`). */
+  readonly pubkey: NostrPubkey | null;
+}
+
 /**
  * What one upload or mirror holds while it is under way: of its key's quota all that it declared,
  * which takes nothing from anybody else, and of the disk only what has arrived.
@@ -710,6 +719,21 @@ export class BlossomHandler {
     } else {
       pubkey = await this.authorize(req, res, 'upload', claimed as Sha256Hex);
       if (pubkey === null) return;
+    }
+    // From here on the client may have to wait for us: for another put of the same bytes, and until
+    // its own is stored. While its body comes in, the limits of `uploadLimits` hold.
+    const stored = this.keepOpen(req.socket);
+    try {
+      await this.takeUpload(req, res, { declared, claimed, mime, pubkey });
+    } finally {
+      stored();
+    }
+  }
+
+  /** An upload whose headers and token are in order. */
+  private async takeUpload(req: IncomingMessage, res: Res, o: Upload): Promise<void> {
+    const { declared, claimed, pubkey } = o;
+    if (pubkey !== null && claimed !== undefined) {
       // Only a blob that is stored for good: the put of these bytes by somebody else may still fail.
       const existing = await this.seeder.storedBlob(claimed);
       // F15: the quota is checked, and held, before any body byte is accepted. Nothing waits between
@@ -741,12 +765,9 @@ export class BlossomHandler {
     }
     const held = this.hold();
     if (pubkey !== null && claimed !== undefined) held.quota(pubkey, claimed, declared);
-    // While its body comes in, the limits of `spoolToFile` hold.
-    const stored = this.keepOpen(req.socket);
     try {
-      await this.storeUpload(req, res, { declared, claimed, mime, pubkey, held });
+      await this.storeUpload(req, res, { ...o, held });
     } finally {
-      stored();
       held.release();
     }
   }
@@ -766,13 +787,7 @@ export class BlossomHandler {
   private async storeUpload(
     req: IncomingMessage,
     res: Res,
-    o: {
-      readonly declared: number;
-      readonly claimed: string | undefined;
-      readonly mime: string;
-      readonly pubkey: NostrPubkey | null;
-      readonly held: Held;
-    },
+    o: Upload & { readonly held: Held },
   ): Promise<void> {
     const { declared, claimed, mime, held } = o;
     let { pubkey } = o;

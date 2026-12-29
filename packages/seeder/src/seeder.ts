@@ -356,7 +356,7 @@ export class Seeder {
     if (this.swarm) await this.swarm.destroy();
     await this.blobs.close();
     await Promise.all([
-      this.banList.flushed(),
+      this.banList.close(), // the check of a PAY may end later, with a ban
       this.index.flushed(),
       this.corePolicyStore.flushed(),
     ]);

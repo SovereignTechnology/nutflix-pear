@@ -64,6 +64,7 @@ export class BanList {
   private readonly now: () => UnixSeconds;
   private writeChain: Promise<void> = Promise.resolve();
   private loaded = false;
+  private closed = false;
   /** True if the file on disk was unparseable and has been ignored (caller logs it). */
   corruptOnLoad = false;
   /** Last persistence failure, if any (caller logs it; bans stay effective in memory). */
@@ -165,12 +166,22 @@ export class BanList {
     return this.writeChain;
   }
 
+  /**
+   * `flushed()`, and nothing is written any more: a late ban counts in this process only. The file
+   * may belong to the next seeder by then, and a write would replace its bans with the ones of here.
+   */
+  close(): Promise<void> {
+    this.closed = true;
+    return this.writeChain;
+  }
+
   private index(b: PersistedBan): void {
     if (b.pubkey !== null) this.byPubkey.set(b.pubkey, b);
     if (b.noiseKey !== null) this.byNoise.set(b.noiseKey, b);
   }
 
   private persist(): void {
+    if (this.closed) return;
     const snapshot: BanFile = { version: 1, bans: this.entries() };
     this.writeChain = this.writeChain
       .then(() => this.store.save(snapshot))
