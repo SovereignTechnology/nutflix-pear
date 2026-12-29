@@ -158,6 +158,17 @@ describe('feeds', () => {
       expect(titles(await latestFeed(r.client, { cursor: p1.next }))).toEqual(['a second below']);
     });
 
+    it('are read past to the end when events the cursor names are gone as well', async () => {
+      const r = rig();
+      for (const ev of await others(8, 11)) r.pool.store(ev);
+      r.pool.store(await ours('below them', 100));
+      // Six ids to skip, so six more events are asked for. The relay sends others in their place:
+      // more than the page looks at in one read, and still fewer than it was asked for.
+      const gone = Array.from({ length: 6 }, (_, i) => String(i).repeat(64));
+      const cursor = `t:${String(T0 - 10)}:${gone.join(',')}`;
+      expect(titles(await latestFeed(r.client, { limit: 2, cursor }))).toEqual(['below them']);
+    });
+
     it('on one relay never hide the videos below them behind the older ones of another', async () => {
       const stores = [new FakeRelayPool(), new FakeRelayPool()];
       const pool: PoolLike = {

@@ -39,10 +39,14 @@ export async function readBatch(
   const limit = size + (from?.seen.length ?? 0);
   const { filter, keep } = applyTimeCursor({ ...base, limit }, from);
   const read = await client.query(filter, relays);
+  const fresh = read.filter(keep);
   // Every relay sends its newest ones. Past the first `size` of them all, one relay's may be
   // older than some that another did not send.
-  const events = read.filter(keep).slice(0, size);
-  return { events, more: read.length >= Math.min(limit, MAX_READ) };
+  const events = fresh.slice(0, size);
+  // Ids that are gone from the relays by now leave room for others, so a read that is not full can
+  // hold more than `size` as well.
+  const more = fresh.length > size || read.length >= Math.min(limit, MAX_READ);
+  return { events, more };
 }
 
 /** `items` as a page that goes on at `at`: the last page when there is nothing after it. */
