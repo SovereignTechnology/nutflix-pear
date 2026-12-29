@@ -1470,6 +1470,28 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
     expect(zaps).toEqual([2, 3]);
   });
 
+  it('F11: that a creator set was not sent is saved before the next nutzap', async () => {
+    const snapshots: (readonly PendingPay[])[] = [];
+    const w = await world({ persist: (items) => snapshots.push(items) });
+    const saved: unknown[] = [];
+    const seeder = new RealPaymentEngine({
+      ...w.seederDeps,
+      seen: new SeenSecrets(),
+      checkSpent: () => Promise.reject(new Error('mint down')),
+      nutzap: () => {
+        saved.push(snapshots.at(-1)?.map((p) => p.creatorChecked));
+        return Promise.reject(Object.assign(new Error('no creator known'), { code: 'not-sent' }));
+      },
+    });
+    const [fresh, sent] = waiting(w.msg, 2).map((p) => ({ ...p, stage: 'nutzap' as const }));
+    seeder.restorePending([fresh!, { ...sent!, creatorChecked: true }]);
+    await seeder.flush();
+    expect(saved).toEqual([
+      [true, true],
+      [undefined, true],
+    ]);
+  });
+
   it('a mint that is slow with the share of our own video does not count as silent relays', async () => {
     const w = await world();
     const time = clock();

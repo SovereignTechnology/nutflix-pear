@@ -83,7 +83,7 @@ function accepted(
 }
 
 const holding =
-  (...pays: readonly ReturnType<typeof accepted>[]) =>
+  (...pays: readonly (ReturnType<typeof accepted> & { creatorChecked?: boolean })[]) =>
   (dir: string): Promise<void> =>
     writeFile(
       join(dir, 'pending.jsonl'),
@@ -158,6 +158,18 @@ describe('worker pending-PAY journal', () => {
     // Kept as checked where the nutzap may be out, or our own share redeemed: it may be spent by then.
     const held = replayJournal(await readFile(join(dir, 'pending.jsonl'), 'utf8'));
     expect(held.map((x) => [x.stage, x.creatorChecked])).toEqual([['nutzap', checked]]);
+  });
+
+  it('a share that another account may have sent stays checked, though our host knows no creator for it', async () => {
+    const { p, dir } = await start(
+      holding({ ...accepted(publicKey(), 1, 'nutzap'), creatorChecked: true }),
+      undefined,
+      undefined,
+      notFound,
+    );
+    expect(await p.seederEngine.flush()).toEqual({ swapped: 0, nutzapped: 0, failed: 0 });
+    const held = replayJournal(await readFile(join(dir, 'pending.jsonl'), 'utf8'));
+    expect(held.map((x) => [x.stage, x.creatorChecked])).toEqual([['nutzap', true]]);
   });
 
   it('an unreadable journal keeps payments off rather than drop what it held', async () => {
