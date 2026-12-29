@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import http from 'node:http';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import { nfx } from '@sovit/core';
 import type { SeederFs } from '@sovit/seeder';
@@ -94,6 +94,39 @@ function countedFs(fails: (nth: number) => boolean = () => false): {
   };
 }
 
+/** The disk, on which deletion `slow` ends when `end` says whether it works; `failing` ones fail. */
+function slowFs(
+  slow = 1,
+  failing: readonly number[] = [],
+): {
+  readonly fs: SeederFs;
+  readonly deleted: string[];
+  readonly end: (works: boolean) => void;
+} {
+  const deleted: string[] = [];
+  let answer: (works: boolean) => void = () => undefined;
+  return {
+    deleted,
+    end: (works) => {
+      answer(works);
+    },
+    fs: {
+      ...nodeFs,
+      unlink: async (path) => {
+        const nth = deleted.push(path);
+        const works =
+          nth === slow
+            ? await new Promise<boolean>((resolve) => {
+                answer = resolve;
+              })
+            : !failing.includes(nth);
+        if (!works) throw new Error('busy');
+        await nodeFs.unlink(path);
+      },
+    },
+  };
+}
+
 async function spoolDir(): Promise<string> {
   const d = await tempDir('nf-nfx-play-');
   cleanups.push(() => d.rm());
@@ -129,9 +162,14 @@ function session(
  * A session whose spool is full with segments 0 to 2 and 10 to 15. A read brings its segment and
  * the two after it, one by one.
  */
-async function fullSpool(fs: SeederFs): Promise<{
+async function fullSpool(
+  fs: SeederFs,
+  concurrency = 1,
+): Promise<{
   readonly s: NfxWatchSession;
   readonly asked: readonly string[];
+  /** Segments `i` do not arrive from now on. */
+  readonly hold: (...i: number[]) => void;
   /** The first bytes of segment `i`, if they are right. */
   readonly read: (i: number) => Promise<boolean>;
   readonly file: (i: number) => string;
@@ -142,7 +180,7 @@ async function fullSpool(fs: SeederFs): Promise<{
   const fetcher = memoryFetcher(v.files);
   const s = session(v, dir, fetcher, {
     prefetchSeconds: 0,
-    concurrency: 1,
+    concurrency,
     maxSpoolBytes: [0, 1, 2, 10, 11, 12, 13, 14, 15].reduce(
       (sum, i) => sum + bodies[i]!.length,
       INIT.length,
@@ -163,7 +201,10 @@ async function fullSpool(fs: SeederFs): Promise<{
     await read(i);
     await until(() => s.readySegments === ready, `${String(ready)} segments`);
   }
-  return { s, asked: fetcher.asked, read, file: (i) => join(dir, v.segmentShas[i]!) };
+  const hold = (...is: number[]): void => {
+    for (const i of is) fetcher.hold.add(v.segmentShas[i]!);
+  };
+  return { s, asked: fetcher.asked, hold, read, file: (i) => join(dir, v.segmentShas[i]!) };
 }
 
 async function rangeServer(): Promise<NfxRangeServer> {
@@ -552,14 +593,15 @@ describe('NfxWatchSession', () => {
     expect(disk.deleted).toEqual([join(dir, v.segmentShas[0]!)]);
   });
 
-  it('counts how far a segment is from the player, on either side', async () => {
-    const bodies = segments(20);
+  it('counts how far a segment is from the player; of two as far, the one behind goes', async () => {
+    const bodies = Array.from({ length: 20 }, (_, i) => segment(i * 25_600, 200 - 7 * i));
     const v = testNfxVideo(bodies);
     const dir = await spoolDir();
     const disk = countedFs();
     const s = session(v, dir, memoryFetcher(v.files), {
       prefetchSeconds: 0, // A read brings its segment and the two after it.
-      maxSpoolBytes: bodies.reduce((sum, b) => sum + b.length, INIT.length) - 1,
+      // All but the last one, and one byte less.
+      maxSpoolBytes: bodies.slice(0, 19).reduce((sum, b) => sum + b.length, INIT.length) - 1,
       fs: disk.fs,
     });
     const { layout } = await s.open();
@@ -578,9 +620,9 @@ describe('NfxWatchSession', () => {
       await until(() => s.readySegments === ready, `${String(ready)} segments`);
     }
     expect(disk.deleted).toEqual([]);
-    // The one that is missing needs the room of another: 0 is nine away from it, and 19 is ten.
+    // The one that is missing needs the room of two: 19 is ten away from it, 0 and 18 are nine.
     await read(9);
-    expect(disk.deleted).toEqual([join(dir, v.segmentShas[19]!)]);
+    expect(disk.deleted).toEqual([19, 0].map((i) => join(dir, v.segmentShas[i]!)));
   });
 
   it('leaves what the player reads, the one before it and what comes next, whatever the limit', async () => {
@@ -601,13 +643,28 @@ describe('NfxWatchSession', () => {
 
   it('fetches and deletes very many files with no look through all for each', async () => {
     const n = 40_000;
-    // The last one is as large as most of the others together.
+    // The last one is as large as more than half of the others together.
     const v = testNfxVideo(
-      Array.from({ length: n }, (_, i) => segment(i * 25_600, i < n - 1 ? 8 : 5_000_000)),
+      Array.from({ length: n }, (_, i) => segment(i * 25_600, i < n - 1 ? 8 : 3_200_000)),
     );
     const files = new Map<string, Uint8Array>();
     const deletedAt: number[] = [];
-    const s = session(v, await spoolDir(), memoryFetcher(v.files), {
+    // One of the last does not arrive before it is let go.
+    const late = v.segmentShas[n - 3]!;
+    let letGo = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
+    const memory = memoryFetcher(v.files);
+    const fetcher: NfxFetcher = {
+      ...memory,
+      fetch: async (sha, size, exact) => {
+        if (sha === late) await gate;
+        return memory.fetch(sha, size, exact);
+      },
+    };
+    let tried: string[] | null = null;
+    const s = session(v, await spoolDir(), fetcher, {
       prefetchSeconds: 2 * (n - 1), // From the start, all but the last.
       maxSpoolBytes: 6_000_000,
       fs: {
@@ -619,6 +676,10 @@ describe('NfxWatchSession', () => {
         readRange: (path, offset, length) =>
           Promise.resolve(files.get(path)!.subarray(offset, offset + length)),
         unlink: (path) => {
+          if (tried !== null) {
+            tried.push(path);
+            return Promise.reject(new Error('busy'));
+          }
           deletedAt.push(performance.now());
           files.delete(path);
           return Promise.resolve();
@@ -627,59 +688,53 @@ describe('NfxWatchSession', () => {
     });
     const { layout } = await s.open();
     const opened = performance.now();
-    await until(() => s.readySegments === n - 1, 'all but the last');
+    await until(() => s.readySegments === n - 2, 'all but the late one and the last');
     // Many times what it takes, and a fraction of what a look through the list for each takes.
     expect(performance.now() - opened).toBeLessThan(3_000);
     expect(deletedAt).toEqual([]);
     await s.read(nfx.locate(layout, v.segmentAt[n - 1]!, 4)[0]!);
     expect(deletedAt.length).toBeGreaterThan(n / 2);
     expect(deletedAt.at(-1)! - deletedAt[0]!).toBeLessThan(1_000);
+    // From now on none can be deleted, and the late one needs the room of one: each is tried, once.
+    const left = s.readySegments;
+    tried = [];
+    const at = performance.now();
+    letGo();
+    await until(() => s.failed, 'the last try');
+    expect(performance.now() - at).toBeLessThan(2_000);
+    expect(tried.length).toBe(left - 2); // Not what the player reads, nor the one before it.
+    expect(new Set(tried).size).toBe(tried.length);
   }, 30_000);
 
-  it('a file that could not be deleted counts once when it is fetched again, and is read after that', async () => {
-    const bodies = segments(20);
-    const v = testNfxVideo(bodies);
-    const dir = await spoolDir();
-    let busy = (): void => undefined;
-    const deleted: string[] = [];
-    const lastFile = join(dir, v.segmentShas[19]!);
-    const used: string[] = [];
-    const s = session(v, dir, memoryFetcher(v.files), {
-      prefetchSeconds: 0,
-      maxSpoolBytes: bodies.reduce((sum, b) => sum + b.length, INIT.length) - 1,
-      fs: {
-        ...nodeFs,
-        writeFile: async (path, data) => {
-          await nodeFs.writeFile(path, data);
-          if (path === lastFile) used.push('written');
-        },
-        readRange: (path, offset, length) => {
-          if (path === lastFile) used.push('read');
-          return nodeFs.readRange!(path, offset, length);
-        },
-        unlink: (path) => {
-          if (deleted.push(path) > 1) return nodeFs.unlink(path);
-          return new Promise((_resolve, reject) => {
-            busy = () => {
-              reject(new Error('busy'));
-            };
-          });
-        },
-      },
-    });
-    const { layout } = await s.open();
-    const read = (i: number): Promise<Uint8Array> =>
-      s.read(nfx.locate(layout, v.segmentAt[i]!, 4)[0]!);
-    for (let i = 19; i > 3; i--) await read(i);
-    // The last one that is missing needs the room of the last segment, which is then asked for.
-    const third = read(3);
-    await until(() => deleted.length > 0, 'a deletion');
-    const last = read(19);
+  it('a read that meets the deletion of its file waits for what comes of it', async () => {
+    for (const works of [true, false]) {
+      const disk = slowFs();
+      const { s, asked, read, file } = await fullSpool(disk.fs, 4);
+      const third = read(3);
+      await until(() => disk.deleted.length > 0, 'a deletion');
+      expect(disk.deleted[0]).toBe(file(15));
+      const last = read(15);
+      await sleep(5);
+      disk.end(works);
+      expect(await Promise.all([third, last])).toEqual([true, true]);
+      // One that is still there needs no source any more.
+      const fetches = asked.filter((sha) => sha === basename(file(15))).length;
+      expect(fetches).toBe(works ? 2 : 1);
+      expect(s.failed).toBe(false);
+    }
+  });
+
+  it('a read that waits for a deletion when the session closes fetches nothing', async () => {
+    const disk = slowFs();
+    const { s, asked, read, file } = await fullSpool(disk.fs, 4);
+    const third = expect(read(3)).rejects.toThrow('nfx: the session closed');
+    await until(() => disk.deleted.length > 0, 'a deletion');
+    const last = expect(read(15)).rejects.toThrow('nfx: the session closed');
     await sleep(5);
-    busy();
-    await Promise.all([third, last]);
-    expect(deleted).toEqual([lastFile, join(dir, v.segmentShas[0]!)]);
-    expect(used).toEqual(['written', 'read', 'written', 'read']);
+    const closing = s.close();
+    disk.end(true);
+    await Promise.all([third, last, closing]);
+    expect(asked.filter((sha) => sha === basename(file(15))).length).toBe(1);
   });
 
   it('a file that could not be deleted is tried again with the next write', async () => {
@@ -690,16 +745,65 @@ describe('NfxWatchSession', () => {
     expect(disk.deleted).toEqual([15, 14, 15, 13].map(file));
   });
 
-  it('files that cannot be deleted stop nothing: each write tries them once, and they are served', async () => {
+  it('writes nothing past the limit when no file can be deleted; what is there is served', async () => {
     const disk = countedFs(() => true);
     const { s, asked, read, file } = await fullSpool(disk.fs);
-    await read(3);
-    await until(() => existsSync(file(5)), 'the third write');
-    const farthest = [15, 14, 13, 12, 11, 10, 0, 1].map(file);
-    expect(disk.deleted).toEqual([...farthest, ...farthest, ...farthest]);
+    const full = disk.most();
+    await expect(read(3)).rejects.toThrow('nfx: the session failed');
+    expect(disk.deleted).toEqual([15, 14, 13, 12, 11, 10, 0, 1].map(file)); // Each once.
+    expect(disk.most()).toBe(full);
     for (const i of [15, 1, 12]) expect(await read(i), `segment ${String(i)}`).toBe(true);
-    expect(s.failed).toBe(false);
+    await expect(read(4)).rejects.toThrow('nfx: the segment is not available');
+    expect(s.failed).toBe(true);
     expect(new Set(asked).size).toBe(asked.length); // None was fetched again.
+  });
+
+  it('when others cannot be deleted, a file goes once it is read or written', async () => {
+    const disk = slowFs(4, [3, 5]);
+    let go = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    const busy = new Set<string>();
+    const { s, hold, read, file } = await fullSpool(
+      {
+        ...disk.fs,
+        readRange: async (path, offset, length) => {
+          if (busy.has(path)) await gate;
+          return nodeFs.readRange!(path, offset, length);
+        },
+        writeFile: async (path, data) => {
+          if (busy.has(path)) await gate;
+          await nodeFs.writeFile(path, data);
+        },
+      },
+      2,
+    );
+    hold(4, 5);
+    busy.add(file(14)).add(file(16));
+    const slow = read(14); // It brings 16, which needs the room of 0 and 1.
+    await until(() => disk.deleted.length === 2, 'the room for 16');
+    const third = read(3);
+    await until(() => disk.deleted.length === 4, 'the first after 14 and 16');
+    go();
+    expect(await slow).toBe(true);
+    await until(() => s.readySegments === 7, '16');
+    disk.end(false);
+    expect(await third).toBe(true);
+    expect(disk.deleted).toEqual([0, 1, 15, 13, 16, 14].map(file));
+  });
+
+  it('leaves a file that the player came back to while another was being deleted', async () => {
+    const disk = slowFs();
+    const { hold, read, file } = await fullSpool(disk.fs);
+    hold(16);
+    const third = read(3);
+    await until(() => disk.deleted.length === 1, 'a deletion');
+    expect(await read(14)).toBe(true);
+    disk.end(false);
+    expect(await third).toBe(true);
+    // Now 0 is the farthest from the player, not 14.
+    expect(disk.deleted).toEqual([15, 0, 1].map(file));
   });
 
   it('a file that is gone already makes its room, and is fetched again', async () => {

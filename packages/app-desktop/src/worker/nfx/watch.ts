@@ -18,7 +18,8 @@
  * The disk: the durations and sizes are the creator's word, so the window ahead has a limit in
  * bytes too (`MAX_AHEAD_BYTES`), and so has the spool (`MAX_SPOOL_BYTES`). Past it, the segments
  * farthest from where the player reads are deleted, before anything more is written; they are
- * fetched again when it comes back.
+ * fetched again when it comes back. A disk on which nothing can be deleted then fails the session,
+ * as one that takes no more does.
  *
  * `close` refuses every waiting read, closes the fetcher (its fetches and connections) and
  * deletes the spool.
@@ -167,6 +168,15 @@ interface Window {
   next: number;
 }
 
+/** The segments that a write in need of room has not tried to delete yet. */
+interface Unseen {
+  /** It has not looked at those from `first` to `last`. */
+  first: number;
+  last: number;
+  /** These were being read or written when it did. */
+  readonly busy: number[];
+}
+
 interface Waiter {
   resolve(): void;
   reject(err: Error): void;
@@ -220,8 +230,11 @@ export class NfxWatchSession {
   private readonly spooled = new Map<string, Promise<void>>();
   /** The spool writes that completed, with their sizes: the files a keep may take. */
   private readonly written = new Map<string, number>();
-  /** Files being deleted to make room, by sha: the writes that need the room wait for them. */
-  private readonly dropping = new Map<string, Promise<void>>();
+  /**
+   * Files being deleted to make room, by sha, and whether that worked: the writes that need the
+   * room wait for them, and so does a fetch of the same file.
+   */
+  private readonly dropping = new Map<string, Promise<boolean>>();
   /** How many reads use a file now, by sha: it is not deleted meanwhile. */
   private readonly reading = new Map<string, number>();
   /** Bytes in the spool: the writes under way too, and a file until its deletion succeeded. */
@@ -618,6 +631,9 @@ export class NfxWatchSession {
     const plan = this.plan;
     const seg = plan?.segments[i];
     if (plan === null || seg === undefined) return;
+    // Its file may be on its way out: one that could not be deleted is as good as before.
+    await this.dropping.get(seg.sha256);
+    if (this.segments[i] === 'ready' || this.state !== 'open') return;
     let bytes: Uint8Array;
     try {
       bytes = await this.fetchOnce(seg.sha256, seg.size, true);
@@ -662,16 +678,9 @@ export class NfxWatchSession {
   }
 
   private async write(sha: string, bytes: Uint8Array): Promise<void> {
-    await this.dropping.get(sha);
-    // A file that could not be deleted is counted already, and this write replaces it.
-    if (!this.written.has(sha)) this.spoolBytes += bytes.byteLength;
-    // A deletion that fails makes no room: others are tried, each once, while there are any.
-    const tried = new Set<string>();
-    while (this.spoolBytes > this.maxSpoolBytes) {
-      this.makeRoom(tried);
-      if (this.dropping.size === 0) break;
-      await Promise.all(this.dropping.values());
-    }
+    this.spoolBytes += bytes.byteLength;
+    if (!(await this.makeRoom()))
+      throw new Error('nfx: the spool is full, and its files cannot be deleted');
     this.dirReady ??= this.o.fs.mkdir(this.o.dir, { recursive: true });
     await this.dirReady;
     await this.o.fs.writeFile(this.o.fs.join(this.o.dir, sha), bytes);
@@ -679,29 +688,44 @@ export class NfxWatchSession {
   }
 
   /**
-   * Deletes segments until the spool will be within its limit: the farthest from the cursor first,
-   * and none that is being read, nor any of the window from the segment before the cursor on,
-   * which the player reads or is about to. Leaves out the files `tried`, and adds its own to them.
+   * Deletes segments until the spool is within its limit, the farthest from the cursor first. What
+   * the player reads or is about to read stays, whatever the limit. A file that cannot be deleted
+   * makes no room, and others go instead, each tried once: `false` when those were not enough.
    */
-  private makeRoom(tried: Set<string>): void {
-    if (this.plan === null) return;
-    const segments = this.plan.segments;
-    const from = Math.max(0, this.cursor - 1);
-    const to = this.window().end;
-    let first = 0;
-    let last = segments.length - 1;
-    while (
-      this.spoolBytes - this.leavingBytes > this.maxSpoolBytes &&
-      (first < from || last >= to)
-    ) {
-      const behind = last < to || this.cursor - first >= last - this.cursor;
-      const i = first < from && behind ? first++ : last--;
-      const sha = segments[i]?.sha256;
-      if (sha === undefined || this.segments[i] !== 'ready') continue;
-      if (this.reading.has(sha) || tried.has(sha)) continue;
-      tried.add(sha);
-      this.drop(i, sha);
+  private async makeRoom(): Promise<boolean> {
+    if (this.plan === null) return true; // `open` writes the first two files.
+    const left: Unseen = { first: 0, last: this.segments.length - 1, busy: [] };
+    let failed = false;
+    while (this.spoolBytes > this.maxSpoolBytes) {
+      this.dropSome(left);
+      if (this.dropping.size === 0) return !failed;
+      const gone = await Promise.all(this.dropping.values());
+      if (gone.includes(false)) failed = true;
     }
+    return true;
+  }
+
+  /** Starts to delete files of `left`, as many as make the room that is missing. */
+  private dropSome(left: Unseen): void {
+    const { end } = this.window();
+    const busy = left.busy.splice(0);
+    while (this.spoolBytes - this.leavingBytes > this.maxSpoolBytes) {
+      const i = busy.shift() ?? this.farthest(left);
+      if (i === undefined) break;
+      const sha = this.plan?.segments[i]?.sha256;
+      if (sha === undefined || this.segments[i] === 'pending') continue;
+      // The window, and the segment before the cursor.
+      if (i >= this.cursor - 1 && i < end) continue;
+      if (this.segments[i] === 'ready' && !this.reading.has(sha)) this.drop(i, sha);
+      else left.busy.push(i);
+    }
+    left.busy.push(...busy);
+  }
+
+  /** The next one to look at: the farthest from the cursor, of two as far the one behind it. */
+  private farthest(left: Unseen): number | undefined {
+    if (left.first > left.last) return undefined;
+    return this.cursor - left.first >= left.last - this.cursor ? left.first++ : left.last--;
   }
 
   /** Deletes the file of segment `i`. One that cannot be deleted stays, and all is as before. */
@@ -713,24 +737,19 @@ export class NfxWatchSession {
     // No other segment is ready by this file: it says when it starts, and no two start together.
     this.segments[i] = 'pending';
     this.leavingBytes += size;
-    const ended = (deleted: boolean): void => {
+    const ended = (deleted: boolean): boolean => {
       this.leavingBytes -= size;
       this.dropping.delete(sha);
-      if (deleted) {
-        this.spoolBytes -= size;
-        return;
+      if (deleted) this.spoolBytes -= size;
+      else {
+        this.written.set(sha, size);
+        this.arrived(i);
       }
-      this.written.set(sha, size);
-      // Unless it is being fetched again: that write replaces it.
-      if (this.segments[i] === 'pending') this.arrived(i);
+      return deleted;
     };
     const gone = this.o.fs.unlink(this.o.fs.join(this.o.dir, sha)).then(
-      () => {
-        ended(true);
-      },
-      (err: unknown) => {
-        ended((err as { code?: unknown } | null)?.code === 'ENOENT');
-      },
+      () => ended(true),
+      (err: unknown) => ended((err as { code?: unknown } | null)?.code === 'ENOENT'),
     );
     this.dropping.set(sha, gone);
   }
