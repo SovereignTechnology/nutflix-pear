@@ -80,6 +80,8 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   only the private liked list cannot be read; an unlike, or a dislike in its place, then says
   that it is not done.
 - **A subscription kept private stays private** when another channel is added or removed.
+- **Pictures stored over Pear are shown.** The app dropped the size it needs to fetch them, so an
+  avatar, banner or thumbnail set in the app stayed a placeholder.
 - **A wallet with an `http://` mint, or with more than 16 mints, no longer stops all playback.**
   Other apps can add mints to your wallet, and with one of these the app's video part did not start,
   not even for free videos. It now uses the mints it can, those in Settings first, and the others
