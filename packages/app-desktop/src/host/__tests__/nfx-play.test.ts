@@ -467,6 +467,61 @@ describe('openNfxSession (contracts v11)', () => {
     ]);
   });
 
+  // The worker holds four of these at most: each one left open is lost until a restart.
+  it('a page that goes away while the worker opens its video leaves no session open', async () => {
+    let asked = (): void => undefined;
+    let answer = (): void => undefined;
+    const opening = new Promise<void>((done) => {
+      asked = done;
+    });
+    const answered = new Promise<void>((done) => {
+      answer = done;
+    });
+    r = await rig({
+      nfx: NFX_ON,
+      worker: {
+        handlers: {
+          'nfx.play.open': async (a) => {
+            asked();
+            await answered;
+            return {
+              link: `http://127.0.0.1:45000/${'e'.repeat(32)}/${a.sid}` as const,
+              rendition: '720p',
+              renditions: [{ id: '720p', bandwidth: 2_500_000, resolution: '1280x720' }],
+            };
+          },
+        },
+      },
+    });
+    await r.ready();
+    const creator = new kit.TestSigner();
+    await manifest(creator, 'free-video-10');
+    await beacon(new kit.TestSigner(), creator.pubkey, 'free-video-10');
+    const open = r.host.adapter.openNfxSession(7, addrOf(creator.pubkey, 'free-video-10'));
+    const refused = expect(open).rejects.toMatchObject({ code: 'session-closed' });
+    await opening;
+    r.host.handle({ kind: 'wc-gone', wc: 7 });
+    answer();
+    await refused;
+    const [args] = r.worker().calls('nfx.play.open') as { sid: string }[];
+    expect(r.worker().calls('nfx.play.close')).toEqual([{ sid: args!.sid }]);
+    expect(r.out.filter((m) => m.kind === 'media-link')).toEqual([]);
+    expect(() => r!.host.adapter.nfxSessionOf(7, args!.sid)).toThrow(/session-closed/);
+  });
+
+  it('a page that goes away before a seeder is found asks nothing of the worker', async () => {
+    r = await rig({ nfx: NFX_ON });
+    await r.ready();
+    const creator = new kit.TestSigner();
+    await manifest(creator, 'free-video-11');
+    const open = r.host.adapter.openNfxSession(7, addrOf(creator.pubkey, 'free-video-11'));
+    const refused = expect(open).rejects.toMatchObject({ code: 'session-closed' });
+    r.host.handle({ kind: 'wc-gone', wc: 7 });
+    await beacon(new kit.TestSigner(), creator.pubkey, 'free-video-11');
+    await refused;
+    expect(r.worker().calls('nfx.play.open')).toEqual([]);
+  });
+
   it('a gone webContents closes its sessions, and a dead worker revokes every link', async () => {
     r = await rig({ nfx: NFX_ON });
     await r.ready();

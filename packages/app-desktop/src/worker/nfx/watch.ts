@@ -454,13 +454,10 @@ export class NfxWatchSession {
       return part.bytes.subarray(piece.offset, piece.offset + piece.length);
     if (this.plan === null || this.isClosed()) throw new Error('nfx: the session is not open');
     const i = this.segmentOf.get(part);
-    const sha = part.sha256;
-    this.reading.set(sha, (this.reading.get(sha) ?? 0) + 1);
-    try {
+    return this.using(part.sha256, async (path) => {
       // No index: the init, spooled before `open` answered.
       if (i !== undefined) await this.whenReady(i);
       if (this.isClosed()) throw new Error('nfx: the session closed');
-      const path = this.o.fs.join(this.o.dir, sha);
       const offset = (part.skip ?? 0) + piece.offset;
       const bytes =
         this.o.fs.readRange === undefined
@@ -469,6 +466,14 @@ export class NfxWatchSession {
       if (bytes.byteLength !== piece.length) throw new Error('nfx: a short read from the spool');
       if (i !== undefined) this.countRead(i, piece.offset, piece.length, part.size);
       return bytes;
+    });
+  }
+
+  /** `read` of file `sha`, at its path: the file is not deleted before that has ended. */
+  private async using<T>(sha: string, read: (path: string) => Promise<T>): Promise<T> {
+    this.reading.set(sha, (this.reading.get(sha) ?? 0) + 1);
+    try {
+      return await read(this.o.fs.join(this.o.dir, sha));
     } finally {
       const others = (this.reading.get(sha) ?? 1) - 1;
       if (others > 0) this.reading.set(sha, others);
@@ -513,7 +518,7 @@ export class NfxWatchSession {
   private async readSpooled(sha: string): Promise<Uint8Array | null> {
     if (!this.written.has(sha)) return null;
     try {
-      return await this.o.fs.readFile(this.o.fs.join(this.o.dir, sha));
+      return await this.using(sha, (path) => this.o.fs.readFile(path));
     } catch {
       return null;
     }

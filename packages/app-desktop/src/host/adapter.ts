@@ -210,6 +210,8 @@ export interface DesktopAdapterOptions {
   readonly relayInfo?: nostr.RelayInfoFetch;
 }
 
+/** Why an open that outlived its page is refused. */
+const PAGE_GONE = 'the page went away while the session opened';
 /** Per page in the in-memory paged lists (history). */
 const LIST_PAGE = 20;
 /** Comments per page (the mock's size). */
@@ -1063,6 +1065,22 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     addr: NfxAddress,
     rendition?: string,
   ): Promise<NfxHostSession> {
+    // Tracked against its page's life, as a paid open is (`closeOwner`). The wait for a beacon is
+    // long enough for the viewer to leave, and the worker holds only a few of these sessions.
+    const opening = this.sessions.beginOpen(owner);
+    try {
+      return await this.openFree(opening, owner, addr, rendition);
+    } finally {
+      opening.done();
+    }
+  }
+
+  private async openFree(
+    opening: OpeningSession,
+    owner: number,
+    addr: NfxAddress,
+    rendition?: string,
+  ): Promise<NfxHostSession> {
     const settings = this.o.settings.get();
     const beaconRelays = this.beaconReadRelays();
     const video = await this.nfxVideo(addr);
@@ -1080,6 +1098,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       (evs) => sourcesOf(evs).held.seeders > 0,
       this.o.nfxBeaconWaitMs,
     );
+    if (opening.gone()) fail('session-closed', PAGE_GONE);
     const sources = sourcesOf(events);
     // Pear #97: a source that holds no rendition (an iroh endpoint without one's ticket) is none.
     if (sources.held.seeders === 0) fail('no-seeders', 'nobody seeding this NFX video is online');
@@ -1097,6 +1116,11 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       // Pear #97: the worker plays a rendition someone holds, the most-held one by default.
       held: sources.held,
     });
+    if (opening.gone()) {
+      // Nobody holds this session: the worker closes it at once, and it is never registered.
+      await this.o.worker('nfx.play.close', { sid }).catch(() => undefined);
+      fail('session-closed', PAGE_GONE);
+    }
     const s = new NfxHostSession({
       sid,
       owner,
@@ -1141,8 +1165,9 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
 
   /**
    * Opens a paid session for `owner` (a webContents id; 0 = in-process). Backstop: every other
-   * unpaused session of the same owner is paused before the worker opens this one, and again
-   * once it is registered (two concurrent opens cannot both end up playing).
+   * unpaused session of the same owner is paused once this one is registered (two concurrent
+   * opens cannot both end up playing). Not before: when the worker refuses this one, the current
+   * one plays on. A new session buys nothing until its link is read, and nobody has that yet.
    */
   async openSession(
     owner: number,
@@ -1174,7 +1199,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     // Round 3 (pear #196, the maintainer's decision): above the amount set, the user confirms the
     // price first — before a slot is held, a top-up runs or anything is paused or opened.
     await this.confirmPrice(opening, video, r);
-    if (opening.gone()) fail('session-closed', 'the page went away while the session opened');
+    if (opening.gone()) fail('session-closed', PAGE_GONE);
     // 2026-12 review: a session slot is held BEFORE the balance check — the auto top-up it may
     // start moves sats, never for a session the cap would refuse — and the session is authorised
     // before any other is paused: a refused open (a quality switch at the cap) leaves the current
@@ -1192,7 +1217,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     try {
       await this.checkBalance(video);
       // Nothing awaits between this check and the authorisation.
-      if (opening.gone()) fail('session-closed', 'the page went away while the session opened');
+      if (opening.gone()) fail('session-closed', PAGE_GONE);
       plane = this.o.money?.();
       plane?.authorizeSession(
         sid,
@@ -1207,7 +1232,6 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     const prefetchSeconds = carry?.prefetchSeconds ?? this.o.settings.get().prefetchSeconds;
     let res: WorkerMethodTable['play.open'][1];
     try {
-      await this.sessions.pauseOthers({ owner, sid });
       res = await this.o.worker('play.open', {
         sid,
         videoId: video.id,
@@ -1258,7 +1282,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       // The page went away while the worker opened it: nobody holds this session, so it is
       // closed at once (its tail paid, its slot given back) and never registered.
       await session.closeAsync();
-      fail('session-closed', 'the page went away while the session opened');
+      fail('session-closed', PAGE_GONE);
     }
     this.sessions.add(session);
     // Main learns the link BEFORE anyone learns the token (HostOut ordering, protocol.ts).
@@ -1306,7 +1330,7 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     };
     const ask = this.o.confirmPlay;
     const ok = ask === undefined ? false : await ask(form, opening.signal).catch(() => false);
-    if (opening.gone()) fail('session-closed', 'the page went away while the session opened');
+    if (opening.gone()) fail('session-closed', PAGE_GONE);
     if (!ok) fail('forbidden', 'the play was not confirmed');
   }
 
