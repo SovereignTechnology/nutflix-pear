@@ -72,6 +72,7 @@ import {
   manifest,
   nfx,
   nostr,
+  payProtocol,
 } from '@sovit/core';
 
 import { toHex } from '../ipc/codec.js';
@@ -136,7 +137,7 @@ import {
   ownReactions,
 } from './social/reactions.js';
 import type { MoneyPlane } from './money.js';
-import { sessionBudgetBlocks } from './money.js';
+import { sessionBudgetBlocks, streamingMints } from './money.js';
 import type { AutoTopUp, TopUpOutcome } from './topup/auto-topup.js';
 import type { WalletProvider } from './wallet.js';
 import { DEV_BALANCE_SATS, SwitchingWallet } from './wallet.js';
@@ -1315,7 +1316,8 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       fail('payments-unavailable', 'no wallet in Stage 1 (run with --dev-mocks for fake sats)');
     // Only the mints the media worker pays at (`streamingMints`). Sats at any other would let the
     // play open, only to stop unpaid after its first blocks, and a top-up there would help nobody.
-    const payable = this.o.money?.()?.payments().mints;
+    const plane = this.o.money?.();
+    const payable = plane?.payments().mints;
     const mints =
       payable === undefined
         ? video.price.mints
@@ -1344,18 +1346,29 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
       }
     }
     if (balances.some((b) => b > 0)) return;
-    // The worker learns its mints when it starts: one added in Settings since then is not among
-    // them, and one the wallet alone lists may be left out for good.
+    // The worker learns its mints when it starts, so a change in Settings counts after a restart.
+    // A mint that would still be left out then needs another change there first.
     const listed = this.o.settings.get().defaultMints;
-    for (const m of video.price.mints)
-      if (!mints.includes(m) && (listed.includes(m) || (await this.wallet.balance(m)) > 0))
+    const afterRestart = streamingMints([...new Set([...(plane?.mints ?? []), ...listed])], listed);
+    for (const m of video.price.mints) {
+      if (mints.includes(m)) continue;
+      const inSettings = listed.includes(m);
+      const holdsSats = (await this.wallet.balance(m)) > 0;
+      if (afterRestart.includes(m) && (inSettings || holdsSats))
         fail(
           'payments-unavailable',
-          listed.includes(m)
-            ? `this app pays at ${m} once it is restarted: the mint was added since it started`
-            : `this app cannot stream payments at ${m}, where the wallet holds sats: ` +
-                'add that mint in Settings, then restart the app',
+          `this app pays at ${m} once it is restarted: the mints in Settings changed since it started`,
         );
+      if (holdsSats)
+        fail(
+          'payments-unavailable',
+          `this app cannot stream payments at ${m}, where the wallet holds sats: ` +
+            (inSettings
+              ? `it pays at ${String(payProtocol.MAX_HELLO_MINTS)} mints at most. ` +
+                'Remove one you do not need in Settings, then restart the app'
+              : 'add that mint in Settings, then restart the app'),
+        );
+    }
     fail('no-balance', `no balance at ${video.price.mints[0] ?? 'any accepted mint'}`);
   }
 

@@ -158,6 +158,17 @@ describe('a wallet that lists mints streaming payments cannot use', () => {
     expect(await refusal(adapter.play(both.id))).toBe('opened');
     expect(rr.worker().calls('play.open')).toHaveLength(1);
 
+    // Listed in Settings now, it comes before the wallet's others: a restart is all it takes.
+    await adapter.updateSettings({ defaultMints: [left] });
+    expect(((await refusal(adapter.play(only.id))) as IpcError).message).toContain('restarted');
+
+    // With too many in Settings a restart changes nothing: one has to go.
+    await adapter.updateSettings({ defaultMints: many(MAX + 2) });
+    const full = (await refusal(adapter.play(only.id))) as IpcError;
+    expect(full.code).toBe('payments-unavailable');
+    expect(full.message).toContain(`${String(MAX)} mints at most`);
+    expect(full.message).not.toContain('restarted');
+
     // Nothing anywhere stays what it was.
     const none = await videoAt(rr, [mint(1), mint(MAX)]);
     expect(await refusal(adapter.play(none.id))).toMatchObject({
