@@ -943,6 +943,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
     // While nobody can say which, the PAY waits: its viewer must not be banned for that.
     const verdict = async (i: Pending): Promise<'redeemed' | 'retry' | 'double-spend'> => {
       if (!retried.has(i)) return 'double-spend';
+      if (silent.has(mint)) return 'retry';
       try {
         const { mint: at, proofs: set } = i.msg.seederProofs;
         const ours = await silent.ask(
@@ -969,10 +970,12 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
         // As without the check.
       }
     if (flags === null) {
-      // Nobody says which: redeem one PAY at a time, so that a spent one holds up only itself.
-      for (const i of items) {
+      // Nobody says which: in halves, down to the spent one, so that it holds up only itself. The
+      // others stay together as far as that goes, for the mint takes its fee for every swap.
+      const half = Math.ceil(items.length / 2);
+      for (const some of [items.slice(0, half), items.slice(half)]) {
         if (silent.has(mint)) return;
-        await this.redeemGroup(mint, [i], retried, out, silent);
+        await this.redeemGroup(mint, some, retried, out, silent);
       }
       return;
     }
@@ -987,7 +990,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
     }
     // The rest were not spent: redeem them together now (no recursion into another "spent"
     // split unless the mint changes its mind — then they come back next flush).
-    if (clean.length > 0) {
+    if (clean.length > 0 && !silent.has(mint)) {
       try {
         await silent.ask(mint, SILENT_MINT_MS, () =>
           redeem({ mint, proofs: clean.flatMap((i) => i.msg.seederProofs.proofs) }),
@@ -1001,10 +1004,11 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
 
   /**
    * Forward the creator sets of `items` (all at the nutzap stage): grouped by creator key × mint ×
-   * core, one `nutzap` per group (F34), or more where a group is too large for one call. Before a set's FIRST nutzap its proofs are checked at the
-   * mint (F11): a spent one is a double-spend of the creator's share — ban, not forwarded. Only
-   * once: a retry after a nutzap that may have landed (and been redeemed by the creator) must not
-   * read the creator's own spend as fraud.
+   * core, one `nutzap` per group (F34), or more where a group is too large for one call. Before a
+   * set's FIRST nutzap its proofs are checked at the mint (F11): a spent one is a double-spend of the
+   * creator's share — ban, not forwarded. Only once: a retry after a nutzap that may have landed
+   * (and been redeemed by the creator) must not read the creator's own spend as fraud. Nor does it
+   * share a nutzap with new sets: a creator who has redeemed some of its proofs may not get the rest.
    */
   private async forwardAll(
     items: readonly Pending[],
@@ -1017,21 +1021,27 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
     const groups = new Map<string, Pending[]>();
     for (const i of items) {
       const c = i.msg.creatorProofs;
-      const k = `${c.lockedTo.toLowerCase()}|${c.mint}|${i.msg.range.core}`;
+      const again = String(i.creatorChecked === true);
+      const k = `${c.lockedTo.toLowerCase()}|${c.mint}|${i.msg.range.core}|${again}`;
       groups.set(k, [...(groups.get(k) ?? []), i]);
     }
     const calls = [...groups.values()].flatMap((g) =>
       inCalls(g, (i) => i.msg.creatorProofs.proofs.length),
     );
     for (const group of calls) {
-      if (silent.has(RELAYS)) break;
+      const head = group[0];
+      if (head === undefined) continue;
+      const { lockedTo, mint } = head.msg.creatorProofs;
+      // The share of our own video is redeemed at its mint, not published.
+      const own = lockedTo.toLowerCase() === this.config.ownP2pk.toLowerCase();
+      const who = own ? mint : RELAYS;
+      if (silent.has(who)) continue;
       let send = group;
       const unchecked = group.filter((i) => i.creatorChecked !== true);
       const check = this.deps.checkSpent;
       if (check !== undefined && unchecked.length > 0) {
-        const mint = unchecked[0]?.msg.creatorProofs.mint;
         let flags: readonly boolean[] | null = null;
-        if (mint !== undefined && !silent.has(mint))
+        if (!silent.has(mint))
           try {
             const proofs = unchecked.flatMap((i) => i.msg.creatorProofs.proofs);
             flags = await silent.ask(mint, SILENT_MINT_MS, () => check({ mint, proofs }));
@@ -1056,18 +1066,12 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
         }
         send = group.filter((i) => !spent.has(i));
       }
-      const head = send[0];
-      if (head === undefined) continue;
+      if (send.length === 0) continue;
       const proofs = send.flatMap((i) => i.msg.creatorProofs.proofs);
       try {
-        await silent.ask(RELAYS, SILENT_RELAYS_MS, () =>
+        await silent.ask(who, own ? SILENT_MINT_MS : SILENT_RELAYS_MS, () =>
           nutzap(
-            {
-              mint: head.msg.creatorProofs.mint,
-              unit: 'sat',
-              lockedTo: head.msg.creatorProofs.lockedTo,
-              proofs,
-            },
+            { mint, unit: 'sat', lockedTo, proofs },
             {
               core: head.msg.range.core,
               peers: [...new Set(send.map((i) => i.peer))],

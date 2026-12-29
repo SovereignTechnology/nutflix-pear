@@ -731,7 +731,7 @@ export class Spender {
     try {
       fresh = (await w.completeSwap(preview)).keep;
     } catch (e) {
-      const r = await this.afterFailure(w, op, e, memo);
+      const r = await this.afterFailure(w, op, e, memo, prior !== undefined);
       if (r !== null) return proofTotal(r.keep.map(fromCashu)) as Sats;
       throw receiveError(e);
     }
@@ -979,7 +979,8 @@ export class Spender {
       proofs = await w.completeMint(preview);
     } catch (e) {
       if (op === undefined) await this.collided(w, e, quote.mint);
-      const r = op === undefined ? null : await this.afterFailure(w, op, e, memo);
+      const r =
+        op === undefined ? null : await this.afterFailure(w, op, e, memo, prior !== undefined);
       if (r !== null) return proofTotal(r.keep.map(fromCashu)) as Sats;
       throw new WalletError('mint-error', `minting failed (${errorName(e)})`);
     }
@@ -1652,14 +1653,19 @@ export class Spender {
    * Otherwise (no answer, or "already signed"): recover what the mint signed; `null` when it
    * signed nothing (yet) — the entry stays, for a retry or a later settle. A counter collision
    * (ADR 0016 §4) throws `CounterCollision` (the entry is gone) for `twice` to run it again.
+   *
+   * `again`: the entry is the one of an earlier attempt whose answer never came. A refusal is then
+   * about this attempt only, and often because the first one ran ("already spent", "outputs already
+   * signed", under whatever code): the entry stays until the mint has been asked, or its wait is over.
    */
   private async afterFailure(
     w: CashuTsWallet,
     op: PendingOp,
     e: unknown,
     memo: string,
+    again = false,
   ): Promise<Restored | null> {
-    if (await this.refused(w, op, e)) {
+    if (!again && (await this.refused(w, op, e))) {
       await this.drop(op);
       return null;
     }
