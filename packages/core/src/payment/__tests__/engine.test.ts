@@ -18,6 +18,7 @@ import { getPubKeyFromPrivKey, type RequestFn } from '@cashu/cashu-ts';
 import type {
   CashuP2pkPubkey,
   CashuProof,
+  CoreKeyHex,
   LockedProofSet,
   MintUrl,
   PayMessage,
@@ -39,6 +40,7 @@ import {
 import { PAY1_TAG } from '../lock.js';
 import { SeenSecrets } from '../seen.js';
 import {
+  CORE_A,
   CORE_B,
   CREATOR_P2PK,
   MINT_A,
@@ -636,7 +638,7 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
       check?: boolean;
       own?: boolean;
       persist?: (items: readonly PendingPay[]) => void;
-      nutzap?: (set: LockedProofSet) => Promise<void>;
+      nutzap?: (set: LockedProofSet, ctx: { readonly core: CoreKeyHex }) => Promise<void>;
       feePpk?: number;
       onRedeem?: (n: number) => void;
       /** NUT-09 at the mint (default on): the seeder's wallet journals its redeems (ADR 0014). */
@@ -722,13 +724,14 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
       target: RealPaymentEngine,
       blocks: number,
       p: PricePolicy = policy,
+      core: CoreKeyHex = CORE_B,
     ): Promise<PayMessage> => {
       const v2 = new RealPaymentEngine({
         config: { ...config, acceptedMints: [], ownPubkey: OTHER_VIEWER },
         wallet: viewerWallet,
       });
-      upload(target, OTHER_VIEWER, blocks, { core: CORE_B, policy: p });
-      return v2.pay(range(0, blocks - 1, CORE_B), who, p);
+      upload(target, OTHER_VIEWER, blocks, { core, policy: p });
+      return v2.pay(range(0, blocks - 1, core), who, p);
     };
     return { mint, seeder, seederWallet, seederDeps, msg, policy, zaps, otherViewer };
   }
@@ -754,11 +757,32 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
     expect(await w.seeder.flush()).toMatchObject({ failed: 1 });
     expect(w.seeder.isBanned(VIEWER)).toBe(true);
     expect(w.zaps).toHaveLength(0);
+    expect(w.seeder.pendingCount()).toBe(0);
     const legacy = await world({ nut09: false });
     legacy.mint.dropNextResponse();
     await legacy.seeder.flush();
     expect(await legacy.seeder.flush()).toMatchObject({ failed: 1 });
     expect(legacy.seeder.isBanned(VIEWER)).toBe(true);
+  });
+
+  it('F31: while the mint cannot be asked whose spend it was, the PAY waits — no ban', async () => {
+    let down = true;
+    const w = await world({
+      own: true,
+      nut09: false,
+      wrap:
+        (inner) =>
+        <T>(args: Parameters<RequestFn>[0]): Promise<T> =>
+          args.endpoint.endsWith('/v1/checkstate') && down
+            ? Promise.reject(new Error('connect ETIMEDOUT'))
+            : inner<T>(args),
+    });
+    w.mint.dropNextResponse();
+    await w.seeder.flush(); // redeemed at the mint, and the answer lost
+    expect(await w.seeder.flush()).toEqual({ swapped: 0, nutzapped: 0, failed: 0 });
+    expect(w.seeder.isBanned(VIEWER)).toBe(false);
+    down = false;
+    expect(await w.seeder.flush()).toEqual({ swapped: 12, nutzapped: 8, failed: 0 });
   });
 
   // Security review F31's test, with NUT-09 (ADR 0014): the seeder's wallet journals the redeem
@@ -934,6 +958,18 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
     expect(r).toEqual({ swapped: 12, nutzapped: 0, failed: 1 });
     expect(w.seeder.isBanned(VIEWER)).toBe(true);
     expect(w.zaps).toHaveLength(0);
+    expect(w.seeder.pendingCount()).toBe(0);
+  });
+
+  it('a PAY that has nothing for a creator is done once it is redeemed', async () => {
+    const w = await world();
+    await w.seeder.flush();
+    const all: PricePolicy = { ...w.policy, split: { seeder: 100, creator: 0 } };
+    const msg = await w.otherViewer(w.seeder, 4, all);
+    expect(msg.creatorProofs.proofs).toEqual([]);
+    expect(await w.seeder.verify(OTHER_VIEWER, msg, all)).toMatchObject({ ok: true });
+    expect(await w.seeder.flush()).toEqual({ swapped: 20, nutzapped: 0, failed: 0 });
+    expect(w.seeder.pendingCount()).toBe(0);
   });
 
   it('F11: the creator set is checked only before its FIRST nutzap — a retry never reads the creator’s own redemption as fraud', async () => {
@@ -974,6 +1010,163 @@ describe('real engine — flush robustness (security review F11, F12, F31)', () 
       ok: false,
       reason: 'double-spend',
     });
+  });
+
+  /** A flush that has redeemed `msg` of `world` and waits in its nutzap until `finish`. */
+  async function flushing(before?: (w: Awaited<ReturnType<typeof world>>) => Promise<void>) {
+    const snapshots: (readonly PendingPay[])[] = [];
+    let arrived: () => void = () => undefined;
+    let finish: () => void = () => undefined;
+    const inNutzap = new Promise<void>((resolve) => (arrived = resolve));
+    const published = new Promise<void>((resolve) => (finish = resolve));
+    const w = await world({
+      own: true,
+      check: true,
+      nut09: false,
+      persist: (items) => snapshots.push(items),
+      nutzap: () => {
+        arrived();
+        return published;
+      },
+    });
+    await before?.(w);
+    const flushed = w.seeder.flush();
+    await inNutzap;
+    return { ...w, flushed, finish, saved: () => snapshots.at(-1) ?? [] };
+  }
+
+  it('F12: a PAY accepted while a flush runs is saved together with those that the flush still has', async () => {
+    const w = await flushing();
+    const other = await w.otherViewer(w.seeder, 4);
+    expect(await w.seeder.verify(OTHER_VIEWER, other, w.policy)).toMatchObject({ ok: true });
+    expect(w.saved().map((p) => [p.peer, p.stage])).toEqual([
+      [VIEWER, 'nutzap'],
+      [OTHER_VIEWER, 'redeem'],
+    ]);
+    w.finish();
+    expect(await w.flushed).toEqual({ swapped: 12, nutzapped: 8, failed: 0 });
+    expect(w.saved().map((p) => p.peer)).toEqual([OTHER_VIEWER]);
+  });
+
+  it('F12: after a crash during its nutzap, a PAY whose creator has redeemed it is no double-spend', async () => {
+    const w = await flushing();
+    // The nutzap reached the creator, who redeemed it; then this seeder crashed.
+    w.mint.markSpent(w.msg.creatorProofs.proofs);
+    const after = new RealPaymentEngine({
+      ...w.seederDeps,
+      nutzap: () => Promise.resolve(),
+      seen: new SeenSecrets(),
+    });
+    after.restorePending(w.saved());
+    expect(await after.flush()).toMatchObject({ nutzapped: 8, failed: 0 });
+    expect(after.isBanned(VIEWER)).toBe(false);
+  });
+
+  it('F12: a PAY that a flush is done with is not saved again, while the flush goes on', async () => {
+    const snapshots: (readonly PendingPay[])[] = [];
+    const cores: string[] = [];
+    let finish: () => void = () => undefined;
+    const published = new Promise<void>((resolve) => (finish = resolve));
+    const w = await world({
+      persist: (items) => snapshots.push(items),
+      nutzap: (_set, ctx) => {
+        cores.push(ctx.core);
+        return cores.length === 1 ? Promise.resolve() : published;
+      },
+    });
+    const last = 'd4'.repeat(32) as CoreKeyHex;
+    const pay = async (core: CoreKeyHex): Promise<void> => {
+      const msg = await w.otherViewer(w.seeder, 4, w.policy, core);
+      expect(await w.seeder.verify(OTHER_VIEWER, msg, w.policy)).toMatchObject({ ok: true });
+    };
+    await pay(CORE_A);
+    const flushed = w.seeder.flush();
+    await vi.waitFor(() => {
+      expect(cores).toEqual([CORE_B, CORE_A]);
+    });
+    await pay(last);
+    expect(snapshots.at(-1)?.map((p) => [p.msg.range.core, p.stage])).toEqual([
+      [CORE_A, 'nutzap'],
+      [last, 'redeem'],
+    ]);
+    finish();
+    await flushed;
+  });
+
+  it('F12: a double-spend of a creator share stays saved, as not checked, while the flush goes on', async () => {
+    const w = await flushing(async (at) => {
+      const other = await at.otherViewer(at.seeder, 4);
+      expect(await at.seeder.verify(OTHER_VIEWER, other, at.policy)).toMatchObject({ ok: true });
+      at.mint.markSpent(at.msg.creatorProofs.proofs);
+    });
+    expect(w.seeder.isBanned(VIEWER)).toBe(true);
+    // A crash now may come before the host has saved the ban: the check finds it again.
+    expect(w.saved().map((p) => [p.peer, p.stage, p.creatorChecked])).toEqual([
+      [VIEWER, 'nutzap', undefined],
+      [OTHER_VIEWER, 'nutzap', true],
+    ]);
+    w.finish();
+    expect(await w.flushed).toMatchObject({ nutzapped: 8, failed: 1 });
+    expect(w.saved()).toEqual([]);
+  });
+
+  it('however many PAYs wait, no call carries more proofs than one set may', async () => {
+    const w = await world();
+    const calls = { redeem: [] as number[], check: [] as number[], nutzap: [] as number[] };
+    const seeder = new RealPaymentEngine({
+      ...w.seederDeps,
+      seen: new SeenSecrets(),
+      redeem: (set) => {
+        calls.redeem.push(set.proofs.length);
+        return Promise.resolve(sats(total(set.proofs)));
+      },
+      checkSpent: (set) => {
+        calls.check.push(set.proofs.length);
+        return Promise.resolve(set.proofs.map(() => false));
+      },
+      nutzap: (set) => {
+        calls.nutzap.push(set.proofs.length);
+        return Promise.resolve();
+      },
+    });
+    const set = (s: LockedProofSet, n: number): LockedProofSet => ({
+      ...s,
+      proofs: s.proofs.map((p) => ({ ...p, secret: `${p.secret} ${String(n)}` })),
+    });
+    const { seederProofs, creatorProofs } = w.msg;
+    seeder.restorePending(
+      Array.from({ length: 150 }, (_, n) => ({
+        peer: VIEWER,
+        msg: {
+          ...w.msg,
+          seederProofs: set(seederProofs, n),
+          creatorProofs: set(creatorProofs, n),
+        },
+        stage: 'redeem' as const,
+      })),
+    );
+    expect(await seeder.flush()).toEqual({ swapped: 150 * 12, nutzapped: 150 * 8, failed: 0 });
+    expect(seeder.pendingCount()).toBe(0);
+    for (const [call, of] of [
+      [calls.redeem, seederProofs],
+      [calls.check, creatorProofs],
+      [calls.nutzap, creatorProofs],
+    ] as const) {
+      expect(call.reduce((a, n) => a + n, 0)).toBe(150 * of.proofs.length);
+      expect(Math.max(...call)).toBeLessThanOrEqual(MAX_PROOFS_PER_SET);
+      expect(call.length).toBeLessThan(150);
+    }
+  });
+
+  it('a PAY that a flush still has counts as pending, and moves with its account', async () => {
+    const w = await flushing();
+    expect(w.seeder.pendingCount()).toBe(1);
+    w.seeder.rebind(VIEWER, OTHER_VIEWER);
+    expect(w.saved().map((p) => p.peer)).toEqual([OTHER_VIEWER]);
+    w.finish();
+    await w.flushed;
+    expect(w.seeder.pendingCount()).toBe(0);
+    expect(w.saved()).toEqual([]);
   });
 });
 

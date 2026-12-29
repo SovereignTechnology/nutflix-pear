@@ -239,6 +239,12 @@ describe('WorkerRpc', () => {
     const p5 = r.rpc.request('studio.publish', draft);
     r.rpc.end();
     await expect(p5).rejects.toMatchObject({ code: 'backend-down' });
+    // Asked after the end: refused at once, not at the deadline, and nothing is written.
+    const written = r.out.length;
+    await expect(r.rpc.request('studio.publish', draft)).rejects.toMatchObject({
+      message: expect.stringContaining('host pipe closed') as string,
+    });
+    expect(r.out).toHaveLength(written);
   });
 
   it('the default worker → host deadline is WORKER_HOST_REQUEST_TIMEOUT_MS, pay.build included (ADR 0012 amendment)', async () => {

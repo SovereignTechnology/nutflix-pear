@@ -446,6 +446,12 @@ describe('MoneyPlane: seller hooks', () => {
     };
     await h['seller.nutzap']!({ set: own, core: CORE });
     expect(await plane.wallet.balance(MINT)).toBe(4);
+    // The worker went away before the answer: it asks again, then together with a later share.
+    await h['seller.nutzap']!({ set: own, core: CORE });
+    expect(await plane.wallet.balance(MINT)).toBe(4);
+    const later = mint.issue(2, { p2pk: plane.p2pk });
+    await h['seller.nutzap']!({ set: { ...own, proofs: [...own.proofs, ...later] }, core: CORE });
+    expect(await plane.wallet.balance(MINT)).toBe(6);
     const toCreator = {
       mint: MINT,
       unit: 'sat' as const,
