@@ -118,7 +118,8 @@ describe('renditionMembers', () => {
     };
     expect(renditionMembers(list, padded(MAX_PLAYLIST_BYTES)).ok).toBe(true);
     expect(renditionMembers(list, padded(MAX_PLAYLIST_BYTES + 1)).ok).toBe(false);
-  });
+    // Millions of lines: under a second, but coverage makes it several.
+  }, 30_000);
 });
 
 describe('progressiveLayout and locate', () => {
