@@ -214,6 +214,8 @@ export class NfxWatchSession {
   private readonly written = new Map<string, number>();
   /** Files being deleted to make room, by sha: the writes that need the room wait for them. */
   private readonly dropping = new Map<string, Promise<void>>();
+  /** Files whose deletion failed, by sha: still counted, until they are written again. */
+  private readonly undeleted = new Set<string>();
   /** How many reads use a file now, by sha: it is not deleted meanwhile. */
   private readonly reading = new Map<string, number>();
   /** Bytes in the spool: the writes under way too, and a file until its deletion succeeded. */
@@ -642,7 +644,9 @@ export class NfxWatchSession {
   }
 
   private async write(sha: string, bytes: Uint8Array): Promise<void> {
-    this.spoolBytes += bytes.byteLength;
+    await this.dropping.get(sha);
+    // A file that could not be deleted is counted already, and this write replaces it.
+    if (!this.undeleted.delete(sha)) this.spoolBytes += bytes.byteLength;
     // A deletion that fails makes no room: others are tried, while there are any.
     while (this.spoolBytes > this.maxSpoolBytes) {
       this.makeRoom();
@@ -650,7 +654,7 @@ export class NfxWatchSession {
       await Promise.all(this.dropping.values());
     }
     this.dirReady ??= this.o.fs.mkdir(this.o.dir, { recursive: true });
-    await Promise.all([this.dirReady, this.dropping.get(sha)]);
+    await this.dirReady;
     await this.o.fs.writeFile(this.o.fs.join(this.o.dir, sha), bytes);
     this.written.set(sha, bytes.byteLength);
   }
@@ -699,6 +703,7 @@ export class NfxWatchSession {
         ended(size);
       },
       () => {
+        this.undeleted.add(sha);
         ended(0); // Still there, so it still counts.
       },
     );

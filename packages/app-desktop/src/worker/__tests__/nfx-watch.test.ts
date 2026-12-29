@@ -511,6 +511,41 @@ describe('NfxWatchSession', () => {
     expect(disk.deleted).toEqual([join(dir, v.segmentShas[0]!)]);
   });
 
+  it('a file that could not be deleted counts once when it is fetched again', async () => {
+    const bodies = segments(20);
+    const v = testNfxVideo(bodies);
+    const dir = await spoolDir();
+    let busy = (): void => undefined;
+    const deleted: string[] = [];
+    const s = session(v, dir, memoryFetcher(v.files), {
+      prefetchSeconds: 0,
+      maxSpoolBytes: bodies.reduce((sum, b) => sum + b.length, INIT.length) - 1,
+      fs: {
+        ...nodeFs,
+        unlink: (path) => {
+          if (deleted.push(path) > 1) return nodeFs.unlink(path);
+          return new Promise((_resolve, reject) => {
+            busy = () => {
+              reject(new Error('busy'));
+            };
+          });
+        },
+      },
+    });
+    const { layout } = await s.open();
+    const read = (i: number): Promise<Uint8Array> =>
+      s.read(nfx.locate(layout, v.segmentAt[i]!, 4)[0]!);
+    for (let i = 19; i > 3; i--) await read(i);
+    // The last one that is missing needs the room of the last segment, which is then asked for.
+    const third = read(3);
+    await until(() => deleted.length > 0, 'a deletion');
+    const last = read(19);
+    await sleep(5);
+    busy();
+    await Promise.all([third, last]);
+    expect(deleted).toEqual([19, 0].map((i) => join(dir, v.segmentShas[i]!)));
+  });
+
   it('does not delete a file that is being read; it goes later', async () => {
     const v = testNfxVideo(segments(20));
     const dir = await spoolDir();
