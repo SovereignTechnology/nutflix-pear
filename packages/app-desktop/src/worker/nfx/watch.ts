@@ -159,6 +159,14 @@ export interface NfxSpool {
 
 type SegmentState = 'pending' | 'fetching' | 'ready';
 
+/** The segments from the one the player reads to where the fetches ahead of it end. */
+interface Window {
+  /** The first segment past it. */
+  readonly end: number;
+  /** All before this one were asked for. None is pending again: `makeRoom` leaves them alone. */
+  next: number;
+}
+
 interface Waiter {
   resolve(): void;
   reject(err: Error): void;
@@ -235,6 +243,8 @@ export class NfxWatchSession {
   private inFlight = 0;
   /** The segment the player read last. */
   private cursor = 0;
+  /** The window from the cursor, once it was asked for. */
+  private ahead: Window | null = null;
   /** Pear #123: files fetched, each checked against its sha256 by the transport that brought it. */
   private verified = 0;
   private closing: Promise<void> | null = null;
@@ -583,9 +593,14 @@ export class NfxWatchSession {
   /** A segment a read waits for; else the next pending one from the cursor, within the window. */
   private nextSegment(): number | undefined {
     for (const i of this.wanted) if (this.segments[i] === 'pending') return i;
-    const end = this.windowEnd();
-    for (let i = this.cursor; i < end; i++) if (this.segments[i] === 'pending') return i;
-    return undefined;
+    const w = this.window();
+    while (w.next < w.end && this.segments[w.next] !== 'pending') w.next++;
+    return w.next < w.end ? w.next : undefined;
+  }
+
+  /** Worked out once for each place of the cursor: a window can have very many segments. */
+  private window(): Window {
+    return (this.ahead ??= { end: this.windowEnd(), next: this.cursor });
   }
 
   /** Where the window from the cursor ends: `prefetchSeconds` of media, `maxAheadBytes` at most. */
@@ -670,8 +685,7 @@ export class NfxWatchSession {
     if (this.plan === null) return;
     const segments = this.plan.segments;
     const from = Math.max(0, this.cursor - 1);
-    const to = this.windowEnd();
-    const near = new Set(segments.slice(from, to).map((s) => s.sha256));
+    const to = this.window().end;
     let first = 0;
     let last = segments.length - 1;
     while (
@@ -680,21 +694,20 @@ export class NfxWatchSession {
     ) {
       const i = first < from && (last < to || from - first >= last - to) ? first++ : last--;
       const sha = segments[i]?.sha256;
-      if (sha === undefined || this.segments[i] !== 'ready') continue;
-      if (!near.has(sha) && !this.reading.has(sha)) this.drop(sha);
+      if (sha === undefined || this.segments[i] !== 'ready' || this.reading.has(sha)) continue;
+      this.drop(sha);
+      // No other segment is ready by this file: it says when it starts, and no two start together.
+      this.segments[i] = 'pending';
     }
   }
 
-  /** Deletes a segment's file: every segment that is this file is to be fetched again. */
+  /** Deletes a segment's file. */
   private drop(sha: string): void {
     const size = this.written.get(sha);
     if (size === undefined) return;
     this.written.delete(sha);
     this.spooled.delete(sha);
     this.leavingBytes += size;
-    this.plan?.segments.forEach((s, i) => {
-      if (s.sha256 === sha && this.segments[i] === 'ready') this.segments[i] = 'pending';
-    });
     const ended = (freed: number): void => {
       this.spoolBytes -= freed;
       this.leavingBytes -= size;
@@ -729,6 +742,7 @@ export class NfxWatchSession {
   private async whenReady(i: number): Promise<void> {
     if (this.cursor !== i) {
       this.cursor = i;
+      this.ahead = null;
       this.pump();
     }
     if (this.segments[i] === 'ready') return;

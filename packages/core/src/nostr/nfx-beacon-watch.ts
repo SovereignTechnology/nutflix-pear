@@ -269,7 +269,9 @@ export class NfxBeaconWatch {
   }
 
   private add(w: Watched, ev: NostrEvent): void {
-    if (this.closed || utf8(ev.content).length > MAX_BEACON_BYTES) return;
+    if (this.closed) return;
+    // A string has no fewer bytes than letters, so one that is far too long is not encoded.
+    if (ev.content.length > MAX_BEACON_BYTES || utf8(ev.content).length > MAX_BEACON_BYTES) return;
     const now = this.d.now();
     const had = w.events.get(ev.pubkey);
     // One past its time counts no more, however far ahead it was dated.

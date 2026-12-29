@@ -372,6 +372,26 @@ describe('NfxBeaconWatch', () => {
     expect(w.seen(v)).toEqual([large, short]);
   });
 
+  it('content of more letters than a beacon has bytes is not even encoded', () => {
+    const { w, subs, clock } = rigged();
+    const v = video(19);
+    w.watch(v, [R1]);
+    const { content, tags } = beacon(v, clock.now);
+    const long = (letters: number): NostrEvent =>
+      signed(generateSecretKey(), clock.now, tags, content.padEnd(letters));
+    const [most, over] = [long(MAX_BEACON_BYTES), long(MAX_BEACON_BYTES + 1)];
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      subs[0]?.push(over);
+      expect(encode).not.toHaveBeenCalled();
+      subs[0]?.push(most);
+      expect(encode).toHaveBeenCalledWith(most.content);
+    } finally {
+      encode.mockRestore();
+    }
+    expect(w.seen(v)).toEqual([most]);
+  });
+
   it('a relay that floods is read no faster than MAX_BEACONS_PER_S; the others still are', () => {
     const { w, subs, clock, advance } = rigged();
     const v = video(17);
