@@ -12,12 +12,12 @@ import { decodeUtf8, isLowerHex, rustTrim, sha256Hex, utf8 } from './util.js';
 /** Rendition id reserved for the metadata collection (NFX-03 §4, NFX-06 §2). */
 export const RESERVED_RENDITION_ID = 'meta';
 
+/** Renditions in one hash list (NFX-05 §2); every fetcher looks for a file in each of them. */
+export const MAX_RENDITIONS = 32;
 /*
- * This reader's own bounds (NFX-05 has none). A hash list and its playlists are the creator's
- * bytes, and whoever reads them (the app's media worker) has one thread for everything.
+ * This reader's own bounds (NFX-05 has none for a playlist). A playlist is the creator's bytes,
+ * and whoever reads it (the app's media worker) has one thread for everything.
  */
-/** Renditions in one hash list; every fetcher looks for a file in each of them. */
-export const MAX_RENDITIONS = 64;
 /** Segments in one playlist: what one `sidx` can index, 36 hours of 2 s segments. */
 export const MAX_PLAYLIST_SEGMENTS = 65_535;
 /** One playlist, in bytes: far above `MAX_PLAYLIST_SEGMENTS` lines with their tags. */
