@@ -73,8 +73,8 @@ export { SimplePoolAdapter, toWireFilter } from './simple-pool-adapter.js';
 export type { PoolBackend } from './simple-pool-adapter.js';
 export { FakeRelayPool } from './fake-relay.js';
 export type { FakeRelayPoolOptions } from './fake-relay.js';
+export { mergePages } from './nfx-merge.js';
 export {
-  encodeTimeCursor,
   decodeTimeCursor,
   applyTimeCursor,
   encodeOffsetCursor,

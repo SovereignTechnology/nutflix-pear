@@ -875,8 +875,10 @@ export function Search({
     return (
       <>
         <p className="nf-search__count" role="status">
-          {total}
-          {plus} result{total === 1 && plus === '' ? '' : 's'} for “{results.query}”
+          {total === 0
+            ? 'Still searching'
+            : `${String(total)}${plus} result${total === 1 && plus === '' ? '' : 's'}`}{' '}
+          for “{results.query}”{total === 0 ? '…' : ''}
         </p>
         {channelMatches.length > 0 ? (
           <section className="nf-search__channels" aria-labelledby={`${id}-channels`}>
@@ -1001,7 +1003,8 @@ export function Search({
         );
       }
       case 'ready':
-        if (results.items.length > 0) return renderResults();
+        // A page can come without a match and not be the last: the sentinel reads on.
+        if (results.items.length > 0 || results.next !== undefined) return renderResults();
         return (
           <EmptyState
             preset="no-results"

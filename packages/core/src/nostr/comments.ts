@@ -20,8 +20,8 @@ import type {
 } from '../contracts/index.js';
 import { NostrKind } from '../contracts/index.js';
 import type { NostrClient } from './client.js';
-import { applyTimeCursor, decodeTimeCursor, encodeTimeCursor } from './cursor.js';
-import { byNewest, isHex64, tagsNamed } from './event.js';
+import { isHex64, tagsNamed } from './event.js';
+import { timePage } from './page.js';
 import { countLikesByTarget } from './reactions.js';
 import type { EventDraft, EventRef, Unsubscribe } from './types.js';
 
@@ -123,19 +123,11 @@ export async function fetchComments(
   opts: CommentsOptions = {},
 ): Promise<Page<Comment>> {
   const limit = Math.min(200, Math.max(1, opts.limit ?? DEFAULT_LIMIT));
-  const cursor = decodeTimeCursor(opts.cursor);
-  const base = { kinds: [NostrKind.Comment], '#E': [videoId], limit: limit + 5 } as const;
-  const applied = applyTimeCursor(base, cursor);
-  const events = (await client.query(applied.filter)).filter(applied.keep);
-  const parsed: ParsedComment[] = [];
-  const consumed: NostrEvent[] = [];
-  for (const ev of events) {
+  const base = { kinds: [NostrKind.Comment], '#E': [videoId] } as const;
+  const { items: parsed, next } = await timePage(client, base, limit, opts.cursor, (ev) => {
     const c = parseComment(ev);
-    if (c?.rootId !== videoId) continue;
-    parsed.push(c);
-    consumed.push(ev);
-    if (parsed.length === limit) break;
-  }
+    return c?.rootId === videoId ? c : undefined;
+  });
   const likes = await countLikesByTarget(
     client,
     parsed.map((c) => c.id),
@@ -151,7 +143,6 @@ export async function fetchComments(
   }));
   if (opts.sort === 'top')
     items.sort((a, b) => b.reactions - a.reactions || b.createdAt - a.createdAt);
-  const next = parsed.length === limit ? encodeTimeCursor(consumed.sort(byNewest)) : undefined;
   return next === undefined ? { items } : { items, next };
 }
 

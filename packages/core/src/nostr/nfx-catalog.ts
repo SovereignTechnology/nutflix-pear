@@ -43,7 +43,7 @@ import {
   searchNfxVideos,
   searchNfxVideosRouted,
 } from './nfx-feeds.js';
-import { mergeNfxPages } from './nfx-merge.js';
+import { mergePages } from './nfx-merge.js';
 
 /** Page size when the caller gives none (the desktop catalogue's and the mock's). */
 export const NFX_FEED_PAGE = 20;
@@ -92,7 +92,7 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
 }
 
 /**
- * `page`, filled from the merged page after it when `mergeNfxPages` left it short (`dropped` > 0)
+ * `page`, filled from the merged page after it when `mergePages` left it short (`dropped` > 0)
  * and there is more, while `rounds` last. `after` reads the next page for the room left, from
  * `page`'s cursor, so the two are consecutive pages of one query and the second's cursor carries on
  * from both. It answers `undefined` unless every relay set answered it: one set's page alone would
@@ -265,7 +265,7 @@ export class NfxCatalog implements NfxSource {
 
   /**
    * `bothAtOnce` for a page of at most `limit` from `cursor`: a page is enough when it is full. The
-   * two pages are merged (`mergeNfxPages`: one video per address, the newest revision, the scoped
+   * two pages are merged (`mergePages`: one video per address, the newest revision, the scoped
    * copy on a tie, newest first, `limit`, a cursor that skips nothing), so an empty or short scoped
    * page never shrinks the catalog. A page that withdrawals left short is filled from the pages
    * after it (`toppedUp`), by the same deadline as the deletion checks (the grace's, or one grace
@@ -300,7 +300,7 @@ export class NfxCatalog implements NfxSource {
       async (scoped, fallback, scopedRelays, deadline) => {
         after.merged = true;
         after.by = deadline ?? Date.now() + this.mergeGraceMs;
-        const merged = mergeNfxPages(
+        const merged = mergePages(
           [scoped, fallback],
           limit,
           await this.withdrawnAcross(scoped.items, fallback.items, scopedRelays, after.by),
@@ -412,7 +412,7 @@ export class NfxCatalog implements NfxSource {
    * relays (which carry its mirrors) are both asked at once, with the feeds' grace
    * (`bothAtOncePage`), so a video listed on only one still shows and a stalled set never holds the
    * other's full page. One video is one address, whichever relays held it or how many revisions;
-   * the newest wins, and the scoped relays' copy a tie (`mergeNfxPages`), unless a deletion on the set
+   * the newest wins, and the scoped relays' copy a tie (`mergePages`), unless a deletion on the set
    * that lacks it withdraws it (`withdrawnAcross`). Fails only when every relay set does.
    */
   private networkFeed(

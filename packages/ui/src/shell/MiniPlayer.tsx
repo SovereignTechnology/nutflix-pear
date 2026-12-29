@@ -6,6 +6,7 @@
  *   - the element follows the coordinator: paused session ⇒ paused element (Shorts starting,
  *     another session resuming), and an element pause from outside (media keys, PiP) pauses the
  *     session — paused = not paying;
+ *   - an element that cannot play on pauses the session too and says so; Play loads it anew;
  *   - Play → `coordinator.resumeMini()` (every other session pauses first);
  *   - Expand → navigate to the video; the router's intercept turns that into `resumeSession`;
  *   - Close → `coordinator.dismissMini()` closes the session.
@@ -65,18 +66,26 @@ export function MiniPlayer({
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
 
-  // Start where Watch left off, with its volume/rate.
-  useEffect(() => {
-    const v = ref.current;
-    if (v === null) return;
+  const positionSec = useRef(handoff.positionSec);
+  const [failed, setFailed] = useState(false);
+
+  /** From the last position on, with Watch's volume/rate. */
+  const setUp = (v: HTMLVideoElement): void => {
     try {
-      v.currentTime = handoff.positionSec;
+      v.currentTime = positionSec.current;
       v.volume = Math.min(1, Math.max(0, handoff.volume));
       v.muted = handoff.muted;
       v.playbackRate = handoff.playbackRate;
     } catch {
       // unsupported in this environment
     }
+  };
+
+  // Start where Watch left off.
+  useEffect(() => {
+    positionSec.current = handoff.positionSec;
+    setFailed(false);
+    if (ref.current !== null) setUp(ref.current);
     // Deliberately keyed on the session only: a new hand-off, not every re-render.
   }, [session]);
 
@@ -98,6 +107,22 @@ export function MiniPlayer({
     element: () => ref.current,
   });
   const peers = useSessionPeers(session, nerdOpen);
+
+  const play = (): void => {
+    const v = ref.current;
+    if (failed && v !== null) {
+      // An element that failed plays again only after a new load, which also resets its rate.
+      setFailed(false);
+      try {
+        v.load();
+      } catch {
+        // no media pipeline
+      }
+      setUp(v);
+    }
+    coordinator.resumeMini();
+  };
+
   useEffect(() => {
     setNerdOpen(false);
     setMenuAt(null);
@@ -191,6 +216,7 @@ export function MiniPlayer({
             playsInline
             preload="auto"
             onTimeUpdate={(e) => {
+              positionSec.current = e.currentTarget.currentTime;
               coordinator.miniProgress(e.currentTarget.currentTime);
             }}
             onPause={() => {
@@ -202,6 +228,10 @@ export function MiniPlayer({
             onEnded={() => {
               session.pause();
             }}
+            onError={() => {
+              setFailed(true);
+              if (!pausedRef.current) session.pause();
+            }}
           />
         ) : null}
       </div>
@@ -211,7 +241,9 @@ export function MiniPlayer({
             {handoff.title}
           </span>
           <span className="nf-shell__mini-status">
-            {paused ? (
+            {failed ? (
+              'Could not be played — not paying'
+            ) : paused ? (
               'Paused — not paying'
             ) : ratePerMin > 0 ? (
               <SatsBadge sats={ratePerMin} variant="rate" size="sm" />
@@ -225,7 +257,7 @@ export function MiniPlayer({
           label={paused ? 'Play' : 'Pause'}
           size="sm"
           onClick={() => {
-            if (paused) coordinator.resumeMini();
+            if (paused) play();
             else session.pause();
           }}
         />

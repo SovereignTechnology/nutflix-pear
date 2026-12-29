@@ -82,6 +82,18 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 - **A subscription kept private stays private** when another channel is added or removed.
 - **Pictures stored over Pear are shown.** The app dropped the size it needs to fetch them, so an
   avatar, banner or thumbnail set in the app stayed a placeholder.
+- **Feeds, search and comments no longer end early.** A few events the app cannot show (videos
+  published with other apps, mostly) at one place in a list were taken for its end, and everything
+  older was never shown. The app now reads past them.
+- **Studio lists every upload.** A free video that also has its copy on the free video network was
+  left out.
+- **Nothing of the last account stays on screen.** After a change of account the header could keep
+  the last wallet's balance, and Wallet and Studio what they had loaded. An upload you have filled
+  in stays when you only unlock your key.
+- **The mini-player says when a video could not be played** and stops paying for it. It showed the
+  running price over a still picture. Play loads the video again.
+- **A late answer no longer lands in another list.** More of a feed, or more comments, asked for
+  before you changed the tags or the order were added to the new list.
 
 ### Security
 

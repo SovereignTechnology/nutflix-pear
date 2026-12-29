@@ -579,10 +579,10 @@ export function Shorts({
           more: 'idle',
         }));
       },
-      () => {
+      (error: unknown) => {
         if (!aliveRef.current || gen !== reloadGenRef.current) return;
         moreBusyRef.current = false;
-        setFeed((prev) => ({ ...prev, more: 'error' }));
+        setFeed((prev) => ({ ...prev, more: 'error', error }));
       },
     );
   }, [adapter, pageSize]);
@@ -1750,8 +1750,11 @@ export function Shorts({
   };
 
   const renderBody = (): ReactNode => {
-    if (feed.status === 'loading') return skeletonShort('loading');
-    if (feed.status === 'error') {
+    // A page can come without shorts and not be the last: the effect above is reading on.
+    const looking = items.length === 0 && feed.next !== undefined;
+    if (feed.status === 'loading' || (looking && feed.more !== 'error'))
+      return skeletonShort('loading');
+    if (feed.status === 'error' || looking) {
       const e = describeShortsError(feed.error);
       return (
         <div className="nf-shorts__slide nf-shorts__slide--state">

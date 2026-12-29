@@ -531,6 +531,25 @@ describe('Channel — paging the author feed', () => {
   });
 });
 
+describe('Channel — a page without videos that is not the last', () => {
+  it('is no missing channel, and older uploads can be loaded', async () => {
+    const base = adapterWith();
+    const adapter = withProfile(base, ORBITAL.pubkey, null);
+    const feed = (q: FeedQuery): Promise<Page<CatalogVideo>> => {
+      if (q.cursor === undefined) return Promise.resolve({ items: [], next: 'older' });
+      const { cursor: _, ...first } = q;
+      return base.feed(first);
+    };
+    const { r } = mount(withOverride(adapter, 'feed', feed));
+    await flush();
+    expect(r.all('[role="alert"]')).toHaveLength(0);
+    expect(r.get('[role="status"]').textContent).toContain('No videos in the latest uploads');
+    click(button(r, 'Load older uploads')!);
+    await flush();
+    expect(cards(r)).toHaveLength(ORBITAL_LONG.length);
+  });
+});
+
 describe('Channel — subscribe', () => {
   it('renders the subscribed state and unsubscribes', async () => {
     const adapter = adapterWith();

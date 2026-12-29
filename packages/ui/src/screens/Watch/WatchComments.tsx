@@ -89,8 +89,11 @@ export function WatchComments({
     if (typeof me === 'string' && me !== 'pending') resolveProfile(me);
   }, [me, resolveProfile]);
 
+  /** The load the list on screen is from; aborted once another one replaces it. */
+  const load = useRef<AbortController | null>(null);
   useEffect(() => {
     const ac = new AbortController();
+    load.current = ac;
     setState(LOADING);
     adapter.comments(videoId, sort).then(
       (page) => {
@@ -115,11 +118,12 @@ export function WatchComments({
 
   const loadMore = useCallback((): void => {
     const cursor = state.next;
-    if (cursor === undefined || state.more === 'loading') return;
+    const list = load.current?.signal;
+    if (cursor === undefined || state.more === 'loading' || list === undefined) return;
     setState((prev) => ({ ...prev, more: 'loading' }));
     adapter.comments(videoId, sort, cursor).then(
       (page) => {
-        if (!alive.current) return;
+        if (list.aborted) return;
         setState((prev) => {
           const seen = new Set(prev.items.map((c) => c.id));
           return {
@@ -132,7 +136,7 @@ export function WatchComments({
         for (const c of page.items) resolveProfile(c.author);
       },
       () => {
-        if (alive.current) setState((prev) => ({ ...prev, more: 'error' }));
+        if (!list.aborted) setState((prev) => ({ ...prev, more: 'error' }));
       },
     );
   }, [adapter, videoId, sort, state.next, state.more, resolveProfile]);
@@ -388,7 +392,10 @@ export function WatchComments({
           }}
         />
       ) : threads.length === 0 ? (
-        <EmptyState preset="no-comments" compact />
+        // A page can come without comments and not be the last: "More comments" reads on.
+        state.next === undefined ? (
+          <EmptyState preset="no-comments" compact />
+        ) : null
       ) : (
         <ol className="nf-watch__comment-list">
           {threads.map((t) => (

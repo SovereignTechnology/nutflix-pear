@@ -654,7 +654,11 @@ export function Channel({
         <EmptyState
           icon="videoOff"
           title={shorts ? 'No shorts in the latest uploads' : 'No videos in the latest uploads'}
-          description={`Only this channel's ${countLabel(videos.items.length, 'newest upload is', 'newest uploads are')} loaded so far. Older ones may include some.`}
+          description={
+            videos.items.length === 0
+              ? "This channel's newest uploads cannot be played here. Older ones may."
+              : `Only this channel's ${countLabel(videos.items.length, 'newest upload is', 'newest uploads are')} loaded so far. Older ones may include some.`
+          }
           action="Load older uploads"
           onAction={loadMore}
         />
@@ -1065,7 +1069,12 @@ export function Channel({
       </section>
     );
   }
-  if (profileMissing && videos.status === 'ready' && videos.items.length === 0) {
+  if (
+    profileMissing &&
+    videos.status === 'ready' &&
+    videos.items.length === 0 &&
+    videos.next === undefined
+  ) {
     return (
       <section className={cx('nf-channelpage', className)} aria-labelledby={`${id}-title`}>
         <h1 id={`${id}-title`} className="nf-channelpage__sr">

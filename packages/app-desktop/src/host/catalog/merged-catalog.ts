@@ -2,8 +2,8 @@
  * The NIP-71 catalogue and one NFX network's, merged (ADR 0020, contracts v9).
  *
  * - Subscriptions, tags, author and search are merged newest first, under one time cursor: both
- *   sides are asked for a page from the same `until`, the newest `limit` of the union are kept,
- *   and the cursor names the oldest kept second (`t:` cursors, as `videoPage` writes them).
+ *   sides are asked for a page from the same cursor, and `nostr.mergePages` lists the newest `limit`
+ *   of the union, down to where a side with more has read, however few videos it found there.
  * - Trending (ranked by nutzaps, which NFX has none of), shorts, related and everything keyed by
  *   event id are the NIP-71 catalogue's alone.
  * - Twins: an NFX manifest whose `e` names a NIP-71 event by the same author is that event's copy
@@ -24,7 +24,6 @@ import type {
   FeedQuery,
   NfxAddress,
   NfxVideo,
-  NostrEvent,
   NostrEventId,
   NostrPubkey,
   Page,
@@ -55,7 +54,7 @@ function coversFeed(q: FeedQuery): Covers {
   }
 }
 
-/** A merged page whose every candidate was a dropped twin is stepped past, this many times. */
+/** Empty merged pages read in one call: every video on them was a dropped twin, or there was none. */
 const MAX_EMPTY_STEPS = 3;
 
 export class MergedCatalog implements CatalogSource {
@@ -79,7 +78,7 @@ export class MergedCatalog implements CatalogSource {
         this.legacy.feed(at, viewer),
         this.nfxOrNothing(() => this.nfx.feed(at, viewer)),
       ]);
-      return this.merge(legacy, nfx, q.limit ?? FEED_PAGE, coversFeed(q));
+      return this.merge(legacy, nfx, q.limit ?? FEED_PAGE, coversFeed(q), cursor);
     });
   }
 
@@ -90,11 +89,11 @@ export class MergedCatalog implements CatalogSource {
         this.legacy.search(at),
         this.nfxOrNothing(() => this.nfx.search(at)),
       ]);
-      return this.merge(legacy, nfx, FEED_PAGE, () => false);
+      return this.merge(legacy, nfx, FEED_PAGE, () => false, cursor);
     });
   }
 
-  /** `page(cursor)`, stepping past a page left empty by twins (bounded). */
+  /** `page(cursor)`, stepping past an empty page that is not the last (bounded). */
   private async stepped(
     cursor: string | undefined,
     page: (cursor: string | undefined) => Promise<Page<CatalogVideo>>,
@@ -196,30 +195,16 @@ export class MergedCatalog implements CatalogSource {
     nfx: Page<NfxVideo>,
     limit: number,
     covers: Covers,
+    cursor: string | undefined,
   ): Promise<Page<CatalogVideo>> {
-    if (nfx.items.length === 0 && !this.nfx.playable()) return legacy;
+    const nothing = nfx.items.length === 0 && nfx.next === undefined;
+    if (nothing && !this.nfx.playable()) return legacy;
     const drop = await this.pairs(legacy.items, nfx.items, covers);
-    if (nfx.items.length === 0 && drop.legacy.size === 0) return legacy;
-    // Nothing older than the oldest item of a side that has more is in order yet: that side's
-    // next page may hold newer ones. (Dropped twins can leave a page short of `limit`.)
-    const horizon = Math.max(oldestOf(legacy), oldestOf(nfx));
-    const candidates = [...legacy.items, ...nfx.items].filter((v) => v.event.created_at >= horizon);
-    const all = candidates.filter((v) =>
-      v.kind === 38504 ? !drop.nfx.has(v.id) : !drop.legacy.has(v.id),
+    if (nothing && drop.legacy.size === 0) return legacy;
+    const dropped = [...legacy.items, ...nfx.items].filter((v) =>
+      v.kind === 38504 ? drop.nfx.has(v.id) : drop.legacy.has(v.id),
     );
-    all.sort((a, b) => nostr.byNewest(a.event, b.event));
-    const items = all.slice(0, limit);
-    const more = all.length > limit || legacy.next !== undefined || nfx.next !== undefined;
-    // A short page has seen every candidate down to the horizon, dropped twins included.
-    const seen: NostrEvent[] =
-      items.length === limit ? items.map((v) => v.event) : candidates.map((v) => v.event);
-    const next = more ? nostr.encodeTimeCursor(seen.sort(nostr.byNewest)) : undefined;
-    return next === undefined ? { items } : { items, next };
+    const twins = new Set<string>(dropped.map((v) => v.event.id));
+    return nostr.mergePages<CatalogVideo>([legacy, nfx], limit, twins, cursor).page;
   }
-}
-
-/** The oldest item's second of a page that has more; -Infinity for a last (or empty) page. */
-function oldestOf(page: Page<CatalogVideo>): number {
-  if (page.next === undefined || page.items.length === 0) return -Infinity;
-  return Math.min(...page.items.map((v) => v.event.created_at));
 }

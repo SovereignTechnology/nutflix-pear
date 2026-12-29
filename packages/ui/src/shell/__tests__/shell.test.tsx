@@ -562,6 +562,67 @@ describe('stats for nerds in Shorts and the mini-player (ADR 0024)', () => {
   });
 });
 
+describe('a video that fails in the mini-player', () => {
+  const MINI = 'aside[aria-label="Mini-player"]';
+
+  it('stops paying and says so; Play loads it again from the same second', async () => {
+    const m = await mount({ name: 'watch', videoId: V1 });
+    await playWatch(m);
+    await go(m, { name: 'home' });
+    const video = q(m, `${MINI} video`) as HTMLVideoElement;
+    const load = vi.spyOn(video, 'load').mockImplementation(() => {
+      video.currentTime = 0;
+      video.playbackRate = 1;
+    });
+    video.playbackRate = 1;
+    video.currentTime = 42;
+    act(() => {
+      video.dispatchEvent(new Event('timeupdate'));
+    });
+    m.tick();
+    expect(m.coordinator.snapshot().unpaused).toBe(1);
+    expect(m.coordinator.snapshot().ratePerMin).toBeGreaterThan(0);
+
+    act(() => {
+      video.dispatchEvent(new Event('error'));
+    });
+    await flush();
+    expect(m.sessions[0]?.pause).toHaveBeenCalled();
+    expect(m.coordinator.snapshot()).toMatchObject({ unpaused: 0, ratePerMin: 0 });
+    expect(q(m, MINI).textContent).toContain('Could not be played — not paying');
+    expect(load).not.toHaveBeenCalled();
+
+    await click(q(m, `${MINI} button[aria-label="Play"]`));
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(video.currentTime).toBe(42);
+    expect(m.coordinator.snapshot().unpaused).toBe(1);
+    expect(q(m, MINI).textContent).not.toContain('Could not be played');
+
+    // A plain pause and play does not load anything.
+    await click(q(m, `${MINI} button[aria-label="Pause"]`));
+    await click(q(m, `${MINI} button[aria-label="Play"]`));
+    expect(load).toHaveBeenCalledTimes(1);
+    invariant(m);
+  });
+
+  it('the next hand-off starts clean', async () => {
+    const m = await mount({ name: 'watch', videoId: V1 });
+    await playWatch(m);
+    await go(m, { name: 'home' });
+    act(() => {
+      q(m, `${MINI} video`).dispatchEvent(new Event('error'));
+    });
+    await flush();
+    expect(q(m, MINI).textContent).toContain('Could not be played');
+    await go(m, { name: 'watch', videoId: V2 });
+    await playWatch(m);
+    await go(m, { name: 'home' });
+    expect(m.coordinator.snapshot().mini?.handoff.videoId).toBe(V2);
+    expect(q(m, MINI).textContent).not.toContain('Could not be played');
+    invariant(m);
+  });
+});
+
 describe('one shell toast stack (Settings and Library hand theirs over)', () => {
   it('a Library toast lands in the shell stack; its Undo works and closes it, even after leaving', async () => {
     const m = await mount({ name: 'library', tab: 'watch-later' });

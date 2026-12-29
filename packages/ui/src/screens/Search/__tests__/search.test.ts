@@ -691,6 +691,38 @@ describe('Search — pagination', () => {
     expect(r.all('button').some((b) => b.textContent === 'Load more')).toBe(false);
   });
 
+  it('a page without a match is not the end while there is more: it goes on looking', async () => {
+    const video = VIDEOS.find((v) => v.kind === 21)!;
+    const pages: Record<string, Page<CatalogVideo>> = {
+      first: { items: [], next: 'p2' },
+      p2: { items: [], next: 'p3' },
+      p3: { items: [video], next: 'p4' },
+      p4: { items: [] },
+    };
+    const adapter = withSearch(adapterWith(), (q) => Promise.resolve(pages[q.cursor ?? 'first']!));
+    const { r } = mount(adapter, { q: 'a' });
+    await flush();
+    for (let i = 0; i < 2; i++) {
+      expect(r.get('.nf-search__count').textContent).toBe('Still searching for “a”…');
+      expect(r.container.textContent).not.toContain('Nothing matched');
+      click(button(r, 'Load more'));
+      await flush();
+    }
+    expect(r.get('.nf-search__count').textContent).toBe('1+ results for “a”');
+    expect(cards(r)).toHaveLength(1);
+  });
+
+  it('nothing on the last page either: no results', async () => {
+    const adapter = withSearch(adapterWith(), (q) =>
+      Promise.resolve(q.cursor === undefined ? { items: [], next: 'p2' } : { items: [] }),
+    );
+    const { r } = mount(adapter, { q: 'a' });
+    await flush();
+    click(button(r, 'Load more'));
+    await flush();
+    expect(r.container.textContent).toContain('Nothing matched');
+  });
+
   it('pages reuse the first page’s request (same `since`) even after `now` moves', async () => {
     const base = adapterWith();
     const video = VIDEOS.find((v) => v.kind === 21)!;

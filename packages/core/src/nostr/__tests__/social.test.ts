@@ -182,6 +182,30 @@ describe('NIP-22 comments', () => {
     expect(r.pool.queries[0]?.filter).toMatchObject({ kinds: [1111], '#E': [video.id] });
   });
 
+  it('fetchComments reads past events that are no comments on the video', async () => {
+    await ready;
+    const r = rig();
+    const s = new TestSigner();
+    for (let i = 0; i < 12; i++) {
+      // Tagged with the video, but its root (the last `E`) is another event.
+      const tags = [
+        ['E', video.id],
+        ['E', 'ab'.repeat(32)],
+      ];
+      r.pool.store(await sign(s, { kind: 1111, created_at: T0 - 10 - i, content: 'x', tags }));
+    }
+    for (const [content, age] of [
+      ['newer', 100],
+      ['older', 200],
+    ] as const)
+      r.pool.store(await sign(s, buildCommentEvent({ video, content }, (T0 - age) as typeof T0)));
+    const p1 = await fetchComments(r.client, video.id, { limit: 1 });
+    expect(p1.items.map((c) => c.content)).toEqual(['newer']);
+    const p2 = await fetchComments(r.client, video.id, { limit: 1, cursor: p1.next });
+    expect(p2.items.map((c) => c.content)).toEqual(['older']);
+    expect((await fetchComments(r.client, video.id)).next).toBeUndefined();
+  });
+
   it('postComment signs via the signer and returns Comment shape', async () => {
     await ready;
     const r = rig();

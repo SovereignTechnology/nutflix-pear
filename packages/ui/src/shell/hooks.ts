@@ -2,7 +2,7 @@
  * Small React hooks for the shell: external stores (router, coordinator), the header's wallet
  * total and identity. Every effect is cancellable; nothing logs.
  */
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { MintUrl, NetworkAdapter, NostrPubkey, Profile, Sats } from '@sovit/core';
 import { avatarSrc } from '../screens/shared/image.js';
 import type { CoordinatorSnapshot, PlaybackCoordinator } from './coordinator.js';
@@ -74,6 +74,23 @@ export function useIdentity(adapter: NetworkAdapter, gen = 0): Identity {
 }
 
 /**
+ * Goes up when the account in use is locked, signed out or another one: what a screen holds of it
+ * has to go then. Unlocking the same account does not count, so a half-filled form outlives it.
+ */
+export function useAccountChanges(id: Identity): number {
+  const changes = useRef(0);
+  const last = useRef<{ readonly who: NostrPubkey | null; readonly locked: boolean }>(undefined);
+  if (id.status !== 'pending') {
+    const who = id.status === 'signed-in' ? id.pubkey : null;
+    const locked = id.status === 'signed-in' && id.locked === true;
+    const was = last.current;
+    if (was !== undefined && (was.who !== who || (locked && !was.locked))) changes.current += 1;
+    last.current = { who, locked };
+  }
+  return changes.current;
+}
+
+/**
  * The header chip's total: `wallet.balances()` once, then `wallet.onChange` balance events
  * (per mint) re-summed. `undefined` while loading or when there is no wallet to ask (signed
  * out: no wallet call is ever made, as on the Wallet screen).
@@ -86,10 +103,9 @@ export function useWalletTotal(
 ): Sats | undefined {
   const [total, setTotal] = useState<Sats | undefined>(undefined);
   useEffect(() => {
-    if (!enabled) {
-      setTotal(undefined);
-      return undefined;
-    }
+    // The last wallet's total goes at once: the next one may have none to put in its place.
+    setTotal(undefined);
+    if (!enabled) return undefined;
     let alive = true;
     let loaded = false;
     const balances = new Map<MintUrl, number>();

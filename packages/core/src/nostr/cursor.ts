@@ -13,32 +13,32 @@ export interface TimeCursor {
   readonly seen: readonly string[];
 }
 
-export function encodeTimeCursor(page: readonly NostrEvent[]): string | undefined {
-  const last = page[page.length - 1];
-  if (!last) return undefined;
-  const seen = page.filter((e) => e.created_at === last.created_at).map((e) => e.id);
-  return timeCursor(last.created_at, seen);
+/** The longest cursor written: the apps take back a text of 4096 characters at most. */
+const MAX_CURSOR = 4096;
+
+/**
+ * Where a feed goes on after `read` (newest first), which was read from `from`: at the last event's
+ * second, without its ids there, and without `from`'s when it is the same second. Without those,
+ * more events in one second than one read holds would send it round between them for good.
+ */
+export function advance(
+  read: readonly NostrEvent[],
+  from: TimeCursor | undefined,
+): TimeCursor | undefined {
+  const last = read[read.length - 1];
+  if (!last) return from;
+  const seen = new Set(from?.until === last.created_at ? from.seen : []);
+  for (const e of read) if (e.created_at === last.created_at) seen.add(e.id);
+  return { until: last.created_at as UnixSeconds, seen: [...seen] };
 }
 
 /**
- * The cursor after `page`, read from `incoming`: as `encodeTimeCursor`, and when the page ends in
- * the second `incoming` ended in, it skips `incoming`'s ids there too. Without that, more videos in
- * one second than a page holds would send the cursor round between them for good.
+ * A time cursor from its parts: read on from `until`, skipping `seen` at that second. A second with
+ * more ids than a cursor can carry (some sixty) is left there: the feed goes on with the one before.
  */
-export function nextTimeCursor(
-  page: readonly NostrEvent[],
-  incoming: TimeCursor | undefined,
-): string | undefined {
-  const last = page[page.length - 1];
-  if (!last) return undefined;
-  const seen = new Set(incoming?.until === last.created_at ? incoming.seen : []);
-  for (const e of page) if (e.created_at === last.created_at) seen.add(e.id);
-  return timeCursor(last.created_at, seen);
-}
-
-/** A time cursor from its parts: read on from `until`, skipping `seen` at that second. */
 export function timeCursor(until: number, seen: Iterable<string>): string {
-  return `t:${until}:${[...seen].join(',')}`;
+  const cursor = `t:${until}:${[...seen].join(',')}`;
+  return cursor.length <= MAX_CURSOR || until === 0 ? cursor : `t:${until - 1}:`;
 }
 
 export function decodeTimeCursor(cursor: string | undefined): TimeCursor | undefined {

@@ -706,6 +706,47 @@ describe('Shorts — moving between shorts', () => {
   });
 });
 
+describe('Shorts — a page without shorts that is not the last', () => {
+  const pages =
+    (base: NetworkAdapter, broken: () => boolean = () => false): NetworkAdapter['feed'] =>
+    (q) => {
+      if (q.cursor === undefined) return Promise.resolve({ items: [], next: 'a' });
+      if (q.cursor === 'a') return Promise.resolve({ items: [], next: 'b' });
+      if (broken()) return Promise.reject(new Error('relay-down: no relays reachable'));
+      return base.feed({ source: 'shorts' });
+    };
+
+  it('is read past: the first short there is comes on screen', async () => {
+    const base = adapterWith();
+    const { r } = mount(withOverrides(base, { feed: pages(base) }));
+    await flush();
+    expect(r.container.textContent).not.toContain('No shorts yet');
+    expect(activeId(r)).toBe(S0.id);
+  });
+
+  it('a failure on the way is shown, and Retry starts over', async () => {
+    const base = adapterWith();
+    let broken = true;
+    const { r } = mount(withOverrides(base, { feed: pages(base, () => broken) }));
+    await flush();
+    const alert = r.get('[role="alert"]');
+    expect(alert.textContent).toContain('Relay down');
+    expect(r.container.textContent).not.toContain('No shorts yet');
+    broken = false;
+    click(buttonByText(alert, 'Retry'));
+    await flush();
+    expect(activeId(r)).toBe(S0.id);
+  });
+
+  it('nothing on the last one either: no shorts yet', async () => {
+    const feed: NetworkAdapter['feed'] = (q) =>
+      Promise.resolve(q.cursor === undefined ? { items: [], next: 'a' } : { items: [] });
+    const { r } = mount(withOverrides(adapterWith(), { feed }));
+    await flush();
+    expect(r.get('[role="status"]').textContent).toContain('No shorts yet');
+  });
+});
+
 describe('Shorts — route', () => {
   it('starts at the route videoId without navigating, and follows later route changes', async () => {
     const adapter = adapterWith();

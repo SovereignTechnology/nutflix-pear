@@ -400,11 +400,13 @@ export function Home({
     const t = activeTab;
     const f = feedsRef.current[t];
     if (f.status !== 'ready' || f.more === 'loading' || f.next === undefined) return;
-    const gen = reload[t];
+    // The next page belongs to the feed on screen: a reload, other tags or another page size
+    // replace that one, and with it this key.
+    const key = fetchedKey.current[t];
     patchFeed(t, { more: 'loading', moreError: undefined });
     adapter.feed(query(t, f.next)).then(
       (page) => {
-        if (!alive.current || reload[t] !== gen) return;
+        if (!alive.current || fetchedKey.current[t] !== key) return;
         setFeeds((prev) => ({
           ...prev,
           [t]: {
@@ -416,11 +418,11 @@ export function Home({
         }));
       },
       (err: unknown) => {
-        if (!alive.current || reload[t] !== gen) return;
+        if (!alive.current || fetchedKey.current[t] !== key) return;
         patchFeed(t, { more: 'error', moreError: err });
       },
     );
-  }, [activeTab, adapter, patchFeed, query, reload]);
+  }, [activeTab, adapter, patchFeed, query]);
 
   // ---- per-item resolution: thumbnails (T16), channel profiles + avatars, stats ---------
   const [thumbs, setThumbs] = useState<Readonly<Record<string, string>>>({});

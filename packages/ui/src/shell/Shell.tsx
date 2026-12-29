@@ -75,7 +75,13 @@ import type { Router } from './router.js';
 import { Header } from './Header.js';
 import { MiniPlayer } from './MiniPlayer.js';
 import { Sidebar, routeSection, type ShellSection } from './Sidebar.js';
-import { useCoordinator, useIdentity, useRouterState, useWalletTotal } from './hooks.js';
+import {
+  useAccountChanges,
+  useCoordinator,
+  useIdentity,
+  useRouterState,
+  useWalletTotal,
+} from './hooks.js';
 
 export const MAX_SHELL_TOASTS = 3;
 
@@ -212,6 +218,7 @@ export function Shell({
     };
   }, [signerFlow]);
   const identity = useIdentity(adapter, signerGen);
+  const accountChanges = useAccountChanges(identity);
   const balance = useWalletTotal(
     adapter,
     identity.status === 'signed-in' && identity.locked !== true,
@@ -521,13 +528,16 @@ export function Shell({
           navigate={navigate}
           {...(sections === undefined ? {} : { sections })}
         />
-        {/* Settings and Library show the signed-in user's own state: a new signer remounts them. */}
+        {/* These show the signed-in user's own state, so a new signer remounts them. Studio stays
+            when its account is only unlocked, to publish what is filled in there. */}
         <main
           className="nf-shell__main"
           key={
-            route.name === 'settings' || route.name === 'library'
+            route.name === 'settings' || route.name === 'library' || route.name === 'wallet'
               ? `${screenKey}:${String(signerGen)}`
-              : screenKey
+              : route.name === 'studio'
+                ? `${screenKey}:${String(accountChanges)}`
+                : screenKey
           }
         >
           {screen}
