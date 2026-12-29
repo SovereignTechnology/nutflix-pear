@@ -36,9 +36,15 @@ export interface Pkg {
 
 /**
  * Two renditions, 720p and 360p, each an init and `n` segments named by content name in a
- * real playlist (NFX-05 §3), plus a master playlist. `shared` is one segment both carry.
+ * real playlist (NFX-05 §3), plus a master playlist. `shared` is one segment both carry; `extra`
+ * goes at the end of the files.
  */
-export function pkg(id: string, n = 2, shared?: Uint8Array): Pkg {
+export function pkg(
+  id: string,
+  n = 2,
+  shared?: Uint8Array,
+  extra: readonly (readonly [name: string, role: nfx.Role, text: string])[] = [],
+): Pkg {
   const video = addr(id);
   const files = new Map<string, Uint8Array>();
   const entries: nfx.FileEntry[] = [];
@@ -77,6 +83,7 @@ export function pkg(id: string, n = 2, shared?: Uint8Array): Pkg {
   }
   for (const [id2, playlist] of playlists) entry(`r${id2}.m3u8`, 'playlist', playlist);
   entry('master.m3u8', 'playlist-master', enc.encode(`#EXTM3U\n# master ${id}\n`));
+  for (const [name, role, text] of extra) entry(name, role, enc.encode(text));
   const list: nfx.HashList = {
     v: 1,
     video: video.toString(),

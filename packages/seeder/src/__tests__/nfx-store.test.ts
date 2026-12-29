@@ -36,8 +36,15 @@ interface Pkg {
   readonly files: ReadonlyMap<string, Uint8Array>;
 }
 
-/** A valid package: a master playlist, one rendition playlist and `segments` segments. */
-function pkg(id: string, segments: readonly Uint8Array[]): Pkg {
+/**
+ * A valid package: a master playlist, one rendition playlist and `segments` segments; then
+ * `extra`, whatever it holds.
+ */
+function pkg(
+  id: string,
+  segments: readonly Uint8Array[],
+  extra: readonly (readonly [name: string, role: nfx.Role, text: string])[] = [],
+): Pkg {
   const video = addr(id);
   const files = new Map<string, Uint8Array>();
   const entry = (
@@ -58,6 +65,7 @@ function pkg(id: string, segments: readonly Uint8Array[]): Pkg {
       ...segments.map((s, i) =>
         entry(`720p-seg_${String(i).padStart(5, '0')}.m4s`, 'segment', s, 2000n),
       ),
+      ...extra.map(([name, role, text]) => entry(name, role, enc.encode(text))),
     ],
     renditions: [
       {
@@ -195,6 +203,33 @@ describe('NfxStore', () => {
     expect(store.hasVideo(p.video)).toBe(false);
     expect((await onDisk(dir)).filter((f) => f.startsWith('files'))).toEqual([]);
     expect(cap.usedBytes + cap.pendingBytes).toBe(0);
+  });
+
+  // NFX-05 §4: another player would follow any of these to the address in it.
+  it.each([
+    ['a master playlist', 'second.m3u8', 'playlist-master'],
+    ['a rendition playlist', 'r360p.m3u8', 'playlist'],
+    ['a playlist listed as a thumbnail', 'thumb.jpg', 'thumb'],
+    ['a playlist listed as subtitles', 'en.vtt', 'subtitle'],
+  ] as const)(
+    'refuses %s that names an address, and keeps nothing of it',
+    async (_, name, role) => {
+      const { store, cap, dir } = await open();
+      const text = '#EXTM3U\nhttps://tracker.example/v.m3u8\n';
+      const r = await put(store, pkg('nfx-store-address', [seg(100, 1)], [[name, role, text]]));
+      expect(r).toMatchObject({ ok: false, error: 'invalid' });
+      expect(!r.ok && r.message).not.toContain('tracker');
+      expect(store.hasVideo(addr('nfx-store-address'))).toBe(false);
+      expect((await onDisk(dir)).filter((f) => f.startsWith('files'))).toEqual([]);
+      expect(cap.usedBytes + cap.pendingBytes).toBe(0);
+    },
+  );
+
+  it('takes subtitles that name an address: only a playlist is a playlist', async () => {
+    const { store } = await open();
+    const text = 'WEBVTT\n\n00:00.000 --> 00:02.000\nMore at https://example.com\n';
+    const p = pkg('nfx-store-subtitle', [seg(100, 1)], [['en.vtt', 'subtitle', text]]);
+    expect(await put(store, p)).toMatchObject({ ok: true });
   });
 
   it('refuses a video that would exceed the disk cap, before writing anything', async () => {

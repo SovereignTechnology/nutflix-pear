@@ -185,13 +185,26 @@ describe('hash list reader (serde struct rules)', () => {
     expect(holds(MAX_RENDITIONS + 1)).toBe(false);
   });
 
-  it('checks a playlist whose line is a long run of \\r in linear time', () => {
-    // A trailing-\r regex backtracks quadratically here; this line would take minutes.
+  it('refuses an empty playlist, and one that is only line ends', () => {
     const parsed = verifyHashList(list(''), sha256Hex(list('')), video.value, 1n);
     if (!parsed.ok) throw new Error('list');
-    const line = `#EXT-X-CUSTOM${'\r'.repeat(200_000)}x\n`;
+    for (const text of ['', '\n', '\r\n\r\n'])
+      expect(checkPlaylist(parsed.value, utf8(text)).ok, JSON.stringify(text)).toBe(false);
+  });
+
+  // A pattern that looks again from every character takes minutes on one of these lines.
+  it.each([
+    ['a long run of \\r', `#EXT-X-CUSTOM${'\r'.repeat(200_000)}x`, false],
+    ['a long word in a comment', `# ${'a'.repeat(200_000)}`, true],
+    ['a long attribute name', `#EXT-X-CUSTOM:${'A'.repeat(200_000)}`, true],
+    ['a long value that ends badly', `#EXT-X-CUSTOM:A=${'a'.repeat(200_000)}!`, false],
+    ['a value that never ends', `#EXT-X-CUSTOM:A="${'a'.repeat(200_000)}`, false],
+    ['very many attributes', `#EXT-X-CUSTOM:${'A=a,'.repeat(50_000)}A=a`, true],
+  ])('checks a playlist in linear time: %s', (_, line, ok) => {
+    const parsed = verifyHashList(list(''), sha256Hex(list('')), video.value, 1n);
+    if (!parsed.ok) throw new Error('list');
     const started = performance.now();
-    expect(checkPlaylist(parsed.value, utf8(line)).ok).toBe(true);
+    expect(checkPlaylist(parsed.value, utf8(`#EXTM3U\n${line}\n`)).ok).toBe(ok);
     expect(performance.now() - started).toBeLessThan(1_000);
   });
 });

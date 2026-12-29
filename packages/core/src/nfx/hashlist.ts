@@ -7,7 +7,7 @@ import { fail, ok, type NfxResult } from './errors.js';
 import { JsonNumber, JsonObject, isJsonArray, parseJson, type JsonValue } from './json.js';
 import type { Manifest } from './manifest.js';
 import type { VideoAddr } from './namespace.js';
-import { decodeUtf8, isLowerHex, rustTrim, sha256Hex, utf8 } from './util.js';
+import { decodeUtf8, isLowerHex, sha256Hex, utf8 } from './util.js';
 
 /** Rendition id reserved for the metadata collection (NFX-03 §4, NFX-06 §2). */
 export const RESERVED_RENDITION_ID = 'meta';
@@ -32,6 +32,9 @@ export const ROLES = [
   'subtitle',
 ] as const;
 export type Role = (typeof ROLES)[number];
+
+/** Whether a file of this role is a playlist, which NFX-05 §3 binds. */
+const isPlaylist = (role: Role): boolean => role === 'playlist-master' || role === 'playlist';
 
 /** One content-addressed file. */
 export interface FileEntry {
@@ -140,36 +143,25 @@ export function renditionForPlaylist(list: HashList, contentName: string): Rendi
 }
 
 /**
- * NFX-05 §3: every URI in a playlist is a content name listed in `files`. On a tag line every
- * `URI` attribute counts, and a tag with more than one is invalid (players disagree on which
- * duplicate wins).
+ * NFX-05 §3.1: every address in a playlist is a content name listed in `files`, and the text is
+ * written the one way all players read alike. They disagree on where a line ends, where a tag
+ * begins and which attribute counts, so anything else is refused: a player could find an address
+ * in it that this check does not see. The reasons name a line, never what stands there.
  */
 export function checkPlaylist(list: HashList, bytes: Uint8Array): NfxResult<void> {
-  const text = decodeUtf8(bytes);
-  if (text === undefined) return fail('playlist', 'not UTF-8');
-  const listed = new Set(list.files.map((f) => f.sha256));
-  const resolves = (uri: string): boolean => {
-    const hash = contentHash(uri);
-    return hash !== undefined && listed.has(hash);
-  };
-  for (const line of lines(text)) {
-    let uris: string[];
-    if (line.startsWith('#')) {
-      const found = tagUris(line);
-      if (!found.ok) return found;
-      uris = found.value;
-    } else if (rustTrim(line) === '') {
-      continue;
-    } else {
-      uris = [line];
-    }
-    if (uris.length > 1) return fail('playlist', 'a tag carries more than one URI attribute');
-    const unresolved = uris.find((u) => !resolves(u));
-    if (unresolved !== undefined) {
-      return fail('playlist', `URI ${JSON.stringify(unresolved)} is not a listed content name`);
-    }
-  }
-  return ok(undefined);
+  return readPlaylist(list, bytes, () => undefined);
+}
+
+/**
+ * NFX-05 §4: what a file must be besides the bytes its hash names, checked before use or storage.
+ * A playlist keeps to `checkPlaylist`. Any other file does not begin as a playlist: a seeder
+ * serves it under any extension, so a player could be pointed at it as one.
+ */
+export function checkFile(list: HashList, role: Role, bytes: Uint8Array): NfxResult<void> {
+  if (isPlaylist(role)) return checkPlaylist(list, bytes);
+  return beginsAsPlaylist(bytes)
+    ? fail('playlist', 'a file listed as another kind begins as a playlist')
+    : ok(undefined);
 }
 
 /** One rendition's files, as its playlist orders them (NFX-06 §2's collection order). */
@@ -181,49 +173,29 @@ export interface RenditionFiles {
 /**
  * A rendition's init (its one `#EXT-X-MAP`) and its segments in playlist order (nfx-node
  * `video.rs`): what NFX-06 collects and what a progressive view concatenates. Membership comes
- * from the playlist, never from the hash list's file order, and every name must resolve to a
- * listed file of the right role.
+ * from the playlist, which must pass `checkPlaylist`, never from the hash list's file order, and
+ * every name must resolve to a listed file of the right role.
  */
 export function renditionMembers(
   list: HashList,
   playlistBytes: Uint8Array,
 ): NfxResult<RenditionFiles> {
-  if (playlistBytes.length > MAX_PLAYLIST_BYTES)
-    return fail('playlist', `over ${String(MAX_PLAYLIST_BYTES)} bytes`);
-  const text = decodeUtf8(playlistBytes);
-  if (text === undefined) return fail('playlist', 'not UTF-8');
-  // Once for the playlist, not a search of the whole list per line (`resolveContentName`), which
-  // for a long list and a long playlist takes hours. As there, a hash's first entry counts.
-  const bySha = new Map<string, FileEntry>();
-  for (const f of list.files) if (!bySha.has(f.sha256)) bySha.set(f.sha256, f);
-  const resolve = (contentName: string): FileEntry | undefined => {
-    const hash = contentHash(contentName);
-    return hash === undefined ? undefined : bySha.get(hash);
-  };
   let init: FileEntry | undefined;
   const segments: FileEntry[] = [];
-  for (const line of lines(text)) {
-    if (line.startsWith('#EXT-X-MAP:')) {
-      const uris = tagUris(line);
-      if (!uris.ok) return uris;
-      const [uri, extra] = uris.value;
-      if (uri === undefined || extra !== undefined)
-        return fail('playlist', '#EXT-X-MAP must carry one URI');
-      const f = resolve(uri);
-      if (f?.role !== 'init')
-        return fail('playlist', `EXT-X-MAP ${JSON.stringify(uri)} is not a listed init`);
-      if (init !== undefined) return fail('playlist', 'more than one EXT-X-MAP');
-      init = f;
-    } else if (!line.startsWith('#') && rustTrim(line) !== '') {
-      // As `checkPlaylist` and nfx-node read it: the line is the name, untrimmed.
-      const f = resolve(line);
-      if (f?.role !== 'segment')
-        return fail('playlist', `${JSON.stringify(line)} is not a listed segment`);
+  const read = readPlaylist(list, playlistBytes, (tag, file) => {
+    if (tag === 'EXT-X-MAP') {
+      if (file?.role !== 'init') return '`#EXT-X-MAP` does not name a listed init';
+      if (init !== undefined) return 'more than one `#EXT-X-MAP`';
+      init = file;
+    } else if (tag === '' && file !== undefined) {
+      if (file.role !== 'segment') return 'the file it names is not listed as a segment';
       if (segments.length === MAX_PLAYLIST_SEGMENTS)
-        return fail('playlist', `more than ${String(MAX_PLAYLIST_SEGMENTS)} segments`);
-      segments.push(f);
+        return `more than ${String(MAX_PLAYLIST_SEGMENTS)} segments`;
+      segments.push(file);
     }
-  }
+    return undefined;
+  });
+  if (!read.ok) return read;
   if (init === undefined) return fail('playlist', 'no EXT-X-MAP');
   if (segments.length === 0) return fail('playlist', 'no segments');
   return ok({ init, segments });
@@ -248,12 +220,135 @@ export function verifyFile(expectedSha256: string, bytes: Uint8Array): NfxResult
     : bad('file bytes do not match their sha256');
 }
 
-/** `<64 lowercase hex>.<non-empty ext>` → the hex, split at the first dot as nfx-proto does. */
+/** The hash in a content name (NFX-05 §3): 64 lowercase hex, `.`, ASCII letters and digits. */
 function contentHash(contentName: string): string | undefined {
-  const dot = contentName.indexOf('.');
-  if (dot < 0 || dot === contentName.length - 1) return undefined;
-  const hash = contentName.slice(0, dot);
-  return isLowerHex(hash, 64) ? hash : undefined;
+  return /^([0-9a-f]{64})\.[0-9A-Za-z]+$/.exec(contentName)?.[1];
+}
+
+/**
+ * Reads a playlist as `checkPlaylist` allows it, and hands `each` line's tag (`''` for a line that
+ * has none) and the file it names to `each`, which may refuse it with a reason.
+ */
+function readPlaylist(
+  list: HashList,
+  bytes: Uint8Array,
+  each: (tag: string, file: FileEntry | undefined) => string | undefined,
+): NfxResult<void> {
+  if (bytes.length > MAX_PLAYLIST_BYTES)
+    return fail('playlist', `over ${String(MAX_PLAYLIST_BYTES)} bytes`);
+  const text = decodeUtf8(bytes);
+  if (text === undefined) return fail('playlist', 'not UTF-8');
+  // Once for the playlist, not a search of the whole list per line (`resolveContentName`), which
+  // for a long list and a long playlist takes hours. As there, a hash's first entry counts.
+  const bySha = new Map<string, FileEntry>();
+  for (const f of list.files) if (!bySha.has(f.sha256)) bySha.set(f.sha256, f);
+  const isStream = (tag: string): boolean => tag.startsWith('EXT-X-STREAM-INF');
+  let n = 0;
+  let before = '';
+  const refused = (reason: string): NfxResult<never> =>
+    fail('playlist', `line ${String(n)}: ${reason}`);
+  for (const line of lines(text)) {
+    n++;
+    if (n === 1) {
+      if (line !== '#EXTM3U') return refused('it is not `#EXTM3U`');
+      continue;
+    }
+    const read = readLine(line);
+    if (typeof read === 'string') return refused(read);
+    const { tag, name } = read;
+    const stream = isStream(before);
+    if (stream && (name === undefined || tag !== ''))
+      return refused('a stream’s content name belongs here');
+    const file = name === undefined ? undefined : bySha.get(contentHash(name) ?? '');
+    if (name !== undefined && file === undefined) return refused('not a listed content name');
+    const playlist = stream || tag.includes('STREAM-INF') || tag.startsWith('EXT-X-MEDIA');
+    if (playlist && file !== undefined && !isPlaylist(file.role))
+      return refused('the file it names is not listed as a playlist');
+    const reason = each(tag, file);
+    if (reason !== undefined) return refused(reason);
+    before = tag;
+  }
+  if (n === 0) return fail('playlist', 'empty');
+  // With no line end after it, hls.js reads the end of its title as an address.
+  if (isStream(before) || (before === 'EXTINF' && !text.endsWith('\n')))
+    return fail('playlist', 'nothing follows its last tag');
+  return ok(undefined);
+}
+
+/** What NFX-05 §3.1 (1) keeps out of a line: control characters and the two line separators. */
+const ODD = /[\p{Cc}\u2028\u2029]/u;
+const ODD_BUT_TAB = /(?!\t)[\p{Cc}\u2028\u2029]/u;
+/**
+ * What a player could take for the address of another server: `//`, `\` (a browser reads it as
+ * `/`), or a scheme, which is a word and a `:` with no space after it.
+ */
+const ADDRESS = /\/\/|\\|(?<![0-9A-Za-z+.-])[A-Za-z][0-9A-Za-z+.-]*:(?! |$)/;
+
+/**
+ * A playlist's line after the first (NFX-05 §3.1): its tag's name, empty when it is none, and the
+ * one address in it, for the caller to look up. Or why the line is refused.
+ */
+function readLine(line: string): { tag: string; name?: string | undefined } | string {
+  if (line === '') return { tag: '' };
+  const comment = line.startsWith('#') && !line.startsWith('#EXT');
+  const tab = comment || line.startsWith('#EXTINF:');
+  if ((tab ? ODD_BUT_TAB : ODD).test(line)) return 'a control character or a line separator';
+  if (line.lastIndexOf('#EXT') > 0) return '`#EXT` after the start of the line';
+  const elsewhere = 'an address where none belongs';
+  // VLC and Kodi take some comments for tags of their own.
+  if (comment) return ADDRESS.test(line) ? elsewhere : { tag: '' };
+  if (!line.startsWith('#')) return { tag: '', name: line };
+  const [, tag, value = ''] = /^#([0-9A-Za-z_-]+)(?::(.*))?$/.exec(line) ?? [];
+  if (tag === undefined) return 'a tag’s name is letters, digits, `-` and `_`';
+  if (tag === 'EXTINF') {
+    const info = /^[0-9]+(?:\.[0-9]+)?(?:,(.*))?$/.exec(value);
+    if (info === null) return '`#EXTINF` needs a number, then nothing or a comma and a title';
+    return ADDRESS.test(info[1] ?? '') ? elsewhere : { tag };
+  }
+  if (!/[="]/.test(value)) return ADDRESS.test(value) ? elsewhere : { tag };
+  // An attribute list: `NAME=value` or `NAME="value"`, one comma between two, none after the last.
+  const attribute = /([0-9A-Z-]+)=(?:"([^"]*)"|([0-9A-Za-z._-]+))(,|$)/y;
+  let uri: string | undefined;
+  for (let more = true; more;) {
+    const found = attribute.exec(value);
+    if (found === null) return 'a malformed attribute list';
+    const [, name = '', quoted, plain = '', comma] = found;
+    const v = quoted ?? plain;
+    if (ADDRESS.test(v)) return elsewhere;
+    if (name === 'URI') {
+      if (uri !== undefined) return 'more than one `URI`';
+      uri = v;
+    } else if (/(?:URI|X-ASSET-LIST)$/.test(name.replace(/[0-9]/g, ''))) {
+      // VLC reads a name without its digits, and ExoPlayer finds one at another's end.
+      return 'an attribute other than `URI` names a file';
+    }
+    more = comma === ',';
+  }
+  return { tag, name: uri };
+}
+
+/**
+ * Whether a player could read `bytes` as an HLS playlist: `#EXTM3U`, after nothing but white
+ * space, control characters or a byte order mark, which ExoPlayer skips.
+ */
+function beginsAsPlaylist(bytes: Uint8Array): boolean {
+  const mark = [0x23, 0x45, 0x58, 0x54, 0x4d, 0x33, 0x55]; // #EXTM3U
+  const start = bytes.indexOf(0x23);
+  if (start < 0 || mark.some((c, i) => bytes[start + i] !== c)) return false;
+  // A piece at a time: a file is up to 64 MiB, and all of it may be white space.
+  const piece = 64 * 1024;
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  try {
+    for (let at = 0; at < start; at += piece) {
+      const end = Math.min(at + piece, start);
+      const text = decoder.decode(bytes.subarray(at, end), { stream: end < start });
+      // `\s` has U+FEFF and all of Unicode's White_Space but U+0085, a control character.
+      if (!/^[\s\p{Cc}]*$/u.test(text)) return false;
+    }
+    return true;
+  } catch {
+    return false; // not UTF-8
+  }
 }
 
 function check(list: HashList, video: VideoAddr, segs: bigint): string | undefined {
@@ -261,6 +356,7 @@ function check(list: HashList, video: VideoAddr, segs: bigint): string | undefin
   if (list.files.length === 0) return '`files` is empty';
   if (BigInt(list.files.length) !== segs) return 'manifest `segs` does not equal len(files)';
   const names = new Set<string>();
+  const playlists = new Map<string, boolean>();
   for (const f of list.files) {
     if (f.name === '') return 'file with an empty name';
     // NFX-05 §2: a name is a position (licensed mode binds ciphertext to it).
@@ -268,6 +364,11 @@ function check(list: HashList, video: VideoAddr, segs: bigint): string | undefin
     names.add(f.name);
     if (!isLowerHex(f.sha256, 64)) return 'file sha256 is not 64 lowercase hex';
     if (f.durMs === 0n) return '`dur_ms` must be >= 1';
+    // NFX-05 §2: whichever entry a reader finds by hash, it knows a playlist for one.
+    const playlist = isPlaylist(f.role);
+    if ((playlists.get(f.sha256) ?? playlist) !== playlist)
+      return 'a playlist is listed under another role too';
+    playlists.set(f.sha256, playlist);
   }
   if (list.renditions.length === 0) return '`renditions` is empty';
   if (list.renditions.length > MAX_RENDITIONS)
@@ -409,18 +510,15 @@ function optional<T>(
 }
 
 /**
- * Rust's `str::lines` then `trim_end_matches('\r')`: split on `\n`, no final empty line. The
- * trim is a loop, not `/\r+$/`, which backtracks quadratically on a long run of `\r` that is
- * not at the end of the line (a playlist is the creator's bytes). One line at a time: a file of
- * newlines only is millions of them.
+ * Rust's `str::lines`: split at LF or CRLF, no final empty line. A CR that no LF follows stays in
+ * the line. One line at a time: a file of newlines only is millions of them.
  */
 function* lines(text: string): Generator<string, void, undefined> {
   for (let at = 0; at < text.length;) {
     const lf = text.indexOf('\n', at);
     const next = lf < 0 ? text.length : lf;
-    let end = next;
-    while (end > at && text.charCodeAt(end - 1) === 0x0d) end--;
-    yield text.slice(at, end);
+    const cr = lf > at && text.charCodeAt(lf - 1) === 0x0d;
+    yield text.slice(at, cr ? lf - 1 : next);
     at = next + 1;
   }
 }
@@ -429,42 +527,4 @@ function pretty(open: string, items: readonly string[], close: string, indent: n
   if (items.length === 0) return `${open}${close}`;
   const inner = ' '.repeat(indent + 2);
   return `${open}\n${items.map((i) => inner + i).join(',\n')}\n${' '.repeat(indent)}${close}`;
-}
-
-/**
- * The values of every `URI` attribute on an HLS tag line. Lines that mention no `URI=` have
- * none; lines that do must be a well-formed attribute list (`NAME=value`, quoted or not,
- * comma-separated), or they are refused rather than guessed at.
- */
-function tagUris(line: string): NfxResult<string[]> {
-  if (!line.includes('URI=')) return ok([]);
-  const malformed = fail('playlist', `malformed attribute list: ${JSON.stringify(line)}`);
-  const colon = line.indexOf(':');
-  if (colon < 0) return malformed;
-  let rest = line.slice(colon + 1);
-  const uris: string[] = [];
-  while (rest !== '') {
-    const eq = rest.indexOf('=');
-    if (eq < 0) return malformed;
-    const name = rustTrim(rest.slice(0, eq));
-    if (!/^[A-Z0-9-]+$/.test(name)) return malformed;
-    const after = rest.slice(eq + 1);
-    let value: string;
-    let next: string;
-    if (after.startsWith('"')) {
-      const end = after.indexOf('"', 1);
-      if (end < 0) return malformed;
-      value = after.slice(1, end);
-      next = after.slice(end + 1);
-    } else {
-      const comma = after.indexOf(',');
-      value = comma < 0 ? after : after.slice(0, comma);
-      next = comma < 0 ? '' : after.slice(comma);
-    }
-    if (name === 'URI') uris.push(value);
-    if (next.startsWith(',')) rest = next.slice(1);
-    else if (rustTrim(next) === '') rest = '';
-    else return malformed;
-  }
-  return ok(uris);
 }

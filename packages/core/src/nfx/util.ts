@@ -50,18 +50,6 @@ function isRustControl(c: number): boolean {
 }
 
 /**
- * Rust's `str::trim`. Not `String.prototype.trim`, which also strips U+FEFF: a line holding
- * only a BOM is blank to JavaScript and not to the reference.
- */
-export function rustTrim(s: string): string {
-  let start = 0;
-  let end = s.length;
-  while (start < end && isRustWhitespace(s.charCodeAt(start))) start++;
-  while (end > start && isRustWhitespace(s.charCodeAt(end - 1))) end--;
-  return s.slice(start, end);
-}
-
-/**
  * An `https://` URL with a non-empty host, no userinfo, and no whitespace or control
  * characters. Deliberately minimal: NFX only needs to refuse other schemes, empty hosts, and
  * `https://trusted.example@other.example`-style lookalikes.

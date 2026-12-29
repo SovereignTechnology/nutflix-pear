@@ -355,8 +355,10 @@ export class NfxWatchSession {
       'the playlist',
     );
     const members = nfx.renditionMembers(list, playlistBytes);
-    // Not logged: a playlist error quotes the creator's URIs.
-    if (!members.ok) throw coded('unsupported-input', 'the rendition playlist does not resolve');
+    if (!members.ok) {
+      this.o.logger.warn('nfx: a rendition playlist was refused', { reason: members.error.reason });
+      throw coded('unsupported-input', 'the rendition playlist does not resolve');
+    }
     const { init } = members.value;
     const segments = members.value.segments.map((s) => ({
       sha256: s.sha256,
