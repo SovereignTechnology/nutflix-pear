@@ -127,6 +127,8 @@ export class WorkerRpc {
       this.die(err instanceof FramingError ? err : new FramingError('truncated', 'stream ended'));
       return;
     }
+    // Whoever still asks, such as the last flush of a shutdown, must not wait for an answer.
+    this.dead = true;
     this.failPending('backend-down', 'host pipe closed');
   }
 

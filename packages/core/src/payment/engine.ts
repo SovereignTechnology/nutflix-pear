@@ -128,7 +128,7 @@ export interface PaymentEngineDeps {
    * Seeder side: whether every proof of a seeder set was spent with OUR key (`CashuWallet.
    * spentByUs`). Given, a redeem the mint answers "spent" is first checked: our own swap whose
    * response was lost is not a double-spend — no ban, and the creator set is still nutzapped
-   * (security review F31).
+   * (security review F31). It rejects when it cannot tell: the PAY then waits for the next flush.
    */
   readonly spentByUs?: (set: {
     readonly mint: MintUrl;
@@ -321,6 +321,26 @@ function dleqKey(mint: MintUrl, p: CashuProof): string {
   return `${mint}|${p.id}|${String(p.amount)}|${p.C}|${p.secret}`;
 }
 
+/**
+ * `items` in runs that carry no more proofs than one set may (`MAX_PROOFS_PER_SET`), each PAY whole.
+ * What waited while a mint or a relay was down can be any number, and nobody takes all of it in one
+ * request: the desktop's host refuses more than 128, and relays a nutzap that is too long.
+ */
+function inCalls(items: readonly Pending[], proofs: (i: Pending) => number): readonly Pending[][] {
+  const calls: Pending[][] = [];
+  let room = 0;
+  for (const i of items) {
+    const n = proofs(i);
+    if (calls.length === 0 || n > room) {
+      calls.push([]);
+      room = MAX_PROOFS_PER_SET;
+    }
+    calls.at(-1)?.push(i);
+    room -= n;
+  }
+  return calls;
+}
+
 export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
   readonly config: PaymentEngineConfig;
   private readonly now: () => UnixSeconds;
@@ -328,6 +348,8 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
   private readonly peers = new Map<NostrPubkey, PeerState>();
   private readonly banMap = new Map<NostrPubkey, BanEntry>();
   private readonly pending: Pending[] = [];
+  /** What the running flush has taken out of `pending` and is not done with. */
+  private readonly inHand = new Set<Pending>();
   private readonly verifyChains = new Map<NostrPubkey, Promise<unknown>>();
   /**
    * Per account, how many times a new `pay/1` channel was bound to it (`rebind`). A PAY carries the
@@ -717,7 +739,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
       if (!this.banMap.has(to)) this.ban(to, srcBan.reason, srcBan.noiseKey);
     }
     let moved = false;
-    for (const p of this.pending)
+    for (const p of this.unfinished())
       if (p.peer === from) {
         p.peer = to;
         moved = true;
@@ -800,21 +822,19 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
     let nutzapped = 0;
     let failed = 0;
     const batch = this.pending.splice(0);
-    const retry: Pending[] = [];
+    for (const item of batch) this.inHand.add(item);
 
     // Redeem stage: ONE swap per mint for every accepted seeder set (a real mint charges an input
     // fee per swap — at 100 ppk a 1-sat set alone can never be redeemed; together they can).
-    const outcome = await this.redeemAll(batch, retry);
+    const outcome = await this.redeemAll(batch);
     const forward: Pending[] = [];
     for (const item of batch) {
       const { seederProofs, creatorProofs } = item.msg;
       const o = outcome.get(item);
-      if (o === 'retry') {
-        retry.push(item);
-        continue;
-      }
+      if (o === 'retry') continue;
       if (o === 'double-spend') {
         failed++;
+        this.inHand.delete(item);
         this.doubleSpend(
           item.peer,
           seederProofs.mint,
@@ -825,11 +845,14 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
       if (o === 'redeemed') swapped += sum(seederProofs.proofs);
       item.stage = 'nutzap';
       if (creatorProofs.proofs.length > 0) forward.push(item);
+      else this.inHand.delete(item);
     }
-    const fwd = await this.forwardAll(forward, retry);
+    const fwd = await this.forwardAll(forward);
     nutzapped += fwd.nutzapped;
     failed += fwd.failed;
-    this.pending.unshift(...retry);
+    // The next flush tries again what is left.
+    this.pending.unshift(...this.inHand);
+    this.inHand.clear();
     this.persist();
     return { swapped: swapped as Sats, nutzapped: nutzapped as Sats, failed };
   }
@@ -841,7 +864,6 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
    */
   private async redeemAll(
     batch: readonly Pending[],
-    retry: readonly Pending[],
   ): Promise<Map<Pending, 'redeemed' | 'retry' | 'double-spend'>> {
     const out = new Map<Pending, 'redeemed' | 'retry' | 'double-spend'>();
     const todo = batch.filter((i) => i.stage === 'redeem' && i.msg.seederProofs.proofs.length > 0);
@@ -854,14 +876,16 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
     const retried = new Set(todo.filter((i) => i.redeemTried === true));
     if (retried.size < todo.length) {
       for (const i of todo) i.redeemTried = true;
-      this.persist([...this.pending, ...batch, ...retry]);
+      this.persist();
     }
     const byMint = new Map<MintUrl, Pending[]>();
     for (const i of todo) {
       const m = i.msg.seederProofs.mint;
       byMint.set(m, [...(byMint.get(m) ?? []), i]);
     }
-    for (const [mint, items] of byMint) await this.redeemGroup(mint, items, retried, out);
+    for (const [mint, items] of byMint)
+      for (const some of inCalls(items, (i) => i.msg.seederProofs.proofs.length))
+        await this.redeemGroup(mint, some, retried, out);
     return out;
   }
 
@@ -887,8 +911,17 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
     // "Spent": which PAY? Spent by a double-spender — or by us, in an earlier attempt whose
     // response was lost (F31)? Only a RETRY can be the latter: a replay of a set we redeemed long
     // ago (before a restart that lost the seen set) carries our witness too.
-    const verdict = async (i: Pending): Promise<'redeemed' | 'double-spend'> =>
-      retried.has(i) && (await this.ownSpend(i.msg.seederProofs)) ? 'redeemed' : 'double-spend';
+    // While nobody can say which, the PAY waits: its viewer must not be banned for that.
+    const verdict = async (i: Pending): Promise<'redeemed' | 'retry' | 'double-spend'> => {
+      if (!retried.has(i)) return 'double-spend';
+      try {
+        const { mint: at, proofs: set } = i.msg.seederProofs;
+        const ours = await this.deps.spentByUs?.({ mint: at, proofs: set });
+        return ours === true ? 'redeemed' : 'double-spend';
+      } catch {
+        return 'retry';
+      }
+    };
     if (items.length === 1) {
       const [only] = items;
       if (only !== undefined) out.set(only, await verdict(only));
@@ -937,27 +970,25 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
    */
   private async forwardAll(
     items: readonly Pending[],
-    retry: Pending[],
   ): Promise<{ nutzapped: number; failed: number }> {
     let nutzapped = 0;
     let failed = 0;
     const nutzap = this.deps.nutzap;
-    if (nutzap === undefined) {
-      retry.push(...items);
-      return { nutzapped, failed };
-    }
+    if (nutzap === undefined) return { nutzapped, failed };
     const groups = new Map<string, Pending[]>();
     for (const i of items) {
       const c = i.msg.creatorProofs;
       const k = `${c.lockedTo.toLowerCase()}|${c.mint}|${i.msg.range.core}`;
       groups.set(k, [...(groups.get(k) ?? []), i]);
     }
-    for (const group of groups.values()) {
+    const calls = [...groups.values()].flatMap((g) =>
+      inCalls(g, (i) => i.msg.creatorProofs.proofs.length),
+    );
+    for (const group of calls) {
       let send = group;
       const unchecked = group.filter((i) => i.creatorChecked !== true);
       const check = this.deps.checkSpent;
       if (check !== undefined && unchecked.length > 0) {
-        for (const i of unchecked) i.creatorChecked = true;
         const first = unchecked[0];
         let flags: readonly boolean[] | null = null;
         if (first !== undefined)
@@ -969,20 +1000,23 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
           } catch {
             flags = null; // a failed check does not block the nutzap
           }
-        if (flags !== null) {
-          const spent = new Set<Pending>();
-          let k = 0;
-          for (const i of unchecked) {
-            const n = i.msg.creatorProofs.proofs.length;
-            if (flags.slice(k, k + n).some(Boolean)) spent.add(i);
-            k += n;
-          }
-          for (const i of spent) {
-            failed++;
-            this.doubleSpend(i.peer, i.msg.creatorProofs.mint, sum(i.msg.creatorProofs.proofs));
-          }
-          send = group.filter((i) => !spent.has(i));
+        const spent = new Set<Pending>();
+        let k = 0;
+        for (const i of unchecked) {
+          const n = i.msg.creatorProofs.proofs.length;
+          if (flags?.slice(k, k + n).some(Boolean) === true) spent.add(i);
+          else i.creatorChecked = true;
+          k += n;
         }
+        // On disk before the nutzap: after a crash, the creator's own spend must not read as fraud.
+        // With what is spent, unchecked: if its ban is lost in the crash, the check finds it again.
+        this.persist();
+        for (const i of spent) {
+          failed++;
+          this.inHand.delete(i);
+          this.doubleSpend(i.peer, i.msg.creatorProofs.mint, sum(i.msg.creatorProofs.proofs));
+        }
+        send = group.filter((i) => !spent.has(i));
       }
       const head = send[0];
       if (head === undefined) continue;
@@ -1002,33 +1036,22 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
           },
         );
         nutzapped += sum(proofs);
+        for (const i of send) this.inHand.delete(i);
       } catch {
-        retry.push(...send);
+        // Kept for the next flush.
       }
     }
     return { nutzapped, failed };
   }
 
-  /** F31: whether a "spent" seeder set was spent by this seeder itself (never throws). */
-  private async ownSpend(set: LockedProofSet): Promise<boolean> {
-    const check = this.deps.spentByUs;
-    if (check === undefined) return false;
-    try {
-      return await check({ mint: set.mint, proofs: set.proofs });
-    } catch {
-      return false;
-    }
-  }
-
   /**
    * F12: hand the queue to the host's persistence hook (a failing hook never stops the engine).
-   * During a flush the queue is split between `pending` and the batch in hand, so the caller may
-   * pass the full list.
+   * The hook forgets what it is not given, so this is always the full list, also during a flush.
    */
-  private persist(queue: readonly Pending[] = this.pending): void {
+  private persist(): void {
     const hook = this.deps.persistPending;
     if (hook === undefined) return;
-    const items: PendingPay[] = queue.map((p) => ({
+    const items: PendingPay[] = this.unfinished().map((p) => ({
       peer: p.peer,
       msg: p.msg,
       stage: p.stage,
@@ -1064,7 +1087,11 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
 
   /** Accepted PAYs whose redemption or nutzap has not completed yet. */
   pendingCount(): number {
-    return this.pending.length;
+    return this.inHand.size + this.pending.length;
+  }
+
+  private unfinished(): readonly Pending[] {
+    return [...this.inHand, ...this.pending];
   }
 
   ban(peer: NostrPubkey, reason: string, noiseKey?: Uint8Array): void {

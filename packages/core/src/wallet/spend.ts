@@ -1009,8 +1009,8 @@ export class Spender {
   /**
    * Whether EVERY proof of `set` was spent with a witness signed by this wallet's key — i.e. by
    * us, in a swap whose response was lost (security review F31), not by a double-spender, who
-   * cannot sign with our key. `false` when any proof is unspent, lacks a witness, or the mint
-   * cannot be asked.
+   * cannot sign with our key. `false` when any proof is unspent or lacks a witness. Throws when the
+   * mint cannot be asked: that is no answer, and a viewer would be banned on a `false`.
    */
   async spentByUs(set: {
     readonly mint: MintUrl;
@@ -1018,33 +1018,30 @@ export class Spender {
   }): Promise<boolean> {
     const key = this.ctx.key;
     if (key === undefined || set.proofs.length === 0) return false;
-    try {
-      return await this.exclusive(set.mint, async () => {
-        const w = await this.ctx.mints.wallet(set.mint);
-        const states = await w.checkProofsStates(
-          set.proofs.map((p) => ({ secret: p.secret, id: p.id })),
+    return this.exclusive(set.mint, async () => {
+      const w = await this.ctx.mints.wallet(set.mint);
+      const states = await w.checkProofsStates(
+        set.proofs.map((p) => ({ secret: p.secret, id: p.id })),
+      );
+      if (states.length !== set.proofs.length)
+        throw new WalletError('bad-mint-response', 'checkstate answered for the wrong proofs');
+      return set.proofs.every((p, i) => {
+        const st = states[i];
+        if (st?.state !== 'SPENT' || typeof st.witness !== 'string') return false;
+        let sigs: unknown;
+        try {
+          sigs = (JSON.parse(st.witness) as { signatures?: unknown }).signatures;
+        } catch {
+          return false;
+        }
+        return (
+          Array.isArray(sigs) &&
+          sigs.some(
+            (sig) => typeof sig === 'string' && schnorrVerifyMessage(sig, p.secret, key.pubkey),
+          )
         );
-        if (states.length !== set.proofs.length) return false;
-        return set.proofs.every((p, i) => {
-          const st = states[i];
-          if (st?.state !== 'SPENT' || typeof st.witness !== 'string') return false;
-          let sigs: unknown;
-          try {
-            sigs = (JSON.parse(st.witness) as { signatures?: unknown }).signatures;
-          } catch {
-            return false;
-          }
-          return (
-            Array.isArray(sigs) &&
-            sigs.some(
-              (sig) => typeof sig === 'string' && schnorrVerifyMessage(sig, p.secret, key.pubkey),
-            )
-          );
-        });
       });
-    } catch {
-      return false;
-    }
+    });
   }
 
   /**
