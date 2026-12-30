@@ -16,18 +16,16 @@
  *   renditions, NFX-18); absent means every rendition.
  * - `hyper` (deprecated, never dialled) and unknown endpoints: none.
  *
- * Only each seeder's newest valid beacon counts (NFX-03 §2), as the play paths read them, and only
- * a free beacon for this manifest's author and address. A seeder holds the union of what its
- * endpoints hold, restricted to the transports and endpoints the caller can use. Everything is
- * bounded: the newest `MAX_AVAILABILITY_EVENTS` events, `MAX_AVAILABILITY_SEEDERS` seeders and
- * `MAX_AVAILABILITY_RENDITIONS` named rendition ids (a beacon is untrusted data).
+ * Which beacons count: `freeBeacons`, as the play paths read them. A seeder holds the union of
+ * what its endpoints hold, restricted to the transports and endpoints the caller can use.
+ * Everything is bounded: the first `MAX_AVAILABILITY_EVENTS` events, `MAX_AVAILABILITY_SEEDERS`
+ * seeders and `MAX_AVAILABILITY_RENDITIONS` named rendition ids (a beacon is untrusted data).
  */
 import type { NfxVideo, NostrEvent } from '../contracts/index.js';
-import { parseBeacon, type Endpoint } from './beacon.js';
-import { KIND_MANIFEST } from './event.js';
+import { freeBeacons, type Endpoint } from './beacon.js';
 import { RESERVED_RENDITION_ID } from './hashlist.js';
 
-/** The beacons considered, newest first. */
+/** The beacons considered: the first ones given (`NfxBeaconWatch`: the newest). */
 export const MAX_AVAILABILITY_EVENTS = 512;
 /** The seeders counted. */
 export const MAX_AVAILABILITY_SEEDERS = 64;
@@ -118,8 +116,8 @@ export function countHolders(seeders: Iterable<SeederHolds>): RenditionAvailabil
 }
 
 /**
- * Per-rendition availability of `video` from its beacons `events` (any order) at `now` (unix
- * seconds). See the module comment for what counts.
+ * Per-rendition availability of `video` from its beacons `events` at `now` (unix seconds). See the
+ * module comment for what counts.
  */
 export function renditionAvailability(
   video: Pick<NfxVideo, 'id' | 'author'>,
@@ -128,21 +126,8 @@ export function renditionAvailability(
   opts: AvailabilityOptions = {},
 ): RenditionAvailability {
   const transports = new Set<string>(opts.transports ?? ['iroh', 'https', 'webrtc', 'hyperdht']);
-  const newestFirst = [...events]
-    .sort((a, b) => b.created_at - a.created_at)
-    .slice(0, MAX_AVAILABILITY_EVENTS);
-  const seen = new Set<string>();
   const perSeeder: SeederHolds[] = [];
-  for (const ev of newestFirst) {
-    if (perSeeder.length >= MAX_AVAILABILITY_SEEDERS) break;
-    const parsed = parseBeacon(ev, now);
-    if (!parsed.ok) continue;
-    const b = parsed.value;
-    // A seeder's newest valid beacon is the only one that counts, whatever it names.
-    if (seen.has(b.seeder)) continue;
-    seen.add(b.seeder);
-    const address = `${String(KIND_MANIFEST)}:${b.creator}:${b.content.video.toString()}`;
-    if (b.creator !== video.author || address !== video.id || !b.content.free) continue;
+  for (const b of freeBeacons(video, events.slice(0, MAX_AVAILABILITY_EVENTS), now)) {
     let every = false;
     const ids = new Set<string>();
     for (const e of b.content.endpoints) {
@@ -153,6 +138,7 @@ export function renditionAvailability(
     }
     if (every) perSeeder.push('all');
     else if (ids.size > 0) perSeeder.push(ids);
+    if (perSeeder.length >= MAX_AVAILABILITY_SEEDERS) break;
   }
   return countHolders(perSeeder);
 }

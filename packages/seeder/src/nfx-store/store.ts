@@ -432,6 +432,7 @@ export class NfxStore {
   private keptGeneration = 0;
   private keptWritable = true;
   private readonly fillIds = new WeakMap<NonNullable<NfxKeptRecord['filling']>, symbol>();
+  private readonly neededOf = new WeakMap<NfxKeptRecord, ReadonlyMap<string, NfxStoredFile>>();
   private readonly keepCleanup = new Set<string>();
   /**
    * Bytes of journaled cleanup files that may still be on disk, charged to the cap until their
@@ -717,6 +718,12 @@ export class NfxStore {
     return r === undefined ? [] : this.missingOf(r);
   }
 
+  /** Whether `keepMissing` names this file, without going through the others. */
+  keepMisses(video: nfx.VideoAddr, sha: string): boolean {
+    const r = this.kept.get(video.toString());
+    return r !== undefined && this.needed(r).has(sha) && !this.present.has(sha);
+  }
+
   /**
    * Kept videos the cap may take, most evictable first: those kept for `watched` alone, least
    * recently used first. The caller leaves out what is playing. Downloaded videos and whole
@@ -741,7 +748,7 @@ export class NfxStore {
 
   /**
    * One file of a filling rendition (or a meta file it lacks), checked against its entry and
-   * written. `remaining`: how many are still missing. A file already on disk is not rewritten.
+   * written. A file already on disk is not rewritten.
    */
   putKeptFile(
     video: nfx.VideoAddr,
@@ -749,7 +756,7 @@ export class NfxStore {
     sha: string,
     bytes: Uint8Array,
   ): Promise<
-    | { readonly ok: true; readonly remaining: number }
+    | { readonly ok: true }
     | { readonly ok: false; readonly error: NfxKeepError; readonly message: string }
   > {
     return this.serialize(() => this.putKept(video, fillId, sha, bytes));
@@ -942,22 +949,23 @@ export class NfxStore {
       sizes.set(sha, n);
       return true;
     };
-    const meta: NfxStoredFile[] = [];
-    const own: NfxStoredFile[] = [];
+    // By hash: a search of what was added, per file, takes minutes for a list of many thousands.
+    const metaFiles = new Map<string, NfxStoredFile>();
+    const ownFiles = new Map<string, NfxStoredFile>();
     if (!add(input.root, listBytes.byteLength))
       return fail('invalid', 'the hash list is stored at another size');
-    meta.push({ sha256: input.root, size: listBytes.byteLength });
+    metaFiles.set(input.root, { sha256: input.root, size: listBytes.byteLength });
     for (const f of list.files) {
       if (f.role === 'init' || f.role === 'segment') continue;
       if (!add(f.sha256, f.size)) return fail('invalid', `${f.name} is listed at another size`);
-      if (!meta.some((m) => m.sha256 === f.sha256))
-        meta.push({ sha256: f.sha256, size: Number(f.size) });
+      metaFiles.set(f.sha256, { sha256: f.sha256, size: Number(f.size) });
     }
     for (const f of [members.value.init, ...members.value.segments]) {
       if (!add(f.sha256, f.size)) return fail('invalid', `${f.name} is listed at another size`);
-      if (!own.some((m) => m.sha256 === f.sha256))
-        own.push({ sha256: f.sha256, size: Number(f.size) });
+      ownFiles.set(f.sha256, { sha256: f.sha256, size: Number(f.size) });
     }
+    const meta = [...metaFiles.values()];
+    const own = [...ownFiles.values()];
     let newBytes = 0;
     for (const [sha, size] of sizes) newBytes += this.newCharge(sha, size);
     const reservation = this.cap === null ? null : this.cap.reserve(newBytes);
@@ -1018,15 +1026,14 @@ export class NfxStore {
     sha: string,
     bytes: Uint8Array,
   ): Promise<
-    | { readonly ok: true; readonly remaining: number }
+    | { readonly ok: true }
     | { readonly ok: false; readonly error: NfxKeepError; readonly message: string }
   > {
     this.assertLoaded();
     const r = this.kept.get(video.toString());
     if (r === undefined || r.filling === null || this.fillIdentity(r.filling) !== fillId)
       return { ok: false, error: 'unknown', message: 'the fill is no longer active' };
-    const want =
-      r.meta.find((f) => f.sha256 === sha) ?? r.filling.files.find((f) => f.sha256 === sha);
+    const want = this.needed(r).get(sha);
     if (!SHA.test(sha) || want === undefined)
       return { ok: false, error: 'unwanted', message: 'not a file this rendition needs' };
     if (!this.present.has(sha)) {
@@ -1040,7 +1047,7 @@ export class NfxStore {
       }
       this.present.add(sha);
     }
-    return { ok: true, remaining: this.missingOf(r).length };
+    return { ok: true };
   }
 
   private async complete(video: nfx.VideoAddr, fillId: symbol): Promise<NfxKeepResult> {
@@ -1117,12 +1124,22 @@ export class NfxStore {
     this.keptServes.delete(key);
   }
 
+  /**
+   * The meta and filling files of `r` by hash. Made once for a record, which is replaced and never
+   * changed: they are looked up for every file kept, and a video can list very many.
+   */
+  private needed(r: NfxKeptRecord): ReadonlyMap<string, NfxStoredFile> {
+    let files = this.neededOf.get(r);
+    if (files === undefined) {
+      files = new Map([...r.meta, ...(r.filling?.files ?? [])].map((f) => [f.sha256, f]));
+      this.neededOf.set(r, files);
+    }
+    return files;
+  }
+
   /** The meta and filling files of `r` not on disk, each once. */
   private missingOf(r: NfxKeptRecord): NfxStoredFile[] {
-    const out = new Map<string, NfxStoredFile>();
-    for (const f of [...r.meta, ...(r.filling?.files ?? [])])
-      if (!this.present.has(f.sha256)) out.set(f.sha256, f);
-    return [...out.values()];
+    return [...this.needed(r).values()].filter((f) => !this.present.has(f.sha256));
   }
 
   private async put(input: NfxPutVideo): Promise<NfxPutResult> {
