@@ -3,11 +3,20 @@
  * holds a live subscription until one names a source, at most one republish interval; what
  * arrived is cached for a beacon's lifetime, bounded; the Watch page opens it ahead of a play.
  */
+import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { NfxVideo, NostrEvent, NostrFilter, RelayUrl } from '../../contracts/index.js';
-import { KIND_BEACON, beaconFilter } from '../../nfx/index.js';
 import {
+  KIND_BEACON,
+  VideoAddr,
+  beaconContentText,
+  beaconFilter,
+  beaconTags,
+} from '../../nfx/index.js';
+import {
+  MAX_BEACON_BYTES,
+  MAX_BEACONS_PER_S,
   MAX_BEACONS_PER_VIDEO,
   MAX_BEACON_VIDEOS,
   NFX_BEACON_KEEP_S,
@@ -27,10 +36,34 @@ function video(n: number): NfxVideo {
   } as unknown as NfxVideo;
 }
 
-let seq = 0;
-function ev(createdAt: number): NostrEvent {
-  seq += 1;
-  return { id: seq.toString(16).padStart(64, '0'), created_at: createdAt } as NostrEvent;
+/** A valid beacon for `v` dated `createdAt`: of a seeder of its own, or of `sk`. */
+function beacon(v: NfxVideo, createdAt: number, sk = generateSecretKey()): NostrEvent {
+  const addr = VideoAddr.parse(v.id.slice(v.id.indexOf('nfx:')));
+  const tags = beaconTags(v.id, createdAt, 120);
+  if (!addr.ok || !tags.ok) throw new Error('bad test beacon');
+  const content = beaconContentText({
+    v: 1,
+    video: addr.value,
+    endpoints: [{ t: 'https', url: 'https://origin.example/nfx' }],
+    skipped: [],
+    chunks: 'all',
+    priceHint: 0n,
+    acceptsMints: [],
+    free: true,
+  });
+  return signed(sk, createdAt, tags.value, content);
+}
+
+function signed(
+  sk: Uint8Array,
+  createdAt: number,
+  tags: readonly (readonly string[])[],
+  content: string,
+): NostrEvent {
+  return finalizeEvent(
+    { kind: KIND_BEACON, created_at: createdAt, tags: tags.map((t) => [...t]), content },
+    sk,
+  ) as unknown as NostrEvent;
 }
 
 interface Sub {
@@ -146,7 +179,7 @@ describe('NfxBeaconWatch', () => {
     expect(sub?.relays).toEqual([R1]);
     await Promise.resolve();
     expect(done.v).toBeNull();
-    const b = ev(clock.now);
+    const b = beacon(v, clock.now);
     sub?.push(b);
     await p;
     expect(done.v).toEqual([b]);
@@ -156,7 +189,7 @@ describe('NfxBeaconWatch', () => {
     const { w, subs, clock, advance } = rigged();
     const v = video(2);
     w.watch(v, [R1]);
-    const b = ev(clock.now);
+    const b = beacon(v, clock.now);
     subs[0]?.push(b);
     expect(await w.wait(v, [R1], any)).toEqual([b]);
     // One subscription served both.
@@ -188,8 +221,8 @@ describe('NfxBeaconWatch', () => {
   it('a beacon that names no source keeps the play waiting', async () => {
     const { w, subs, clock, advance } = rigged();
     const v = video(4);
-    const paid = ev(clock.now);
-    const free = ev(clock.now);
+    const paid = beacon(v, clock.now);
+    const free = beacon(v, clock.now);
     const done: { v: NostrEvent[] | null } = { v: null };
     const p = w
       .wait(v, [R1], (evs) => evs.some((e) => e.id === free.id))
@@ -216,7 +249,7 @@ describe('NfxBeaconWatch', () => {
     const { w, subs, clock } = rigged();
     const v = video(6);
     w.watch(v, [R1]);
-    const b = ev(clock.now);
+    const b = beacon(v, clock.now);
     subs[0]?.push(b);
     w.watch(v, [R2]);
     expect(subs[0]?.closed).toBe(true);
@@ -225,18 +258,167 @@ describe('NfxBeaconWatch', () => {
   });
 
   it('bounded: beacons per video, and idle videos', () => {
-    const { w, subs, clock } = rigged();
+    const { w, subs, clock, advance } = rigged();
     const v = video(7);
     w.watch(v, [R1]);
-    for (let i = 0; i < MAX_BEACONS_PER_VIDEO + 5; i++) subs[0]?.push(ev(clock.now - 100 + i));
-    const seen = w.seen(v);
-    expect(seen).toHaveLength(MAX_BEACONS_PER_VIDEO);
+    const sent = Array.from({ length: MAX_BEACONS_PER_VIDEO + 5 }, () => {
+      const b = beacon(v, clock.now);
+      subs[0]?.push(b);
+      advance(1000);
+      return b;
+    });
     // The oldest went; newest first.
-    expect(seen[0]?.created_at).toBe(clock.now - 100 + MAX_BEACONS_PER_VIDEO + 4);
+    expect(w.seen(v)).toEqual(sent.slice(5).reverse());
     for (let n = 100; n < 100 + MAX_BEACON_VIDEOS; n++) w.watch(video(n), [R1]);
     // The oldest idle video was dropped and its subscription closed.
     expect(w.seen(v)).toEqual([]);
     expect(subs[0]?.closed).toBe(true);
+  });
+
+  it("keeps one beacon per seeder, its newest valid one, so one key can't take every place", () => {
+    const { w, subs, clock } = rigged();
+    const v = video(13);
+    w.watch(v, [R1, R2]);
+    const sk = generateSecretKey();
+    const other = beacon(v, clock.now - 5);
+    const [older, newer] = [beacon(v, clock.now - 20, sk), beacon(v, clock.now - 10, sk)];
+    subs[0]?.push(older);
+    subs[0]?.push(other);
+    subs[0]?.push(newer);
+    // The older one again, from another relay; and a newer one that is no valid beacon.
+    subs[1]?.push(older);
+    subs[1]?.push(signed(sk, clock.now, [['a', v.id]], '{}'));
+    expect(w.seen(v)).toEqual([other, newer]);
+  });
+
+  it("another video's beacon does not take the place of its seeder's for this one", () => {
+    const { w, subs, clock } = rigged();
+    const [v, other] = [video(19), video(20)];
+    w.watch(v, [R1]);
+    const sk = generateSecretKey();
+    const own = beacon(v, clock.now - 10, sk);
+    subs[0]?.push(own);
+    // From a relay that does not keep to the filter.
+    subs[0]?.push(beacon(other, clock.now, sk));
+    subs[0]?.push(beacon(other, clock.now));
+    expect(w.seen(v)).toEqual([own]);
+  });
+
+  it('beacons dated ahead neither stay longer nor push the honest ones out', () => {
+    const { w, subs, clock, advance } = rigged();
+    const v = video(14);
+    w.watch(v, [R1]);
+    // A full set from one sender, a key each, dated as far ahead as NFX-03 lets them be.
+    const ahead = Array.from({ length: MAX_BEACONS_PER_VIDEO }, (_, i) => {
+      if (i % MAX_BEACONS_PER_S === 0) advance(1000);
+      const b = beacon(v, clock.now + 890);
+      subs[0]?.push(b);
+      return b;
+    });
+    expect(w.seen(v)).toHaveLength(MAX_BEACONS_PER_VIDEO);
+    const honest = Array.from({ length: 20 }, () => {
+      advance(1000);
+      const b = beacon(v, clock.now);
+      subs[0]?.push(b);
+      return b;
+    });
+    const seen = w.seen(v);
+    expect(seen).toHaveLength(MAX_BEACONS_PER_VIDEO);
+    expect(seen.slice(0, 20)).toEqual([...honest].reverse());
+    // Gone with their lifetime from the arrival on, whatever date they carry.
+    advance((NFX_BEACON_KEEP_S - 19) * 1000);
+    expect(w.seen(v).filter((e) => ahead.includes(e))).toEqual([]);
+    expect(w.seen(v)).toHaveLength(20);
+  });
+
+  it("one dated ahead gives way to its sender's next one when its time is over", () => {
+    const { w, subs, clock, advance } = rigged();
+    const v = video(18);
+    w.watch(v, [R1]);
+    const sk = generateSecretKey();
+    subs[0]?.push(beacon(v, clock.now + 890, sk));
+    advance((NFX_BEACON_KEEP_S + 1) * 1000);
+    const next = beacon(v, clock.now, sk);
+    subs[0]?.push(next);
+    expect(w.seen(v)).toEqual([next]);
+  });
+
+  it('a seeder whose clock is a little ahead is heard like the others', async () => {
+    const { w, subs, clock } = rigged();
+    const v = video(15);
+    const p = w.wait(v, [R1], any);
+    const b = beacon(v, clock.now + 300);
+    subs[0]?.push(b);
+    expect(await p).toEqual([b]);
+  });
+
+  it('what is no valid beacon, or too large, takes no place', () => {
+    const { w, subs, clock } = rigged();
+    const v = video(16);
+    w.watch(v, [R1]);
+    const good = beacon(v, clock.now);
+    const tags = good.tags;
+    // With a member that NFX-03 does not know, and a reader ignores: letters of two bytes each.
+    const noted = (letters: number): NostrEvent => {
+      const content = { ...(JSON.parse(good.content) as object), note: 'é'.repeat(letters) };
+      return signed(generateSecretKey(), clock.now, tags, JSON.stringify(content));
+    };
+    for (const bad of [
+      { ...good, sig: '0'.repeat(128) },
+      signed(generateSecretKey(), clock.now, tags, 'not JSON'),
+      signed(generateSecretKey(), clock.now, [], good.content),
+      // Valid but for its size: blanks around the JSON.
+      signed(generateSecretKey(), clock.now, tags, good.content.padEnd(MAX_BEACON_BYTES + 1)),
+      noted(MAX_BEACON_BYTES / 2),
+    ])
+      subs[0]?.push(bad);
+    expect(w.seen(v)).toEqual([]);
+    const large = signed(
+      generateSecretKey(),
+      clock.now,
+      tags,
+      good.content.padEnd(MAX_BEACON_BYTES),
+    );
+    const short = noted(10);
+    subs[0]?.push(large);
+    subs[0]?.push(short);
+    expect(w.seen(v)).toEqual([large, short]);
+  });
+
+  it('content of more letters than a beacon has bytes is not even encoded', () => {
+    const { w, subs, clock } = rigged();
+    const v = video(19);
+    w.watch(v, [R1]);
+    const { content, tags } = beacon(v, clock.now);
+    const long = (letters: number): NostrEvent =>
+      signed(generateSecretKey(), clock.now, tags, content.padEnd(letters));
+    const [most, over] = [long(MAX_BEACON_BYTES), long(MAX_BEACON_BYTES + 1)];
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      subs[0]?.push(over);
+      expect(encode).not.toHaveBeenCalled();
+      subs[0]?.push(most);
+      expect(encode).toHaveBeenCalledWith(most.content);
+    } finally {
+      encode.mockRestore();
+    }
+    expect(w.seen(v)).toEqual([most]);
+  });
+
+  it('a relay that floods is read no faster than MAX_BEACONS_PER_S; the others still are', () => {
+    const { w, subs, clock, advance } = rigged();
+    const v = video(17);
+    w.watch(v, [R1, R2]);
+    for (let i = 0; i < MAX_BEACONS_PER_S + 7; i++) subs[0]?.push(beacon(v, clock.now));
+    expect(w.seen(v)).toHaveLength(MAX_BEACONS_PER_S);
+    const other = beacon(v, clock.now);
+    subs[1]?.push(other);
+    expect(w.seen(v)).toContainEqual(other);
+    advance(1000);
+    const next = beacon(v, clock.now);
+    subs[0]?.push(next);
+    expect(w.seen(v)[0]).toEqual(next);
+    expect(w.seen(v)).toHaveLength(MAX_BEACONS_PER_S + 2);
   });
 
   it('one subscription per relay (ADR 0026)', () => {
@@ -244,8 +426,8 @@ describe('NfxBeaconWatch', () => {
     const v = video(9);
     w.watch(v, [R1, R2, R1]);
     expect(subs.map((x) => x.relays)).toEqual([[R1], [R2]]);
-    const a = ev(clock.now);
-    const b = ev(clock.now);
+    const a = beacon(v, clock.now);
+    const b = beacon(v, clock.now);
     subs[0]?.push(a);
     subs[1]?.push(b);
     expect(new Set(w.seen(v))).toEqual(new Set([a, b]));
@@ -274,7 +456,7 @@ describe('NfxBeaconWatch', () => {
     }
     expect(r1()).toHaveLength(13);
     // A relay that sent a beacon and then dropped is asked again after the first wait.
-    const b = ev(clock.now);
+    const b = beacon(v, clock.now);
     r1().at(-1)?.push(b);
     r1().at(-1)?.drop('socket closed');
     advance(NFX_BEACON_RETRY_MS);
@@ -335,7 +517,7 @@ describe('NfxBeaconWatch', () => {
   it('close: every wait answers with what it has, every subscription closes', async () => {
     const { w, subs, clock } = rigged();
     const v = video(8);
-    const b = ev(clock.now);
+    const b = beacon(v, clock.now);
     const p = w.wait(v, [R1], () => false);
     subs[0]?.push(b);
     w.close();

@@ -4,11 +4,10 @@
  * own. Peers are found over Nostr (NFX-10 §6, pear #89), by room: a beacon carries nothing for
  * that, and the trackers one may still name (`webrtc` endpoints) are not read.
  *
- * - **Which beacons count:** each must pass core's `parseBeacon` (signature, TTL, expiry, the
- *   `a` tag against the content), name this manifest's author and address, and be free (v1 plays
- *   free videos only). Only each seeder's newest beacon counts (NFX-03 §2), so a seeder can
- *   withdraw an endpoint. "Endpoints come from it, trust never does": nfx's player still checks
- *   every byte against the manifest's hash list.
+ * - **Which beacons count:** core's `freeBeacons`: each valid (signature, TTL, expiry, the `a` tag
+ *   against the content), for this manifest's author and address, free (v1 plays free videos
+ *   only), and its seeder's newest. "Endpoints come from it, trust never does": nfx's player still
+ *   checks every byte against the manifest's hash list.
  * - **Origins** (`https` endpoints): `https:` only; no user-info, query or fragment, because the
  *   player appends `/<root>/…` to the base and a query would steer its requests; a public host
  *   (`isPublicHost`). Reduced to `https://host[:port][/prefix]`.
@@ -25,7 +24,7 @@
  *   every rendition unless a beacon names it, and then what its beacons say.
  */
 import type { NfxVideo, NostrEvent } from '@sovit/core';
-import { KIND_MANIFEST, MAX_RENDITION_ID_LENGTH, parseBeacon } from '@sovit/core/nfx';
+import { MAX_RENDITION_ID_LENGTH, freeBeacons } from '@sovit/core/nfx';
 
 import { MAX_SERVER_URL } from '../settings/validate.js';
 import { isPublicHost, parseStrictUrl } from './hosts.js';
@@ -102,26 +101,16 @@ export interface BeaconEndpoints {
   readonly reachable: number;
 }
 
-/** The endpoints `events` (beacons, any order) name for `video` at `now` (unix seconds). */
+/** The endpoints `events` (beacons, the newest first) name for `video` at `now` (unix seconds). */
 export function beaconEndpoints(
   video: Pick<NfxVideo, 'id' | 'author'>,
   events: readonly NostrEvent[],
   now: number,
 ): BeaconEndpoints {
-  const newestFirst = [...events].sort((a, b) => b.created_at - a.created_at);
-  const seeders = new Set<string>();
   const origins = new Map<string, { claim: string[] | null; tier: 1 | 3 }>();
   let free = 0;
   let reachable = 0;
-  for (const ev of newestFirst) {
-    const parsed = parseBeacon(ev, now);
-    if (!parsed.ok) continue;
-    const b = parsed.value;
-    // A seeder's newest valid beacon is the only one that counts, whatever it names.
-    if (seeders.has(b.seeder)) continue;
-    seeders.add(b.seeder);
-    const address = `${String(KIND_MANIFEST)}:${b.creator}:${b.content.video.toString()}`;
-    if (b.creator !== video.author || address !== video.id || !b.content.free) continue;
+  for (const b of freeBeacons(video, events, now)) {
     free += 1;
     const own = { origins: new Map<string, string[] | null>() };
     for (const e of b.content.endpoints) {
