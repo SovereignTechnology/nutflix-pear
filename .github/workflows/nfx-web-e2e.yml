@@ -40,7 +40,7 @@ env:
   RUST_VERSION: '1.98.0'
   # The commit nfx-web.lock pins, as nfx-exit.yml: nutflix main after 0.2.0. wasm-pack is the
   # release that commit's own CI pins.
-  NFX_SHA: 'f9f80675d3d80d2d21e042900552ea0b0d3588ec'
+  NFX_SHA: '5827efb0671557bdf2dde973bf2162ec0b727c9f'
   WASM_PACK_VERSION: '0.15.1'
   WASM_PACK_SHA256: '410101009739b9d01c7d5affaaad6e9c9a24b4cba6791a4805db8e89b9bf7af2'
   CARGO_TERM_COLOR: never

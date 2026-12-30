@@ -111,7 +111,7 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ### CI
 
-- **The interop runs judge the app against nutflix 0.2.0's node and later** (nutflix f9f8067, the
+- **The interop runs judge the app against nutflix 0.2.0's node and later** (nutflix 5827efb, the
   commit the web client's library is pinned to): `nfx-exit`, `nfx-exit-two-host` and `spike-iroh`
   build nutflixd (nfxd before 0.2.0) from it, where 0.1.4 was judged against 0.1.2's (491d35e). That
   node refuses a video whose playlists players could read differently, so the videos the app

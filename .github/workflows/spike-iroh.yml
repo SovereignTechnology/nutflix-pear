@@ -40,7 +40,7 @@ env:
   # cell is judged in all four pairings, and nfx N1's `--iroh-bind`/`--iroh-external`, so the
   # port-forwarded seeder cells (fwdseed-*) run too (run.sh reads nutflixd's usage text, never this
   # pin).
-  NFX_SHA: 'f9f80675d3d80d2d21e042900552ea0b0d3588ec'
+  NFX_SHA: '5827efb0671557bdf2dde973bf2162ec0b727c9f'
   IROH_RELAY_VERSION: '1.2.0'
   # strfry 1.1.3 (released 2026-09-04): the commit its tag names. Built with its own Makefile;
   # run with its own default strfry.conf, only the database, address and port changed.
