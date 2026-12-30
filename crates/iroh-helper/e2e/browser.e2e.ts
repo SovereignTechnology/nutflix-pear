@@ -14,6 +14,10 @@
  *     the store, as the worker will) and answers the browser's offers. The browser plays that
  *     rendition through a gate that refuses every segment once playback has passed 3 s. Playback
  *     must go on 15 s more with nothing rejected: those bytes came from the helper, over WebRTC.
+ *     Before the gate closes, the page opens a second data channel labelled `nfx-files/1` on its
+ *     connection to the helper, as the library does with Nostr signaling and segments from peers
+ *     first (nutflix #142, NFX-10 §6.10). The helper serves no start-up files: it must close
+ *     that channel and keep the connection, which the 15 s that follow then play over.
  *  2. Fetch. The helper's tracker identity leaves, a new one offers to the same browser, and the
  *     helper fetches every segment the browser announces. Each one's sha256 must be the one its
  *     playlist names (the check the worker makes, NFX-05 §4).
@@ -608,6 +612,23 @@ async function main(): Promise<void> {
       ...(CHROMIUM === undefined ? {} : { executablePath: CHROMIUM }),
     });
     const page = await (await browser.newContext()).newPage();
+    // The page's peer connections and their data channels, for the file-channel step below.
+    await page.addInitScript(() => {
+      type Create = (
+        this: RTCPeerConnection,
+        label: string,
+        init?: RTCDataChannelInit,
+      ) => RTCDataChannel;
+      const made: { pc: RTCPeerConnection; channel: RTCDataChannel }[] = [];
+      const proto = RTCPeerConnection.prototype as unknown as { createDataChannel: Create };
+      const create = proto.createDataChannel;
+      proto.createDataChannel = function (label, init) {
+        const channel = create.call(this, label, init);
+        made.push({ pc: this, channel });
+        return channel;
+      };
+      (window as unknown as { __channels: typeof made }).__channels = made;
+    });
     page.on('console', (m) => {
       if (consoleLines.length < 2000) consoleLines.push(`${m.type()}: ${m.text()}`);
     });
@@ -635,6 +656,48 @@ async function main(): Promise<void> {
       null,
       { timeout: 90_000 },
     );
+    {
+      const early = await view();
+      if (early.errors.length > 0) throw new Error(`the page failed: ${early.errors.join('; ')}`);
+    }
+    // The file channel (NFX-10 §6.10): a second channel beside the first, opened by the page.
+    await events.wait(
+      'the browser connecting to the helper',
+      60_000,
+      (e) => e['t'] === 'open' && e['dir'] === 'in',
+    );
+    const fileChannel = await page.evaluate(async () => {
+      interface Made {
+        pc: RTCPeerConnection;
+        channel: RTCDataChannel;
+      }
+      const made = (window as unknown as { __channels: Made[] }).__channels;
+      const first = made.find(
+        (m) => m.pc.connectionState === 'connected' && m.channel.readyState === 'open',
+      );
+      if (first === undefined) return { file: 'no open connection', pc: '', first: '' };
+      const file = first.pc.createDataChannel('nfx-files/1');
+      const end = await new Promise<string>((resolve) => {
+        const timer = setTimeout(() => {
+          resolve(`${file.readyState} after 15 s`);
+        }, 15_000);
+        file.addEventListener('close', () => {
+          clearTimeout(timer);
+          resolve('closed');
+        });
+      });
+      return { file: end, pc: first.pc.connectionState, first: first.channel.readyState };
+    });
+    results['fileChannel'] = fileChannel;
+    if (
+      fileChannel.file !== 'closed' ||
+      fileChannel.pc !== 'connected' ||
+      fileChannel.first !== 'open'
+    ) {
+      throw new Error(
+        `file channel: the helper must close it and keep the connection: ${JSON.stringify(fileChannel)}`,
+      );
+    }
     const before = await view();
     if (before.errors.length > 0) throw new Error(`the page failed: ${before.errors.join('; ')}`);
     g.block();
@@ -650,6 +713,7 @@ async function main(): Promise<void> {
     );
     const seeded = await view();
     const opened = events.all.filter((e) => e['t'] === 'open' && e['dir'] === 'in');
+    const dropped = events.all.filter((e) => e['t'] === 'closed' && e['why'] === 'second-channel');
     results['seed'] = {
       blockedAt: t0,
       t: seeded.t,
@@ -659,6 +723,7 @@ async function main(): Promise<void> {
       answered,
       answerErrors,
       helperOpened: opened.length,
+      droppedForASecondChannel: dropped.length,
     };
     const seedProblems = [
       seeded.errors.length > 0 ? `page errors ${JSON.stringify(seeded.errors)}` : '',
@@ -672,6 +737,7 @@ async function main(): Promise<void> {
         : '',
       answered.length === 0 ? 'the helper answered no offer' : '',
       opened.length === 0 ? 'no connection to the browser opened in the helper' : '',
+      dropped.length > 0 ? 'the helper dropped the browser for its file channel' : '',
     ].filter(Boolean);
     if (seedProblems.length > 0) throw new Error(`seed: ${seedProblems.join('; ')}`);
 

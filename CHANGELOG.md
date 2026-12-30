@@ -20,9 +20,10 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 - **A "No HTTPS" switch in stats for nerds, on the web client** (ADR 0025). On, the video comes
   from peers only: nothing more is fetched over HTTPS for it, and playback waits when no peer
   delivers. It takes effect at once and is remembered in that browser. It covers the whole video,
-  the small files at its start included (ADR 0025, amended 2026-12-29); those come from peers
-  running nutflixd 0.2.0 or this web client, and a play started with the switch on says "Waiting
-  for peers…" until one is there. Stats for nerds counts the start-up files peers sent.
+  the small files at its start included (ADR 0025, amended 2026-12-29); only nutflixd, from 0.2.0
+  on, sends those so far, and a play started with the switch on says "Waiting for peers…" until
+  such a peer is there. Such a play no longer waits, up to 62 s, for a seeder that names an HTTPS
+  origin. Stats for nerds counts the start-up files peers sent.
 - **The free videos you watch are kept and seeded** (ADR 0027, the maintainer's decision of
   2026-11-26). Once you have watched a free video for a minute, the app finishes downloading the
   quality you watched in the background, keeps it, and seeds it to other viewers. It picks up
@@ -68,6 +69,12 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ### Fixed
 
+- **The app keeps a web viewer whose page opens a second channel.** To ask for a video's start-up
+  files, nutflix's web player from 0.2.0 on opens a second data channel beside the first whenever
+  its page made the offer, which is about every other connection. The app's WebRTC helper took any
+  second channel for a fault and dropped the viewer. It now closes that one channel, since it
+  serves no start-up files, and goes on sending the video. Desktop 0.1.4 and earlier still drop
+  such a viewer, who then gets the video from other peers or over HTTPS.
 - **Publishing works for every video, not only the first one stored.** In every earlier release a
   video whose file was not the first in the app's store, or that had a second quality, failed at
   the publish step: its `hyper://` address left out where the file starts.
