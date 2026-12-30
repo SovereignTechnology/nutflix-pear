@@ -83,14 +83,48 @@ describe('describeMoneyCall', () => {
       wc: 1,
       method: 'wallet.melt',
       args: [{ mint: MINT, quoteId: 'q', amount: 1000, feeReserve: 4, expiry: 0, state: 'UNPAID' }],
+      invoice: 'lnbc10u1pqqqqqqqqq',
     });
     expect(melt).toMatchObject({
       kind: 'ask',
       prompt: { message: 'Pay 1,000 sats from your wallet?' },
     });
+    if (melt.kind === 'ask') expect(melt.prompt.detail).toContain(new URL(MINT).host);
     const zap = describeMoneyCall({ wc: 1, method: 'nutzap', args: [VIDEO, 1 as never, MINT] });
     expect(zap).toMatchObject({ kind: 'ask', prompt: { confirmLabel: 'Send 1 sat' } });
     if (zap.kind === 'ask') expect(zap.prompt.detail).toContain(new URL(MINT).host);
+  });
+
+  it('both withdrawals show the start and the end of the invoice, to compare', () => {
+    const quote = {
+      mint: MINT,
+      quoteId: 'q',
+      amount: 5000,
+      feeReserve: 50,
+      expiry: 0,
+      state: 'UNPAID',
+    } as const;
+    const wallet = (invoice: string): string => {
+      const d = describeMoneyCall({ wc: 1, method: 'wallet.melt', args: [quote], invoice });
+      return d.kind === 'ask' ? d.prompt.detail : '';
+    };
+    const seeder = (invoice: string): string => {
+      const d = describeMoneyCall({ wc: 1, method: 'seeder.melt', args: [MINT, invoice] });
+      return d.kind === 'ask' ? d.prompt.detail : '';
+    };
+    const start = 'lnbc50u1pj9x7ac0qrsw2yhz';
+    const long = `${start}${'q'.repeat(200)}8gf2tvdw0s3j`;
+    for (const detail of [wallet, seeder]) {
+      expect(detail(long)).toContain(`Invoice: ${start} … 8gf2tvdw0s3j\n`);
+      expect(detail(long)).toContain('both ends must match');
+      // One that differs only at its start, or only at its end, reads differently.
+      expect(detail(long)).not.toBe(detail(long.replace('0qrs', '3qrs')));
+      expect(detail(long)).not.toBe(detail(long.replace('0s3j', '0s3k')));
+      // Short enough to show whole.
+      expect(detail('lnbc50u1pqqqqqqqqq')).toContain('Invoice: lnbc50u1pqqqqqqqqq\n');
+    }
+    // Nothing in an invoice can add a line of its own to the question.
+    expect(wallet('lnbc50u1\nMint: other')).toContain('Invoice: lnbc50u1Mint: other\n');
   });
 });
 
@@ -189,6 +223,34 @@ describe('2026-12 audit additions', () => {
     ).toEqual({ kind: 'allow' }); // already on → no change, no ask
   });
 
+  it('a higher disk limit for videos is asked, with both numbers, seeding on or off', () => {
+    const GIB = 1024 ** 3;
+    const seeding = (enabled: boolean, gib: number) => ({ enabled, diskCapBytes: gib * GIB });
+    const at = (enabled: boolean, gib: number) => ({ ...SETTINGS, seeding: seeding(enabled, gib) });
+    for (const on of [true, false]) {
+      const raise = describeSettingsPatch({ seeding: seeding(on, 500) }, at(on, 10));
+      expect(raise).toMatchObject({ kind: 'ask', prompt: { title: 'Settings' } });
+      if (raise.kind === 'ask')
+        expect(raise.prompt.detail).toBe(
+          "Let videos take up to 500.00 GiB of this device's disk (now 10.00 GiB).",
+        );
+      // Confirming one number is no answer about another.
+      const more = describeSettingsPatch({ seeding: seeding(on, 10_000) }, at(on, 10));
+      if (raise.kind !== 'ask' || more.kind !== 'ask') throw new Error('not asked');
+      expect(more.key).not.toBe(raise.key);
+      // The same limit, a lower one, and seeding switched off with it: no question.
+      expect(describeSettingsPatch({ seeding: seeding(on, 10) }, at(on, 10))).toEqual({
+        kind: 'allow',
+      });
+      expect(describeSettingsPatch({ seeding: seeding(on, 1) }, at(on, 10))).toEqual({
+        kind: 'allow',
+      });
+      expect(describeSettingsPatch({ seeding: seeding(false, 10) }, at(on, 10))).toEqual({
+        kind: 'allow',
+      });
+    }
+  });
+
   it('a relay-set change asks and names the hosts; an unchanged set does not', () => {
     const relay = (url: string) => ({ url: url as RelayUrl, read: true, write: true });
     const before = { ...SETTINGS, relays: [relay('wss://a.example.com')] };
@@ -248,6 +310,22 @@ describe('2026-12 review: settings judged against what is known, never against n
       describeSettingsPatch({ seeding: { enabled: true, diskCapBytes: 0 } }, undefined),
     ).toMatchObject({ kind: 'ask' });
     expect(describeSettingsPatch({ theme: 'dark' }, undefined)).toEqual({ kind: 'allow' });
+  });
+
+  it('settings that could not be read: any disk limit is asked; the seeding switch names none', () => {
+    const some = describeSettingsPatch(
+      { seeding: { enabled: false, diskCapBytes: 1024 ** 3 } },
+      undefined,
+    );
+    expect(some).toMatchObject({ kind: 'ask' });
+    if (some.kind === 'ask') {
+      expect(some.prompt.detail).toContain('up to 1.00 GiB');
+      expect(some.prompt.detail).toContain('the current limit could not be read');
+    }
+    // `seeder.setEnabled` carries no limit, so its question cannot speak of one.
+    const on = describeSeedingSwitch(true, undefined);
+    expect(on).toMatchObject({ kind: 'ask' });
+    if (on.kind === 'ask') expect(on.prompt.detail).not.toContain('Let videos take');
   });
 
   it('a question with no money in it is not titled as a wallet one', () => {

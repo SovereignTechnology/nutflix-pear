@@ -168,6 +168,8 @@ export class WorkerSupervisor {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private queue: Queued[] = [];
+  /** The last start message did not pass the worker's guard: `failed`, but not for crashing. */
+  private initInvalid = false;
   private initAcked = false;
   private readySeen = false;
   private port: number | null = null;
@@ -269,6 +271,7 @@ export class WorkerSupervisor {
 
   private spawn(): void {
     const gen = ++this.gen;
+    this.initInvalid = false;
     this.initAcked = false;
     this.readySeen = false;
     this.starts.push(this.now());
@@ -334,6 +337,7 @@ export class WorkerSupervisor {
       // fix it, so fail at once instead of crash-looping.
       this.log.error('worker init invalid (the media worker stays down)');
       this.gen++;
+      this.initInvalid = true;
       this.teardown('invalid init');
       this.setState('failed');
       return;
@@ -442,7 +446,9 @@ export class WorkerSupervisor {
       case 'down':
         return 'restarting';
       case 'failed':
-        return 'down (it kept crashing)';
+        return this.initInvalid
+          ? 'down (its start settings were refused)'
+          : 'down (it kept crashing)';
       case 'stopped':
         return 'stopped';
     }

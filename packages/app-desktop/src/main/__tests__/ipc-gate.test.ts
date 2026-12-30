@@ -4,12 +4,13 @@
  * routing and the lifecycle (webContents gone, host down).
  */
 import { describe, expect, it } from 'vitest';
+import type { MeltQuote } from '@sovit/core';
 import { mocks } from '@sovit/core';
 import type { ReplyMsg } from '../../ipc/protocol.js';
 import { CHANNEL, LIMITS } from '../../ipc/protocol.js';
-import type { MoneyGate } from '../money-gate.js';
-import { createMoneyGate } from '../money-gate.js';
-import { SETTINGS_ASK_ROUNDS } from '../ipc-gate.js';
+import type { MoneyGate, MoneyRequest } from '../money-gate.js';
+import { createMoneyGate, describeMoneyCall } from '../money-gate.js';
+import { MAX_MELT_QUOTES, SETTINGS_ASK_ROUNDS } from '../ipc-gate.js';
 import type { Harness } from './harness.js';
 import { callMsg, createHarness, eventFrom, fileStat, topFrame } from './harness.js';
 
@@ -378,19 +379,6 @@ describe('IPC gate — caps (flood)', () => {
 
 describe('IPC gate — money gate (Stage 2 hook)', () => {
   it.each([
-    [
-      'wallet.melt',
-      [
-        {
-          mint: MINTS.a,
-          quoteId: 'q1',
-          amount: 10,
-          feeReserve: 1,
-          expiry: 2_000_000_000,
-          state: 'UNPAID',
-        },
-      ],
-    ],
     ['seeder.melt', [MINTS.a, 'lnbc1500n1ptest']],
     ['nutzap', [VIDEO.id, 21, MINTS.a]],
   ])(
@@ -407,6 +395,107 @@ describe('IPC gate — money gate (Stage 2 hook)', () => {
       expect(h.host.received.filter((m) => m.kind === 'call')).toHaveLength(1);
     },
   );
+
+  // A melt quote names no invoice. A page (or a script in it) that quotes two and asks to pay the
+  // second must not get the question the first would give, nor choose the numbers in it.
+  describe('wallet.melt', () => {
+    /** Shape only: the same amount, two different payments. */
+    const invoice = (c: string): string => `lnbc50u1${c.repeat(80)}`;
+
+    /** A gate whose question is recorded and answered with `allow`. */
+    function asking(allow = true) {
+      const h = createHarness();
+      const asked: MoneyRequest[] = [];
+      const gate = h.gate as unknown as {
+        deps: { moneyGate: { confirm: (r: MoneyRequest) => Promise<boolean> } };
+      };
+      gate.deps.moneyGate.confirm = (r) => {
+        asked.push(r);
+        return Promise.resolve(allow);
+      };
+      const quote = async (c: string): Promise<MeltQuote> => {
+        const r = await h.gate.call(h.ev(), callMsg('wallet.meltQuote', [MINTS.a, invoice(c)]));
+        if (!r.ok) throw new Error(r.error.message);
+        return r.result as MeltQuote;
+      };
+      const melt = (q: MeltQuote, wc = h.wc): Promise<ReplyMsg> =>
+        h.gate.call(h.ev(wc), callMsg('wallet.melt', [q]));
+      /** The quotes the host was asked to pay. */
+      const paid = (): unknown[] =>
+        h.host.received.flatMap((m) =>
+          m.kind === 'call' && m.msg.method === 'wallet.melt' ? [m.msg.args[0]] : [],
+        );
+      return { h, asked, quote, melt, paid };
+    }
+
+    it('asks about the invoice the quote was made for; a refusal pays nothing', async () => {
+      const { asked, quote, melt, paid } = asking(false);
+      const [a, b] = [await quote('q'), await quote('p')];
+      expectError(await melt(b), 'forbidden');
+      expectError(await melt(a), 'forbidden');
+      expect(asked).toMatchObject([
+        { method: 'wallet.melt', args: [b], invoice: invoice('p') },
+        { method: 'wallet.melt', args: [a], invoice: invoice('q') },
+      ]);
+      // What the user reads tells the two apart.
+      const [one, two] = asked.map((r) => JSON.stringify(describeMoneyCall(r)));
+      expect(one).not.toBe(two);
+      expect(paid()).toEqual([]);
+    });
+
+    it('asks about, and sends on, the quote as the mint gave it, not as the page tells it', async () => {
+      const { asked, quote, melt, paid } = asking();
+      const q = await quote('q');
+      await melt({ ...q, amount: 1, feeReserve: 0, expiry: 0 });
+      expect(asked).toMatchObject([{ args: [q], invoice: invoice('q') }]);
+      expect(paid()).toEqual([q]);
+    });
+
+    it('refuses a quote it did not see made, without a question', async () => {
+      const { h, asked, quote, melt, paid } = asking();
+      const q = await quote('q');
+      expectError(await melt({ ...q, quoteId: 'other' }), 'not-found');
+      // Quote ids are each mint's own.
+      expectError(await melt({ ...q, mint: MINTS.b }), 'not-found');
+      // A quote the mint refused was not made.
+      const wallet = h.host.adapter.wallet;
+      const make = wallet.meltQuote.bind(wallet);
+      wallet.meltQuote = () => Promise.reject(new Error('mint-error: no route'));
+      await expect(quote('p')).rejects.toThrow();
+      wallet.meltQuote = make;
+      expect(asked).toEqual([]);
+      expect(paid()).toEqual([]);
+    });
+
+    it('the same invoice quoted twice: either quote can be paid', async () => {
+      const { asked, quote, melt, paid } = asking();
+      const [first, second] = [await quote('q'), await quote('q')];
+      expect(second.quoteId).not.toBe(first.quoteId);
+      await melt(first);
+      await melt(second);
+      expect(asked.map((r) => 'invoice' in r && r.invoice)).toEqual([invoice('q'), invoice('q')]);
+      expect(paid()).toEqual([first, second]);
+    });
+
+    it('a quote outlives the page it was made on', async () => {
+      const { h, quote, melt, paid } = asking();
+      const q = await quote('q');
+      h.gate.webContentsGone(1);
+      await melt(q);
+      await melt(q, h.other);
+      expect(paid()).toEqual([q, q]);
+    });
+
+    it('remembers the newest quotes, a bounded number', async () => {
+      const { quote, melt, paid } = asking();
+      const quotes: MeltQuote[] = [];
+      for (let i = 0; i <= MAX_MELT_QUOTES; i += 1) quotes.push(await quote('q'));
+      expectError(await melt(quotes[0]!), 'not-found');
+      await melt(quotes[1]!);
+      await melt(quotes.at(-1)!);
+      expect(paid()).toEqual([quotes[1], quotes.at(-1)]);
+    });
+  });
 
   it('a page that goes away while the confirmation is pending never reaches the host', async () => {
     const h = createHarness();

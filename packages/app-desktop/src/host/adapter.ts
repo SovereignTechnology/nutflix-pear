@@ -72,6 +72,7 @@ import {
   manifest,
   nfx,
   nostr,
+  payProtocol,
 } from '@sovit/core';
 
 import { toHex } from '../ipc/codec.js';
@@ -89,6 +90,7 @@ import type {
 } from '../ipc/protocol.js';
 import { IMAGE_MIMES } from '../ipc/protocol.js';
 import { rehydrate } from '../ipc/wiremap.js';
+import { isMintUrl } from '../ipc/guards.js';
 import type {
   NfxConfigureArgs,
   PublishDraft,
@@ -136,7 +138,7 @@ import {
   ownReactions,
 } from './social/reactions.js';
 import type { MoneyPlane } from './money.js';
-import { sessionBudgetBlocks } from './money.js';
+import { sessionBudgetBlocks, streamingMints } from './money.js';
 import type { AutoTopUp, TopUpOutcome } from './topup/auto-topup.js';
 import type { WalletProvider } from './wallet.js';
 import { DEV_BALANCE_SATS, SwitchingWallet } from './wallet.js';
@@ -1337,7 +1339,14 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
   private async checkBalance(video: VideoManifest): Promise<void> {
     if (this.o.wallet.kind === 'unavailable')
       fail('payments-unavailable', 'no wallet in Stage 1 (run with --dev-mocks for fake sats)');
-    const mints = video.price.mints;
+    // Only the mints the media worker pays at (`streamingMints`). Sats at any other would let the
+    // play open, only to stop unpaid after its first blocks, and a top-up there would help nobody.
+    const plane = this.o.money?.();
+    const payable = plane?.payments().mints;
+    const mints =
+      payable === undefined
+        ? video.price.mints
+        : video.price.mints.filter((m) => payable.includes(m));
     let balances = await Promise.all(mints.map((m) => this.wallet.balance(m)));
     const top = this.o.wallet.kind === 'real' ? this.o.autoTopUp : undefined;
     if (top !== undefined && mints.length > 0) {
@@ -1361,8 +1370,35 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
         });
       }
     }
-    if (mints.length === 0 || balances.every((b) => b <= 0))
-      fail('no-balance', `no balance at ${mints[0] ?? 'any accepted mint'}`);
+    if (balances.some((b) => b > 0)) return;
+    // The worker learns its mints when it starts, so a change in Settings counts after a restart.
+    // A mint that would still be left out then needs another change there first.
+    const listed = this.o.settings.get().defaultMints;
+    const afterRestart = streamingMints([...new Set([...(plane?.mints ?? []), ...listed])], listed);
+    for (const m of video.price.mints) {
+      if (mints.includes(m)) continue;
+      const inSettings = listed.includes(m);
+      const holdsSats = (await this.wallet.balance(m)) > 0;
+      if (afterRestart.includes(m) && (inSettings || holdsSats))
+        fail(
+          'payments-unavailable',
+          `this app pays at ${m} once it is restarted: the mints in Settings changed since it started`,
+        );
+      if (!holdsSats) continue;
+      const max = String(payProtocol.MAX_HELLO_MINTS);
+      const change = inSettings
+        ? `Leave no more than ${max} there, this one among them`
+        : `Add this one there, and leave no more than ${max} in all`;
+      // Settings takes the same addresses as the worker, so it is no way out for any other.
+      const why = isMintUrl(m)
+        ? `it pays at ${max} mints at most, those in Settings first. ${change}, then restart the app`
+        : 'it does not take such an address. Use those sats in the app that added the mint';
+      fail(
+        'payments-unavailable',
+        `this app cannot stream payments at ${m}, where the wallet holds sats: ${why}`,
+      );
+    }
+    fail('no-balance', `no balance at ${video.price.mints[0] ?? 'any accepted mint'}`);
   }
 
   /** `wallet.history` as the screens see it: an auto top-up's funding melt says "top-up". */

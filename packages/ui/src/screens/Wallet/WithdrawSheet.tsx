@@ -81,6 +81,14 @@ export function invoiceProblem(input: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The app refused a quote that it does not know any more. It does so before it asks the user or the
+ * mint, so nothing was sent, and only a new quote can be paid.
+ */
+function quoteForgotten(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith('not-found');
+}
+
 function pickMint(
   funded: readonly MintUrl[],
   balances: ReadonlyMap<MintUrl, Sats>,
@@ -463,6 +471,25 @@ export function WithdrawSheet({
       );
       break;
     case 'melt-error': {
+      if (quoteForgotten(step.error)) {
+        const { quote, invoice } = step;
+        body = (
+          <ErrorState
+            title="This quote is no longer valid"
+            description="Nothing was sent. Get a new one to see the current fee."
+            retryLabel="Get a new quote"
+            onRetry={() => {
+              review(quote.mint, invoice);
+            }}
+          />
+        );
+        footer = (
+          <Button variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+        );
+        break;
+      }
       const e = describeWalletError(step.error);
       body = (
         <ErrorState

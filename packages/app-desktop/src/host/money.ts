@@ -80,11 +80,13 @@ import {
   DEFAULT_WINDOW_BLOCKS,
   PAY_HELLO_KIND,
   nostr,
+  payProtocol,
   payment,
   wallet as walletMod,
 } from '@sovit/core';
 
 import { PAY_BUILD_SENDS, payBuildStartByMs, sendStartByMs } from '../ipc/deadlines.js';
+import { isMintUrl } from '../ipc/guards.js';
 import type { SessionId } from '../ipc/protocol.js';
 import type { HostMethodTable, RedeemResult } from '../ipc/worker-protocol.js';
 import { hostError } from './errors.js';
@@ -196,6 +198,31 @@ export function sessionBudgetBlocks(blob: HyperblobId): number {
 }
 
 /**
+ * The mints streaming payments use: those the media worker's start message takes (`isMintUrl`:
+ * https, nothing odd in the address), and no more than a pay/1 HELLO can name. Other apps write to
+ * a NIP-60 wallet too and may list an `http://` mint, or dozens. One list with all of them made the
+ * worker refuse its start, and then nothing played, free videos included.
+ *
+ * When more fit the rule than a HELLO can name, those the user has in Settings (`listed`) come
+ * first: that list can be edited in this app, the wallet's own cannot. A mint left out stays in the
+ * wallet, with its balance and its recovery.
+ */
+export function streamingMints(
+  mints: readonly MintUrl[],
+  listed: readonly MintUrl[],
+): readonly MintUrl[] {
+  const usable = mints.filter((m) => isMintUrl(m));
+  const mine = new Set(listed);
+  const chosen = new Set(
+    [...usable.filter((m) => mine.has(m)), ...usable.filter((m) => !mine.has(m))].slice(
+      0,
+      payProtocol.MAX_HELLO_MINTS,
+    ),
+  );
+  return usable.filter((m) => chosen.has(m));
+}
+
+/**
  * 2026-12 audit: every session carries its own budget, so a renderer that opens many sessions at
  * once is bounded only by the sum of them. Cap the number of concurrently open sessions; a viewer
  * has one or two. Closing a session frees its slot. A slot held for a play still being opened
@@ -232,7 +259,10 @@ export class MoneyPlane {
   readonly wallet: walletMod.CashuWallet;
   readonly pubkey: NostrPubkey;
   readonly p2pk: CashuP2pkPubkey;
+  /** Every mint of the wallet: its own list and the one in Settings when it opened. */
   readonly mints: readonly MintUrl[];
+  /** Those of `mints` the media worker pays and is paid at (`streamingMints`). */
+  private readonly streamMints: readonly MintUrl[];
   /** How the wallet key is held (the UI must say which, build-plan §3). */
   readonly mode: 'signer' | 'memory';
   /** ADR 0016: the wallet's seeded view, when the plane opened with this device's phrase. */
@@ -311,6 +341,12 @@ export class MoneyPlane {
     this.pubkey = parts.pubkey;
     this.p2pk = parts.nip60.p2pk;
     this.mints = [...new Set([...parts.nip60.mints, ...o.defaultMints()])];
+    this.streamMints = streamingMints(this.mints, o.defaultMints());
+    if (this.streamMints.length < this.mints.length)
+      o.log.warn('streaming payments leave out mints of this wallet they cannot use', {
+        mints: this.mints.length,
+        leftOut: this.mints.length - this.streamMints.length,
+      });
     this.mode = parts.nip60.mode;
     this.closeKey = () => {
       parts.nip60.close();
@@ -521,9 +557,12 @@ export class MoneyPlane {
     }
   }
 
-  /** What the worker's init carries (public values only). */
+  /**
+   * What the worker's init carries (public values only). `mints` are the ones it pays and is paid
+   * at (`streamingMints`), which may be none: it is then started without payments.
+   */
   payments(): { pubkey: NostrPubkey; p2pk: CashuP2pkPubkey; mints: readonly MintUrl[] } {
-    return { pubkey: this.pubkey, p2pk: this.p2pk, mints: this.mints };
+    return { pubkey: this.pubkey, p2pk: this.p2pk, mints: this.streamMints };
   }
 
   /**

@@ -105,6 +105,12 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   quality was tried, and stayed paused when nobody was seeding that one.
 - **A free video left before it started is closed.** Each one kept a place until a restart, and
   with four of them no free video played.
+- **A wallet with an `http://` mint, or with more than 16 mints, no longer stops all playback.**
+  Other apps can add mints to your wallet, and with one of these the app's video part did not start,
+  not even for free videos. It now uses the mints it can, those in Settings first, and the others
+  stay in the wallet. When your sats are only at a mint it leaves out, it says so before a video
+  opens; it used to stop after the first seconds. The same for a mint added in Settings since the
+  app started: it is used after a restart, and until then no top-up goes there.
 
 ### Security
 
@@ -127,6 +133,10 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   fetched ahead. One that gave false lengths was downloaded whole at once.
 - **Pictures and sources named by others come from the public internet only, over IPv6 too.** Some
   addresses that only private networks use counted as public.
+- **A withdrawal names the invoice it pays.** The app's own question showed the amount and the mint
+  only, so a script smuggled into the page could have had you confirm another invoice of the same
+  amount. It now shows the start and the end of the invoice, and pays that one or none.
+- **A higher disk limit for videos is asked first,** with the old and the new number.
 
 ### CI
 

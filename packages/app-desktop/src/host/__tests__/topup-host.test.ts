@@ -158,7 +158,7 @@ async function world(
     signer,
     pool,
     relays: () => [{ url: RELAY_A, read: true, write: true }],
-    defaultMints: () => [TARGET, SOURCE],
+    defaultMints: () => [TARGET, SOURCE, SECOND],
     log: memoryLogger('warn'),
     mintRequest,
     createWallet: true,
@@ -271,6 +271,19 @@ const balance = async (rr: Rig, mint: MintUrl): Promise<number> => {
 };
 
 describe('auto top-up through the host (issue #2)', () => {
+  it('a mint added in Settings while the app runs: no top-up, no question, the play says to restart', async () => {
+    const w = await world();
+    r = w.r;
+    // Trusted now, but the media worker started without it and could not pay there.
+    await w.r.host.adapter.updateSettings({ defaultMints: [TARGET, SOURCE, SECOND, STRANGER] });
+    const res = await invoke(w.r, 'play', [w.foreign.id]);
+    expect(!res.ok && res.error.code).toBe('payments-unavailable');
+    expect(!res.ok && res.error.message).toMatch(/restarted/);
+    expect(w.asked).toEqual([]);
+    expect(w.lightning.paid).toEqual([]);
+    expect(await balance(w.r, SOURCE)).toBe(20_000);
+  }, 30_000);
+
   it('a manifest naming an unknown mint: no top-up, no question — play fails no-balance', async () => {
     const w = await world();
     r = w.r;
