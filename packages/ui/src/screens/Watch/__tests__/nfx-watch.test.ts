@@ -427,6 +427,44 @@ describe('NfxWatch', () => {
     expect(r.container.querySelector('[role="alert"]')).toBeNull();
   });
 
+  it('v23: "No HTTPS" reads on, and turns off, in a play that has no numbers yet', async () => {
+    const adapter = new MockNetworkAdapter({ nfx: true });
+    const real = adapter.playNfx.bind(adapter);
+    const flips: boolean[] = [];
+    let peersOnly = true;
+    vi.spyOn(adapter, 'playNfx').mockImplementation(async (addr, rendition) => {
+      const s = await real(addr, rendition);
+      return {
+        ...s,
+        waiting: 'no-peer',
+        stats: () => Promise.resolve({ sources: [] }),
+        get peersOnly() {
+          return peersOnly;
+        },
+        setPeersOnly: (on) => {
+          flips.push(on);
+          peersOnly = on;
+          return Promise.resolve();
+        },
+      };
+    });
+    const { r } = mount(adapter);
+    await flush();
+    click(r.get('.nf-nfxwatch__start button'));
+    await flush();
+    click(r.get('.nf-nfxwatch__nerd-toggle'));
+    await flush();
+    const box = (): HTMLInputElement =>
+      r.get('[data-testid="nerd-peers-only"]') as HTMLInputElement;
+    expect(box().checked).toBe(true);
+    expect(r.get('[data-testid="nerd-https-off"]')).toBeTruthy();
+    click(box());
+    await flush();
+    expect(flips).toEqual([false]);
+    expect(box().checked).toBe(false);
+    expect(r.container.querySelector('[data-testid="nerd-https-off"]')).toBeNull();
+  });
+
   it('nobody seeding: says so, and Retry asks again', async () => {
     const adapter = new MockNetworkAdapter({ nfx: true, failWith: 'no-seeders' });
     const playNfx = vi.spyOn(adapter, 'playNfx');

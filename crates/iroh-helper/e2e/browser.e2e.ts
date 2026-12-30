@@ -1,26 +1,30 @@
 /**
  * The iroh helper's WebRTC side (ADR 0023, #89) against a real browser: headless Chromium, its
  * sandbox on, running nfx's web player library (the tar packages/app-web/nfx-web.lock pins), and
- * nfxd built from that commit. Everything runs on this machine: loopback, throwaway keys, a
+ * nutflixd built from that commit. Everything runs on this machine: loopback, throwaway keys, a
  * generated clip.
  *
- * Signaling goes through nfxd's embedded WebTorrent tracker, the only signaling today's player
+ * Signaling goes through nutflixd's embedded WebTorrent tracker, the only signaling today's player
  * speaks. The tracker client below acts for the helper and exists only in this test: the app
- * never ships one (ADR 0023 §3; its signaling will be Nostr, nfx #71). nfxd seeds the video, so
+ * never ships one (ADR 0023 §3; its signaling will be Nostr, nfx #71). nutflixd seeds the video, so
  * its tracker admits the video's swarms, and it runs WITHOUT `--bridge`: the helper is the only
  * native WebRTC peer, and the browser is the only browser.
  *
- *  1. Seed. The helper serves the lowest rendition's segments from nfxd's store (with `root` =
+ *  1. Seed. The helper serves the lowest rendition's segments from nutflixd's store (with `root` =
  *     the store, as the worker will) and answers the browser's offers. The browser plays that
  *     rendition through a gate that refuses every segment once playback has passed 3 s. Playback
  *     must go on 15 s more with nothing rejected: those bytes came from the helper, over WebRTC.
+ *     Before the gate closes, the page opens a second data channel labelled `nfx-files/1` on its
+ *     connection to the helper, as the library does with Nostr signaling and segments from peers
+ *     first (nutflix #142, NFX-10 §6.10). The helper serves no start-up files: it must close
+ *     that channel and keep the connection, which the 15 s that follow then play over.
  *  2. Fetch. The helper's tracker identity leaves, a new one offers to the same browser, and the
  *     helper fetches every segment the browser announces. Each one's sha256 must be the one its
  *     playlist names (the check the worker makes, NFX-05 §4).
  *
  * Usage (from the repository root, after `npm ci`): node crates/iroh-helper/e2e/browser.e2e.ts
  *   NUTFLIX_IROH_HELPER  the helper binary (required)
- *   NFX_BIN    directory with nfxd and nfx-package built from the lock's nfx commit (required)
+ *   NFX_BIN    directory with nutflixd and nutflix-package built from the lock's nfx commit (required)
  *   NFX_LIB    directory with the library tar's files: player.js, wasm/nfx_wasm_bg.wasm (required)
  *   CHROMIUM   a Chromium to run instead of Playwright's
  *   E2E_OUT    where results.json and the logs go (default: none kept)
@@ -424,7 +428,7 @@ async function pageServer(): Promise<string> {
 
 /**
  * The origin behind a switch: once `block` is on, every segment is refused. It forwards only an
- * origin-form path (`/…`) to nfxd's fixed host and port, so no request target can point it
+ * origin-form path (`/…`) to nutflixd's fixed host and port, so no request target can point it
  * anywhere else.
  */
 async function gate(
@@ -477,7 +481,7 @@ interface PageState {
 // ---- the run ----------------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  for (const f of [bin('nfxd'), bin('nfx-package'), HELPER]) statSync(f);
+  for (const f of [bin('nutflixd'), bin('nutflix-package'), HELPER]) statSync(f);
   for (const f of ['player.js', 'wasm/nfx_wasm_bg.wasm']) statSync(join(NFX_LIB, f));
 
   // A 60 s clip, packaged at 360p and below.
@@ -492,7 +496,7 @@ async function main(): Promise<void> {
   ]);
   const pkg = join(work, 'pkg');
   // prettier-ignore
-  run(bin('nfx-package'), [
+  run(bin('nutflix-package'), [
     clip, '--video', 'nfx:testnet:1:helper-webrtc', '--out', pkg,
     '--max-height', '360', '--preset', 'veryfast', '--no-thumb',
   ]);
@@ -518,22 +522,22 @@ async function main(): Promise<void> {
   const hash = infoHash(swarm);
   Object.assign(results, { video: meta.video, rendition: low.id, segments: shas.length, swarm });
 
-  // nfxd: relay, origin, tracker, seeding the video. No --bridge.
+  // nutflixd: relay, origin, tracker, seeding the video. No --bridge.
   const key = join(work, 'node.key');
-  const pubkey = run(bin('nfxd'), ['key', 'new', key]).split('\n')[0] ?? '';
+  const pubkey = run(bin('nutflixd'), ['key', 'new', key]).split('\n')[0] ?? '';
   const a = `38504:${pubkey}:${meta.video}`;
   // prettier-ignore
   const node = await start(
-    bin('nfxd'),
+    bin('nutflixd'),
     ['run', '--key', key, '--store', store, '--seed', a,
       '--embed-relay', '127.0.0.1:0', '--origin', '127.0.0.1:0', '--embed-tracker', '127.0.0.1:0'],
     [/embedded relay: (ws:\/\/\S+)/, /origin: (http:\/\/\S+?)\/?\s/, /embedded tracker: (ws:\/\/\S+)/],
   );
-  logs['nfxd.log'] = node.text;
+  logs['nutflixd.log'] = node.text;
   const relay = node.matches[0]?.[1] ?? '';
   const origin = (node.matches[1]?.[1] ?? '').replace(/\/$/, '');
   const tracker = node.matches[2]?.[1] ?? '';
-  run(bin('nfxd'), [
+  run(bin('nutflixd'), [
     'publish',
     '--key',
     key,
@@ -544,11 +548,11 @@ async function main(): Promise<void> {
     '--title',
     'Helper e2e',
   ]);
-  await until('nfxd seeding the video', 60_000, () =>
+  await until('nutflixd seeding the video', 60_000, () =>
     node.text().includes(`${a}: Seeding`) ? true : undefined,
   );
 
-  // The helper's WebRTC side, serving the rendition from nfxd's store.
+  // The helper's WebRTC side, serving the rendition from nutflixd's store.
   const state = join(work, 'helper-state');
   mkdirSync(state, { mode: 0o700 });
   const helper = new Helper(state);
@@ -608,6 +612,23 @@ async function main(): Promise<void> {
       ...(CHROMIUM === undefined ? {} : { executablePath: CHROMIUM }),
     });
     const page = await (await browser.newContext()).newPage();
+    // The page's peer connections and their data channels, for the file-channel step below.
+    await page.addInitScript(() => {
+      type Create = (
+        this: RTCPeerConnection,
+        label: string,
+        init?: RTCDataChannelInit,
+      ) => RTCDataChannel;
+      const made: { pc: RTCPeerConnection; channel: RTCDataChannel }[] = [];
+      const proto = RTCPeerConnection.prototype as unknown as { createDataChannel: Create };
+      const create = proto.createDataChannel;
+      proto.createDataChannel = function (label, init) {
+        const channel = create.call(this, label, init);
+        made.push({ pc: this, channel });
+        return channel;
+      };
+      (window as unknown as { __channels: typeof made }).__channels = made;
+    });
     page.on('console', (m) => {
       if (consoleLines.length < 2000) consoleLines.push(`${m.type()}: ${m.text()}`);
     });
@@ -635,6 +656,48 @@ async function main(): Promise<void> {
       null,
       { timeout: 90_000 },
     );
+    {
+      const early = await view();
+      if (early.errors.length > 0) throw new Error(`the page failed: ${early.errors.join('; ')}`);
+    }
+    // The file channel (NFX-10 §6.10): a second channel beside the first, opened by the page.
+    await events.wait(
+      'the browser connecting to the helper',
+      60_000,
+      (e) => e['t'] === 'open' && e['dir'] === 'in',
+    );
+    const fileChannel = await page.evaluate(async () => {
+      interface Made {
+        pc: RTCPeerConnection;
+        channel: RTCDataChannel;
+      }
+      const made = (window as unknown as { __channels: Made[] }).__channels;
+      const first = made.find(
+        (m) => m.pc.connectionState === 'connected' && m.channel.readyState === 'open',
+      );
+      if (first === undefined) return { file: 'no open connection', pc: '', first: '' };
+      const file = first.pc.createDataChannel('nfx-files/1');
+      const end = await new Promise<string>((resolve) => {
+        const timer = setTimeout(() => {
+          resolve(`${file.readyState} after 15 s`);
+        }, 15_000);
+        file.addEventListener('close', () => {
+          clearTimeout(timer);
+          resolve('closed');
+        });
+      });
+      return { file: end, pc: first.pc.connectionState, first: first.channel.readyState };
+    });
+    results['fileChannel'] = fileChannel;
+    if (
+      fileChannel.file !== 'closed' ||
+      fileChannel.pc !== 'connected' ||
+      fileChannel.first !== 'open'
+    ) {
+      throw new Error(
+        `file channel: the helper must close it and keep the connection: ${JSON.stringify(fileChannel)}`,
+      );
+    }
     const before = await view();
     if (before.errors.length > 0) throw new Error(`the page failed: ${before.errors.join('; ')}`);
     g.block();
@@ -650,6 +713,7 @@ async function main(): Promise<void> {
     );
     const seeded = await view();
     const opened = events.all.filter((e) => e['t'] === 'open' && e['dir'] === 'in');
+    const dropped = events.all.filter((e) => e['t'] === 'closed' && e['why'] === 'second-channel');
     results['seed'] = {
       blockedAt: t0,
       t: seeded.t,
@@ -659,6 +723,7 @@ async function main(): Promise<void> {
       answered,
       answerErrors,
       helperOpened: opened.length,
+      droppedForASecondChannel: dropped.length,
     };
     const seedProblems = [
       seeded.errors.length > 0 ? `page errors ${JSON.stringify(seeded.errors)}` : '',
@@ -672,6 +737,7 @@ async function main(): Promise<void> {
         : '',
       answered.length === 0 ? 'the helper answered no offer' : '',
       opened.length === 0 ? 'no connection to the browser opened in the helper' : '',
+      dropped.length > 0 ? 'the helper dropped the browser for its file channel' : '',
     ].filter(Boolean);
     if (seedProblems.length > 0) throw new Error(`seed: ${seedProblems.join('; ')}`);
 

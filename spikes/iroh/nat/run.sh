@@ -78,7 +78,7 @@ mkdir -p "$out" "$work"
 : > "$out/nat.jsonl"
 NODE=${NODE:-$(command -v node)}
 HELPER=${HELPER:?the helper binary}
-NFXD=${NFXD:?the nfxd binary}
+NFXD=${NFXD:?the nutflixd binary}
 NFX_PACKAGE=${NFX_PACKAGE:?the nfx-package binary}
 IROH_RELAY=${IROH_RELAY:?the iroh-relay binary}
 STRFRY=${STRFRY:?the strfry binary (the stock Nostr relay)}
@@ -156,7 +156,7 @@ session_rss() { # session leader pid
   local p c v out=""
   for p in $(ps -o pid= -s "$1" 2>/dev/null); do
     c=$(cat "/proc/$p/comm" 2>/dev/null) || continue
-    case $c in nfxd|nutflix-iroh-h*) ;; *) continue ;; esac
+    case $c in nfxd|nutflixd|nutflix-iroh-h*) ;; *) continue ;; esac
     v=$(awk '/^VmHWM:/{print $2}' "/proc/$p/status" 2>/dev/null || true)
     [ -n "$v" ] && out+="\"$c\":$v,"
   done

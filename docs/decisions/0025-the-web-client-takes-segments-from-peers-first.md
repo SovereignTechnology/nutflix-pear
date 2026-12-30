@@ -10,6 +10,9 @@ and nothing at all later. It amends ADR 0022 item 5 (an origin serves every play
 the hash list, playlists and init segments still come from an origin until nfx can deliver them
 over the mesh.
 
+Amended 2026-12-29: nfx can now (nutflix #142), so they come from peers first too, and "No HTTPS"
+covers the whole video. See [Amendment](#amendment-2026-12-29-start-up-files-from-peers-too).
+
 ## Context
 
 - The web client (ADR 0022) plays with nfx's player library, which fetched from an HTTPS origin
@@ -60,3 +63,32 @@ over the mesh.
 - The STUN server the client names is asked once at the start of every play, not only when a peer
   appears.
 - The desktop app is unchanged: it never fetched from origins.
+
+## Amendment 2026-12-29: start-up files from peers too
+
+nutflix #142 (its decision record 0112, released in nutflix 0.2.0) carries the hash list, playlists
+and init segments over WebRTC, on a file channel beside the segments (NFX-10 §6.10), and lets a page
+find a video's peers from its signed manifest alone. nutflixd 0.2.0 and later serve them; browsers
+running that library ask for them and send segments only. With the library pinned since this
+amendment:
+
+1. **Peers first covers every file the player asks for.** Under `peers-then-https` a start-up file is
+   asked of peers first too, and of an origin only once peers have had 4 s for it. One request is not
+   the player's: when seeders hold different renditions, this client reads the hash list from an
+   origin before it starts the player, to order them (pear #97).
+2. **"No HTTPS" means none for the video.** On, nothing of a video is asked for over HTTPS: no
+   start-up file, no question of what an origin holds, and not the hash list this client reads to
+   order renditions, so the player offers those its peers say they hold. The panel's text says so.
+   Pictures and the page itself still come over HTTPS.
+3. **A play that starts with HTTPS off waits for peers for as long as it takes.** After 4 s the page
+   says "Waiting for peers…". Turning HTTPS back on meanwhile starts the player again with it, on the
+   same element; the player that was waiting is ended. Such a play has no numbers yet, so it says
+   itself whether the switch holds (contracts v23, `NfxPlaySession.peersOnly`). In a browser whose
+   WebRTC reaches no peer the play stops at once and names the switch.
+4. **Stats for nerds counts them** (contracts v23, `NfxPlayStats.startFiles`): "Start-up files: 5 from
+   peers", and their bytes in the share from peers. The library does not say which peer sent one, so
+   no source's row has them. With HTTPS off, the origin's row reads as not in use.
+
+A seeder that runs nutflixd before 0.2.0, or the desktop app (its helper sends segments only so far),
+cannot start a play by itself: with HTTPS off such a video waits. That is why item 4 of the decision
+stays as it was, and HTTPS stays the rescue by default.

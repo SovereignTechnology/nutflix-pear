@@ -29,7 +29,7 @@ export interface NerdStatsProps {
   readonly addresses: ReadonlyMap<string, PlaySourceAddress>;
   readonly onShowAddresses: (on: boolean) => void;
   /**
-   * v20 (ADR 0025): the switch that turns HTTPS off for the play's segments. Absent: the play
+   * v20 (ADR 0025): the switch that turns HTTPS off for the play's files. Absent: the play
    * has no such choice, and no switch is drawn.
    */
   readonly peersOnly?:
@@ -91,7 +91,7 @@ export function NerdStats({
         {peersOnly !== undefined ? (
           <label
             className="nf-nerd__switch"
-            title="Take the video from peers only. The start of each video still loads a few small files over HTTPS."
+            title="Take the whole video from peers only: nothing of it is asked for over HTTPS."
           >
             <input
               type="checkbox"
@@ -121,8 +121,8 @@ export function NerdStats({
         <div className="nf-nerd__live" role="status">
           {peersOnly.on ? (
             <p className="nf-nerd__banner" data-testid="nerd-https-off">
-              HTTPS is off: the video comes from peers only and waits when none delivers. The start
-              of each video still loads a few small files over HTTPS.
+              HTTPS is off: the whole video comes from peers only, and it waits when none delivers.
+              Pictures and the page itself still come over HTTPS.
             </p>
           ) : null}
         </div>
