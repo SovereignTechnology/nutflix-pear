@@ -224,7 +224,7 @@ describe('the .rpm spec and rpmbuild macros', () => {
     expect(spec).toContain('\nPackager: SovTech <git@sovtech.pro>\n');
     expect(spec).toContain('\nLicense: AGPL-3.0-or-later\n');
     expect(spec).toContain(
-      '\nRequires: (gtk3 or libgtk-3-0), (nss or mozilla-nss), (libsecret or libsecret-1-0)\n',
+      '\nRequires: (gtk3 or libgtk-3-0), (nss or mozilla-nss), (libsecret or libsecret-1-0), libasound.so.2()(64bit)\n',
     );
     const files = spec.slice(spec.indexOf('%files\n')).trim().split('\n').slice(1);
     expect(files).toEqual([
@@ -270,6 +270,7 @@ describe('the .rpm spec and rpmbuild macros', () => {
       '(gtk3 or libgtk-3-0)',
       '(libsecret or libsecret-1-0)',
       'xdg-utils',
+      'libasound.so.2()(64bit)',
     ]);
   });
 });
@@ -399,7 +400,9 @@ describe('the real makers over a packaged-app fixture', () => {
       for (const t of q('[%{FILEMTIMES}\\n]').trim().split('\n'))
         expect(Number(t)).toBeLessThanOrEqual(1700000000);
       expect(out('rpm', ['-qp', '--recommends', second]).trim()).toBe('/usr/bin/ffmpeg');
-      expect(out('rpm', ['-qp', '--requires', second])).toMatch(/^\(gtk3 or libgtk-3-0\)$/m);
+      const requires = out('rpm', ['-qp', '--requires', second]);
+      expect(requires).toMatch(/^\(gtk3 or libgtk-3-0\)$/m);
+      expect(requires).toMatch(/^libasound\.so\.2\(\)\(64bit\)$/m);
       expect(out('rpm', ['-qp', '--scripts', second]).trim()).toBe('');
       // arm64 keeps rpm's arch name in the file name and the header.
       const arm = await makeWith('rpm', 'arm64', app);
