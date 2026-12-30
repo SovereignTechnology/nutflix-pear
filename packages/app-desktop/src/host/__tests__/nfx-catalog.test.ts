@@ -434,18 +434,15 @@ describe('NfxCatalog: the scoped and public relays at once (ADR 0026, 2026-11-26
     p.items.map((v) => v.title);
   const askedPublic = (t: ReturnType<typeof twoPools>): boolean =>
     t.asked.some((relays) => !relays.includes(SCOPED));
-  /** A second revision of `first`'s address at the same second whose id sorts BELOW it. */
-  async function lowerIdTwin(
+  /** Two revisions of one address at the same second: the one with the lower id, then the other. */
+  async function twins(
     by: TestSignerLike,
-    first: NostrEvent,
     videoId: string,
     ageHours: number,
-  ): Promise<NostrEvent> {
-    for (let i = 0; i < 256; i++) {
-      const ev = await kit.sign(by, nfxDraft(videoId, ageHours, [['t', `variant${String(i)}`]]));
-      if (ev.id < first.id) return ev;
-    }
-    throw new Error('no lower id in 256 tries');
+  ): Promise<[NostrEvent, NostrEvent]> {
+    const one = await kit.sign(by, nfxDraft(videoId, ageHours));
+    const two = await kit.sign(by, nfxDraft(videoId, ageHours, [['t', 'variant']]));
+    return one.id < two.id ? [one, two] : [two, one];
   }
 
   it('asks the scoped and the public relays at once, and merges: a full scoped page still takes a newer public video', async () => {
@@ -842,9 +839,9 @@ describe('NfxCatalog: the scoped and public relays at once (ADR 0026, 2026-11-26
   it('the scoped copy wins a tie: the same address and second on both, even with the higher id', async () => {
     const t = twoPools();
     const a = new kit.TestSigner();
-    const scopedCopy = await kit.sign(a, nfxDraft('tie-clip', 2));
+    const [publicCopy, scopedCopy] = await twins(a, 'tie-clip', 2);
     t.scoped.store(scopedCopy);
-    t.pub.store(await lowerIdTwin(a, scopedCopy, 'tie-clip', 2));
+    t.pub.store(publicCopy);
     t.pub.store(await kit.sign(a, nfxDraft('public-clip', 3)));
     const page = await scopedCatalog(t).feed({ source: 'author', author: a.pubkey }, null);
     expect(titles(page)).toEqual(['NFX tie-clip', 'NFX public-clip']);
@@ -1041,9 +1038,9 @@ describe('NfxCatalog: the scoped and public relays at once (ADR 0026, 2026-11-26
     it('the scoped copy wins a tie, even with the higher id', async () => {
       const t = twoPools();
       const a = new kit.TestSigner();
-      const scopedCopy = await kit.sign(a, nfxDraft('tie-clip', 2));
+      const [publicCopy, scopedCopy] = await twins(a, 'tie-clip', 2);
       t.scoped.store(scopedCopy);
-      t.pub.store(await lowerIdTwin(a, scopedCopy, 'tie-clip', 2));
+      t.pub.store(publicCopy);
       const page = await catalog(t).feed({ source: 'network' }, null);
       expect(page.items.map((v) => v.eventId)).toEqual([scopedCopy.id]);
     });

@@ -66,7 +66,9 @@ const dirs: string[] = [];
 afterEach(async () => {
   for (const d of dirs.splice(0)) {
     await chmod(d, 0o700).catch(() => undefined);
-    await rm(d, { recursive: true, force: true });
+    // Retried: the ledger has an end in memory before it is on disk (`settle`), so a test can be
+    // over while a file still appears here, and that makes `rm` fail with ENOTEMPTY.
+    await rm(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
   }
 });
 
