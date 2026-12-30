@@ -2,10 +2,11 @@
  * The part of nfx's web player library (ADR 0022 item 2; nfx `web/player/src/lib.ts`, its types in
  * `api.ts`) that this client calls. The adapter is written against this interface, so the real
  * library, pinned by commit and sha256 in `nfx-web.lock`, is wired in by the site build (M4) and the
- * tests pass a fake. The shapes follow the library's own declarations as of nfx PR #83: an `open()`
- * that takes the origins with the renditions each serves (`OriginSource`) and the renditions the
- * session may play, a mesh whose signaling is of kind `nostr`, `RTCIceServer`s with `stun:` URLs
- * only, and a session with hls.js levels that carry their rendition id.
+ * tests pass a fake. The shapes follow the library's own declarations as of nutflix 0.2.0: an
+ * `open()` that takes the origins with the renditions each serves (`OriginSource`) and the
+ * renditions the session may play, a mesh whose signaling is of kind `nostr` and which carries
+ * every file of a video (nutflix #142), `RTCIceServer`s with `stun:` URLs only, and a session with
+ * hls.js levels that carry their rendition id.
  *
  * What the adapter does not take from the library: `resolveManifest` and `watchEndpoints`. The
  * manifest comes from core's catalogue and the endpoints from core's beacon watch, over the one
@@ -53,12 +54,20 @@ export type NfxPlayerEvent =
   | { readonly type: 'resumed' }
   /** A segment came over HTTPS although peers come first. */
   | { readonly type: 'rescue'; readonly url: string }
+  /** Keeping what is played (nutflix #141) changed state. This client asks for no keeping yet. */
+  | {
+      readonly type: 'keep';
+      readonly state: 'waiting' | 'keeping' | 'full' | 'failed' | 'removed';
+      readonly why?: string;
+    }
   | { readonly type: 'error'; readonly message: string };
 
 /**
- * Where a session with a mesh takes its media segments from (the library's `SegmentSource`, nfx
- * decision 0109): peers first with HTTPS as a rescue, peers only, or HTTPS first (the library's
- * default). The hash list, playlists and init segments come from an origin under all three.
+ * Where a session with a mesh takes its files from (the library's `SegmentSource`, nfx decision
+ * 0109): peers first with HTTPS as a rescue, peers only, or HTTPS first (the library's default).
+ * Since nutflix #142 the start-up files (the hash list, playlists, init segments) follow it too, in
+ * a session opened with a signed manifest, Nostr signaling and either of the first two: under
+ * `peers-only` nothing at all is asked of an origin.
  */
 export type NfxSegmentSource = 'peers-then-https' | 'peers-only' | 'https-first';
 
@@ -102,7 +111,9 @@ export interface NfxOpenOptions {
    * Origin bases (NFX-05 §6): the session takes the hash list from whichever delivers a copy
    * that verifies, then every file from all of them in NFX-17 §4.2's tiers, one source's bytes
    * per file, leaving a source that stalls, runs slow or sends bytes that do not verify (§4.3).
-   * A bare string serves every rendition and is tier 4.
+   * A bare string serves every rendition and is tier 4. With `segmentSource` `peers-then-https`
+   * an origin is asked for a start-up file only once peers have had 4 s to send it; with
+   * `peers-only` never, and `open()` waits for peers for as long as it takes.
    */
   readonly origins: (string | NfxOriginSource)[];
   /**
@@ -114,7 +125,7 @@ export interface NfxOpenOptions {
   readonly renditions?: string[];
   /** The browser mesh; absent = every byte from an origin. */
   readonly signaling?: NfxNostrSignaling;
-  /** Where the mesh takes segments from; absent = `https-first`. `peers-only` needs `signaling`. */
+  /** Where the mesh takes files from; absent = `https-first`. `peers-only` needs `signaling`. */
   readonly segmentSource?: NfxSegmentSource;
   readonly iceServers?: NfxIceServer[];
   readonly onEvent?: (event: NfxPlayerEvent) => void;
@@ -158,13 +169,15 @@ export interface NfxLibMeshStats {
   readonly rescues?: number;
   /** Whether the browser's WebRTC can reach a peer at all. */
   readonly webrtc?: 'unknown' | 'ok' | 'blocked';
+  /** nutflix #142 (absent before it): start-up files peers sent, verified. Null with trackers. */
+  readonly files?: { readonly files: number; readonly bytes: number } | null;
 }
 
 /** The library's `Session.stats()`, as stats for nerds reads it (contracts v19, ADR 0024). */
 export interface NfxLibStats {
   readonly engine: string;
-  /** The origin the session plays from. */
-  readonly origin: string;
+  /** The origin its URLs are built on; null when the session was given none (nutflix #142). */
+  readonly origin: string | null;
   readonly verified: number;
   readonly rejected: readonly unknown[];
   readonly mesh: NfxLibMeshStats | null;
@@ -204,8 +217,8 @@ export interface NfxLibSession {
    */
   addresses?(): Promise<NfxLibPeerAddress[]>;
   /**
-   * nfx decision 0109: take segments from `source` from now on; throws `TypeError` for a value
-   * `open()` would refuse. Absent before it.
+   * nfx decision 0109: take files from `source` from now on; throws `TypeError` for a value
+   * `open()` would refuse. Under `peers-only` no new request goes to an origin. Absent before it.
    */
   setSegmentSource?(source: NfxSegmentSource): void;
   /** Stops hls.js, the p2p loader, its signaling sockets and peers, and the media source. Idempotent. */
@@ -218,7 +231,8 @@ export interface NfxPlayerLib {
   /**
    * Resolves once a hash list verified and hls.js started; rejects if the manifest fails NFX-02,
    * no origin serves a hash list that verifies and holds an allowed rendition, `renditions` names
-   * one the hash list lacks, MediaSource is missing, or `signal` aborts first.
+   * one the hash list lacks, MediaSource is missing, or `signal` aborts first. With `peers-only`
+   * it waits for peers instead of rejecting, unless the browser's WebRTC is blocked.
    */
   open(el: HTMLVideoElement, options: NfxOpenOptions): Promise<NfxLibSession>;
 }

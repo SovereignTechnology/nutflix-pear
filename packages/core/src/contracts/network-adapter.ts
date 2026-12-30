@@ -193,7 +193,7 @@ export interface PlaySourceStat {
   readonly files: number;
   /** Whether a connection to it is open now (an origin: whether the play uses it). */
   readonly connected: boolean;
-  /** A hint shown beside it, never trusted (e.g. `nfxd bridge?` for a peer id prefix). */
+  /** A hint shown beside it, never trusted (e.g. `nutflixd bridge?` for a peer id prefix). */
   readonly label?: string;
 }
 
@@ -230,6 +230,12 @@ export interface NfxPlayStats {
     readonly rescues?: number;
     readonly webrtc?: 'ok' | 'blocked';
   };
+  /**
+   * v23 (ADR 0025, amended 2026-12-29): the start-up files (the hash list, playlists, init
+   * segments) that peers sent and that verified, and their bytes, which no source's `bytesDown`
+   * counts. Absent: the shell cannot say, or its peers send segments only.
+   */
+  readonly startFiles?: { readonly files: number; readonly bytes: number };
 }
 
 /**
@@ -320,6 +326,12 @@ export interface NfxPlaySession {
    * no mesh, or its shell fetches from no origin).
    */
   setPeersOnly?(on: boolean): Promise<void>;
+  /**
+   * v23 (ADR 0025): whether `setPeersOnly` holds now, known before the player is open: a play that
+   * waits for its first peer has no `stats` yet, and turning HTTPS back on is its way out. Absent:
+   * `NfxPlayStats.transport.source` alone says it.
+   */
+  readonly peersOnly?: boolean;
   /**
    * v15 (ADR 0022): `cb` is called after `renditions`, `rendition` or `problems` change, for a
    * session that learns them while it plays (an `element` source learns its renditions once

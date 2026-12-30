@@ -62,7 +62,8 @@ not. Showing the user their own connections is allowed, provided the user asks.
    - The paid path's sources are its `onPeers` seeders.
 5. **Network-chosen strings are text.** Peer ids, tracker and relay names, and labels are cut and
    made printable before they are shown, and are rendered as React text only. A label such as
-   "nfxd bridge?" (taken from a peer id prefix anyone can copy) is a hint, never trust.
+   "nutflixd bridge?" ("nfxd bridge?" until 2026-12-29; taken from a peer id prefix anyone can
+   copy) is a hint, never trust.
 
 ## Consequences
 
