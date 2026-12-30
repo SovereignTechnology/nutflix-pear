@@ -74,6 +74,29 @@ export function useIdentity(adapter: NetworkAdapter, gen = 0): Identity {
 }
 
 /**
+ * Goes up when the account in use is locked, signed out or another one: what a screen holds of it
+ * has to go then. Unlocking the same account does not count, so a half-filled form outlives it.
+ */
+export function useAccountChanges(id: Identity): number {
+  const [last, setLast] = useState<{
+    readonly who: NostrPubkey | null;
+    readonly locked: boolean;
+    readonly changes: number;
+  }>();
+  if (id.status !== 'pending') {
+    const who = id.status === 'signed-in' ? id.pubkey : null;
+    const locked = id.status === 'signed-in' && id.locked === true;
+    // Set while rendering: the shell renders again before it shows anything of the other account.
+    if (last === undefined) setLast({ who, locked, changes: 0 });
+    else if (last.who !== who || last.locked !== locked) {
+      const gone = last.who !== who || locked;
+      setLast({ who, locked, changes: last.changes + (gone ? 1 : 0) });
+    }
+  }
+  return last?.changes ?? 0;
+}
+
+/**
  * The header chip's total: `wallet.balances()` once, then `wallet.onChange` balance events
  * (per mint) re-summed. `undefined` while loading or when there is no wallet to ask (signed
  * out: no wallet call is ever made, as on the Wallet screen).
@@ -86,10 +109,9 @@ export function useWalletTotal(
 ): Sats | undefined {
   const [total, setTotal] = useState<Sats | undefined>(undefined);
   useEffect(() => {
-    if (!enabled) {
-      setTotal(undefined);
-      return undefined;
-    }
+    // The last wallet's total goes at once: the next one may have none to put in its place.
+    setTotal(undefined);
+    if (!enabled) return undefined;
     let alive = true;
     let loaded = false;
     const balances = new Map<MintUrl, number>();

@@ -579,9 +579,12 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
   }
 
   /** A catalogue read: the fixture catalogue needs no relay. */
-  private async fromCatalog<T>(fn: (cat: CatalogSource) => Promise<T>): Promise<T> {
+  private async fromCatalog<T>(
+    fn: (cat: CatalogSource) => Promise<T>,
+    relays: () => CatalogSource = () => this.relayCatalog(),
+  ): Promise<T> {
     if (this.o.fixtures) return fn(this.o.fixtures);
-    return this.read(() => fn(this.relayCatalog()));
+    return this.read(() => fn(relays()));
   }
 
   /** A signed write. The signer check comes first: nothing is fetched or built without one. */
@@ -1429,14 +1432,25 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
     myVideos: async (cursor?: string): Promise<Page<VideoManifest>> => {
       const me = await this.me();
       if (me === null) return { items: [] };
-      const page = await this.feed({
-        source: 'author',
-        author: me,
-        ...(cursor === undefined ? {} : { cursor }),
-      });
-      // Studio manages NIP-71 uploads; an NFX copy is the same upload's other announcement.
-      const items = page.items.filter((v): v is VideoManifest => v.kind !== 38504);
-      return page.next === undefined ? { items } : { items, next: page.next };
+      for (let at = cursor; ;) {
+        const q = {
+          source: 'author',
+          author: me,
+          ...(at === undefined ? {} : { cursor: at }),
+        } as const;
+        // Studio manages NIP-71 uploads, so only those are read: the merged feed lists the NFX copy
+        // of a free one in its place.
+        const page = await this.fromCatalog(
+          (cat) => cat.feed(q, me),
+          () => this.nip71Catalog,
+        );
+        const items = page.items.filter((v): v is VideoManifest => v.kind !== 38504);
+        if (page.next === undefined) return { items };
+        // Videos I published with another app can leave a page empty: Studio would call that "no
+        // videos". There are only my own events to read past.
+        if (items.length > 0) return { items, next: page.next };
+        at = page.next;
+      }
     },
     analytics: async (videoId: NostrEventId): Promise<AnalyticsResult> => {
       // Real per-rendition sats need Stage 2 receipts; an empty map is the honest answer.

@@ -318,6 +318,50 @@ describe('Home — infinite scroll', () => {
     expect(r.all('.nf-home__grid .nf-card')).toHaveLength(4);
   });
 
+  it('a page of the feed before other tags or a page size never lands in the new one', async () => {
+    const answers: ((ok: boolean) => void)[] = [];
+    const adapter = withFeed(adapterWith(), (q) =>
+      q.cursor === undefined
+        ? Promise.resolve({ items: [VIDEOS[q.tags?.[0] === 'one' ? 0 : 1]!], next: 'more' })
+        : new Promise((resolve, reject) => {
+            answers.push((ok) => {
+              if (ok) resolve({ items: [VIDEOS[2]!], next: 'stale' });
+              else reject(new Error('relay-down: no relays reachable'));
+            });
+          }),
+    );
+    const props = (tag: string, pageSize: number) => ({
+      adapter,
+      navigate: () => undefined,
+      now: FIXTURE_NOW,
+      tab: 'tags' as const,
+      followedTags: [tag],
+      pageSize,
+    });
+    const r = keep(render(createElement(Home, props('one', 4))));
+    await flush();
+    const more = (): HTMLElement => r.all('button').find((b) => b.textContent === 'Load more')!;
+    const shown = (): number => r.all('.nf-card:not(.nf-card--skeleton)').length;
+    for (const [i, next] of [props('two', 4), props('two', 8)].entries()) {
+      click(more());
+      await flush();
+      r.rerender(createElement(Home, next));
+      await flush();
+      // The answer (or the failure) of the feed before this one.
+      answers[i]!(i === 0);
+      await flush();
+      expect(shown()).toBe(1);
+      expect(more()).toBeTruthy();
+      expect(r.all('[role="alert"]')).toHaveLength(0);
+    }
+    // One that belongs to the feed on screen is added.
+    click(more());
+    await flush();
+    answers[2]!(true);
+    await flush();
+    expect(shown()).toBe(2);
+  });
+
   it('reports a failed next page inline with Retry and keeps the loaded cards', async () => {
     const base = adapterWith();
     let fail = true;

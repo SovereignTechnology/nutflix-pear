@@ -21,7 +21,7 @@
  *   Studio    `tab`, `resolveFile` = identity (SE-1: the preload tokenises the File),
  *             `ffmpeg` + `onRecheckFfmpeg` from `desktop.ffmpeg`; kept mounted across tabs;
  *             no `onToast` — Studio raises no toasts (its notices are in-place state)
- *   Wallet    `intent` (extras)
+ *   Wallet    `intent` (extras), `onIntentDone` → out of the extras
  *   Settings  `onSettingsChange` → theme + hoverPreview, `onToast` → shell stack;
  *             `onChangeSigner` → `desktop.signer.connect` (ADR 0013: the kind only — the flow
  *             runs in main's trusted prompt window), when the host offers the signer flow;
@@ -75,7 +75,13 @@ import type { Router } from './router.js';
 import { Header } from './Header.js';
 import { MiniPlayer } from './MiniPlayer.js';
 import { Sidebar, routeSection, type ShellSection } from './Sidebar.js';
-import { useCoordinator, useIdentity, useRouterState, useWalletTotal } from './hooks.js';
+import {
+  useAccountChanges,
+  useCoordinator,
+  useIdentity,
+  useRouterState,
+  useWalletTotal,
+} from './hooks.js';
 
 export const MAX_SHELL_TOASTS = 3;
 
@@ -212,6 +218,7 @@ export function Shell({
     };
   }, [signerFlow]);
   const identity = useIdentity(adapter, signerGen);
+  const accountChanges = useAccountChanges(identity);
   const balance = useWalletTotal(
     adapter,
     identity.status === 'signed-in' && identity.locked !== true,
@@ -351,6 +358,10 @@ export function Shell({
     },
     [router],
   );
+  // Done once per navigation: Unlock mounts the Wallet again, and going back to it does too.
+  const onWalletIntentDone = useCallback((): void => {
+    router.updateExtras({ walletIntent: undefined });
+  }, [router]);
 
   // ---- signer actions (ADR 0013) ------------------------------------------------------------
   const runFlow = useCallback(
@@ -479,7 +490,9 @@ export function Shell({
       );
       break;
     case 'wallet':
-      screen = <Wallet {...common} intent={extras.walletIntent} />;
+      screen = (
+        <Wallet {...common} intent={extras.walletIntent} onIntentDone={onWalletIntentDone} />
+      );
       break;
     case 'settings':
       screen = (
@@ -521,13 +534,16 @@ export function Shell({
           navigate={navigate}
           {...(sections === undefined ? {} : { sections })}
         />
-        {/* Settings and Library show the signed-in user's own state: a new signer remounts them. */}
+        {/* These show the signed-in user's own state, so a new signer remounts them. Studio stays
+            when its account is only unlocked, to publish what is filled in there. */}
         <main
           className="nf-shell__main"
           key={
-            route.name === 'settings' || route.name === 'library'
+            route.name === 'settings' || route.name === 'library' || route.name === 'wallet'
               ? `${screenKey}:${String(signerGen)}`
-              : screenKey
+              : route.name === 'studio'
+                ? `${screenKey}:${String(accountChanges)}`
+                : screenKey
           }
         >
           {screen}

@@ -184,6 +184,20 @@ describe('merged feeds (Settings.nfx enabled)', () => {
     expect(got.filter((v) => v.kind === 38504)).toHaveLength(4);
   });
 
+  it('more videos in one second than a page: each comes once', async () => {
+    const creator = new kit.TestSigner();
+    r = await rig({ identity: new SignerIdentity(creator), nfx: NFX_ON });
+    const [hohmann] = await seedVideos(kit, r.pool, creator, [fixture('hohmann')]); // 3 h
+    const events = [hohmann!.event];
+    for (const id of ['same-one', 'same-two', 'same-three'])
+      events.push(await storeNfx(r.pool, creator, id, 3));
+    for (const limit of [1, 2]) {
+      const got = await allPages(r.host.adapter, { source: 'tags', tags: ['space'], limit });
+      const ids = got.map((v) => (v.kind === 38504 ? v.eventId : v.id));
+      expect(ids).toEqual(events.sort(nostr.byNewest).map((e) => e.id));
+    }
+  });
+
   it('nfxVideo finds a manifest by address, and nothing outside the network', async () => {
     const creator = new kit.TestSigner();
     r = await rig({ nfx: NFX_ON });
@@ -194,6 +208,41 @@ describe('merged feeds (Settings.nfx enabled)', () => {
     expect(await a.nfxVideo(mainnet)).toBeNull();
   });
 
+  it.each([
+    ['NIP-71', 21],
+    ['NFX', 38504],
+  ] as const)(
+    '%s events that are no videos end neither side, and nothing is listed out of order',
+    async (_side, kind) => {
+      const creator = new kit.TestSigner();
+      r = await rig({ identity: new SignerIdentity(creator), nfx: NFX_ON });
+      const legacy = await seedVideos(kit, r.pool, creator, [
+        fixture('hohmann'), // 3 h
+        fixture('short-launch'), // 12 h
+        fixture('orbit-decay'), // 100 h
+      ]);
+      const nfx = [
+        await storeNfx(r.pool, creator, 'nfx-two-hours', 2),
+        await storeNfx(r.pool, creator, 'nfx-six-hours', 6),
+        await storeNfx(r.pool, creator, 'nfx-two-hundred', 200),
+      ];
+      // Newer than all of them, and between them: more than one read of the pages below.
+      for (let i = 0; i < 24; i++) {
+        const draft = nfxDraft(`no-video-${String(i)}`, i < 12 ? 1 : 5);
+        const created_at = draft.created_at - i;
+        const tags = draft.tags.filter(([name]) => name !== 'root');
+        r.pool.store(await kit.sign(creator, { ...draft, kind, created_at, tags }));
+      }
+      const expected = [...legacy.map((s) => s.event), ...nfx]
+        .sort(nostr.byNewest)
+        .map((e) => e.id);
+      for (const limit of [1, 2, 5]) {
+        const got = await allPages(r.host.adapter, { source: 'tags', tags: ['space'], limit }, 40);
+        expect(got.map((v) => (v.kind === 38504 ? v.eventId : v.id))).toEqual(expected);
+      }
+    },
+  );
+
   it('Studio lists the creator’s NIP-71 uploads only', async () => {
     const creator = new kit.TestSigner();
     r = await rig({ identity: new SignerIdentity(creator), nfx: NFX_ON });
@@ -201,6 +250,24 @@ describe('merged feeds (Settings.nfx enabled)', () => {
     await storeNfx(r.pool, creator, 'lagrange-points', 1);
     const mine = await r.host.adapter.studio.myVideos();
     expect(mine.items.map((v) => v.kind)).toEqual([21]);
+  });
+
+  it('Studio reads past the videos a creator published with another app', async () => {
+    const creator = new kit.TestSigner();
+    r = await rig({ identity: new SignerIdentity(creator), nfx: NFX_ON });
+    const [hohmann] = await seedVideos(kit, r.pool, creator, [fixture('hohmann')]);
+    // More than one page of the feed reads: that page is empty, and not the last.
+    for (let i = 0; i < 240; i++) {
+      const created_at = mocks.FIXTURE_NOW - i;
+      const tags = [['title', 'elsewhere']];
+      r.pool.store(await kit.sign(creator, { kind: 21, created_at, content: '', tags }));
+    }
+    const a = r.host.adapter;
+    const page = await a.feed({ source: 'author', author: creator.pubkey, limit: 5 });
+    expect(page.items.map((v) => v.id)).toEqual([hohmann!.video.id]);
+    const mine = await a.studio.myVideos();
+    expect(mine.items.map((v) => v.id)).toEqual([hohmann!.video.id]);
+    expect(mine.next).toBeUndefined();
   });
 });
 
@@ -259,6 +326,18 @@ describe('twins when the network can play (slice 5d-4)', () => {
       addr(creator.pubkey, 'raku-on-nfx'),
       hohmann!.video.id,
     ]);
+  });
+
+  it('Studio keeps a free upload whose NFX copy takes its place in the feeds', async () => {
+    const creator = new kit.TestSigner();
+    r = await rig({ identity: new SignerIdentity(creator), nfx: PLAYABLE });
+    const [hohmann, raku] = await seedVideos(kit, r.pool, creator, [
+      fixture('hohmann'),
+      free(fixture('raku')),
+    ]);
+    await storeNfx(r.pool, creator, 'raku-on-nfx', 1, [['e', raku!.event.id]]);
+    const mine = await r.host.adapter.studio.myVideos();
+    expect(mine.items.map((v) => v.id)).toEqual([hohmann!.video.id, raku!.video.id]);
   });
 
   it('a priced NIP-71 video keeps its card; its free copy is dropped', async () => {

@@ -1,35 +1,35 @@
 /**
- * Pages of one query from different relay groups, merged into one (ADR 0026): the scoped and the
- * read relays in `NfxCatalog`, the NIP-50 and the scanned relays in `searchNfxVideosRouted`.
+ * Pages of one query from different sources, merged into one (ADR 0026): the scoped and the read
+ * relays in `NfxCatalog`, the NIP-50 and the scanned relays in `searchNfxVideosRouted`, and the
+ * NIP-71 and the NFX videos in the desktop's `MergedCatalog`.
  */
-import type { NfxVideo, Page } from '../contracts/index.js';
+import type { CatalogVideo, Page } from '../contracts/index.js';
 import { decodeTimeCursor, timeCursor } from './cursor.js';
 import { byNewest } from './event.js';
 
 /**
- * Pages of one query from different relay sets, as one page: one video per address, the newest
- * revision winning and, at the same `created_at`, the earlier page's copy (callers pass the scoped
- * relays' page first, so the network's own copy wins a tie); newest first, at most `limit`;
- * `withdrawn` revisions are left out, and `dropped` counts what was left out for them or for
- * `floor`.
+ * Pages of one query from different sources, as one page: one video per id (an NFX video's is its
+ * address), the newest revision winning and, at the same `created_at`, the earlier page's copy
+ * (callers pass the scoped relays' page first, so the network's own copy wins a tie); newest first,
+ * at most `limit`; `withdrawn` events are left out, and `dropped` counts what was left out for them
+ * or for `floor`.
  *
- * **The cursor never passes a set's unread videos, and never repeats.** A page with `next` was read
- * only down to its cursor's `until` (a full page's oldest video, or how far a search scan read,
- * even with no match), so nothing older than the newest such floor is listed here. Without a
- * withdrawal that cuts nothing (a full page alone fills `limit` above its own floor); with one, the
- * page comes out short. A full page's cursor is its last video's second; a short one's is the
+ * **The cursor never passes a source's unread videos, and never repeats.** A page with `next` was
+ * read only down to its cursor's `until` (a full page's oldest video, or how far a short one read,
+ * even with no video), so nothing older than the newest such floor is listed here, and the page can
+ * come out short. A full page's cursor is its last video's second; a short one's is the
  * floor, since everything above it was listed or withdrawn. Either way the cursor skips, at that
  * second, every id the page accounts for: listed, withdrawn, or a revision a listed one replaced,
  * plus the incoming `cursor`'s own at the same second and, on a short page (where `limit` cut
  * nothing), the sets' own cursors' there. So the next page starts where this one ended, and an
  * empty one still moves on.
  */
-export function mergeNfxPages(
-  pages: readonly Page<NfxVideo>[],
+export function mergePages<T extends CatalogVideo>(
+  pages: readonly Page<T>[],
   limit: number,
   withdrawn: ReadonlySet<string> = new Set(),
   cursor?: string,
-): { readonly page: Page<NfxVideo>; readonly dropped: number } {
+): { readonly page: Page<T>; readonly dropped: number } {
   let floor: number | undefined;
   for (const p of pages) {
     if (p.next === undefined) continue;
@@ -38,10 +38,10 @@ export function mergeNfxPages(
       (p.items.length === 0 ? undefined : Math.min(...p.items.map((v) => v.event.created_at)));
     if (at !== undefined && (floor === undefined || at > floor)) floor = at;
   }
-  const newest = new Map<string, NfxVideo>();
+  const newest = new Map<string, T>();
   let dropped = 0;
   for (const v of pages.flatMap((p) => p.items)) {
-    if (withdrawn.has(v.eventId)) {
+    if (withdrawn.has(v.event.id)) {
       dropped++;
       continue;
     }
@@ -66,8 +66,8 @@ export function mergeNfxPages(
   const listed = new Set(items.map((v) => v.id));
   const skip = new Set<string>();
   for (const v of pages.flatMap((p) => p.items)) {
-    if (v.event.created_at === until && (withdrawn.has(v.eventId) || listed.has(v.id))) {
-      skip.add(v.eventId);
+    if (v.event.created_at === until && (withdrawn.has(v.event.id) || listed.has(v.id))) {
+      skip.add(v.event.id);
     }
   }
   for (const c of [cursor, ...(short ? pages.map((p) => p.next) : [])]) {

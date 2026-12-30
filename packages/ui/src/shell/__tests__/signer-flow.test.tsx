@@ -197,11 +197,14 @@ describe('the shell and the desktop signer flow (ADR 0013)', () => {
     expect(meCalls()).toBeGreaterThan(before);
   });
 
-  it('a status change remounts Settings and Library (the signed-in user own state), not Home', async () => {
+  it('a status change remounts Settings, Library and Wallet (the signed-in user own state), not Home', async () => {
     for (const [route, remounts] of [
       [{ name: 'library' }, true],
       [{ name: 'settings' }, true],
+      [{ name: 'wallet' }, true],
       [{ name: 'home' }, false],
+      // Same account, still open: its upload form stays (account-switch.test.ts has the rest).
+      [{ name: 'studio' }, false],
     ] as const) {
       const flow = fakeFlow(true);
       const { container } = await mount(flow, { route });

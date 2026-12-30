@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NostrEvent, VideoManifest } from '../../contracts/index.js';
+import type { NostrEvent, Page, RelayUrl, VideoManifest } from '../../contracts/index.js';
 import { VIDEOS } from '../../mocks/fixtures.js';
 import { buildVideoEvent } from '../../manifest/build.js';
+import { NostrClient } from '../client.js';
+import { FakeRelayPool } from '../fake-relay.js';
 import { buildFollowsEvent } from '../follows.js';
 import {
   authorFeed,
@@ -17,7 +19,8 @@ import {
   videoPage,
   watchNewVideos,
 } from '../feeds.js';
-import { T0, TestSigner, asRaw, rig, sign, tamper } from './helpers.js';
+import type { PoolLike } from '../types.js';
+import { T0, TestSigner, asRaw, rig, sign, tamper, unixAt } from './helpers.js';
 import type { Rig } from './helpers.js';
 
 /** One signer per fixture channel so author-based feeds mean something. */
@@ -94,6 +97,139 @@ describe('feeds', () => {
     expect(a.items.length).toBe(3);
     expect(b.items.length).toBe(1);
     expect(new Set([...a.items, ...b.items].map((x) => x.id)).size).toBe(4);
+  });
+
+  describe('videos of other apps (the same kinds, and nothing Nutflix can play)', () => {
+    const s = new TestSigner();
+    /** `n` of them, the newest at `T0 - from`, one a second. */
+    const others = (n: number, from: number, step = 1): Promise<NostrEvent[]> =>
+      Promise.all(
+        Array.from({ length: n }, (_, i) =>
+          sign(s, {
+            kind: 21,
+            created_at: T0 - from - i * step,
+            content: String(i),
+            tags: [['title', 'elsewhere']],
+          }),
+        ),
+      );
+    const ours = (title: string, age: number): Promise<NostrEvent> =>
+      sign(s, buildVideoEvent({ ...VIDEOS[0]!, title }, { createdAt: unixAt(T0 - age) }));
+    const titles = (page: Page<VideoManifest>): string[] => page.items.map((v) => v.title);
+    /** A client reading from several relays that send `cap` events at most. */
+    const clientOf = (stores: readonly FakeRelayPool[], cap = Infinity): NostrClient => {
+      const pool: PoolLike = {
+        query: async (relays, filter) =>
+          (
+            await Promise.all(
+              stores.map(async (p) => (await p.query(relays, filter)).slice(0, cap)),
+            )
+          ).flat(),
+        subscribe: () => () => undefined,
+        publish: () => Promise.resolve([]),
+        close: () => undefined,
+      };
+      const url = 'wss://a.test' as RelayUrl;
+      return new NostrClient({ pool, relays: [{ url, read: true, write: true }] });
+    };
+
+    it('take no place on a page and do not end the feed', async () => {
+      const r = rig();
+      // More of them than a page of two asks for on top.
+      for (const ev of await others(12, 10)) r.pool.store(ev);
+      for (const [title, age] of Object.entries({ a: 5, b: 15, c: 100, d: 200 }))
+        r.pool.store(await ours(title, age));
+      const p1 = await latestFeed(r.client, { limit: 2 });
+      expect(titles(p1)).toEqual(['a', 'b']);
+      const p2 = await latestFeed(r.client, { limit: 2, cursor: p1.next });
+      expect(titles(p2)).toEqual(['c', 'd']);
+      // The relays had nothing left: a page that is not full, and the last.
+      expect(await latestFeed(r.client, { limit: 2, cursor: p2.next })).toEqual({ items: [] });
+      const all = await latestFeed(r.client, { limit: 5 });
+      expect(titles(all)).toEqual(['a', 'b', 'c', 'd']);
+      expect(all.next).toBeUndefined();
+    });
+
+    it('cost a page three reads at most: it is empty then, and says where to go on', async () => {
+      const r = rig();
+      for (const ev of await others(230, 10)) r.pool.store(ev);
+      r.pool.store(await ours('below them all', 1000));
+      const p1 = await latestFeed(r.client);
+      expect(p1.items).toEqual([]);
+      expect(r.pool.queries).toHaveLength(3);
+      expect(p1.next).toBeDefined();
+      const p2 = await latestFeed(r.client, { cursor: p1.next });
+      expect(titles(p2)).toEqual(['below them all']);
+      expect(p2.next).toBeUndefined();
+    });
+
+    it.each([
+      ['sends them all', Infinity],
+      ['sends 100 of them, and always the same', 100],
+    ])('more than 100 in one second, on a relay that %s: read past', async (_what, cap) => {
+      const store = new FakeRelayPool();
+      for (const ev of await others(130, 10, 0)) store.store(ev);
+      store.store(await ours('a second below', 11));
+      const client = clientOf([store], cap);
+      const p1 = await latestFeed(client);
+      expect(p1.items).toEqual([]);
+      // The apps take a cursor of 4096 characters at most.
+      expect(p1.next!.length).toBeLessThanOrEqual(4096);
+      const p2 = await latestFeed(client, { cursor: p1.next });
+      expect(titles(p2)).toEqual(['a second below']);
+      expect(p2.next).toBeUndefined();
+    });
+
+    it('are read past to the end when events the cursor names are gone as well', async () => {
+      const r = rig();
+      for (const ev of await others(8, 11)) r.pool.store(ev);
+      r.pool.store(await ours('below them', 100));
+      // Six ids to skip, so six more events are asked for. The relay sends others in their place:
+      // more than the page looks at in one read, and still fewer than it was asked for.
+      const gone = Array.from({ length: 6 }, (_, i) => String(i).repeat(64));
+      const cursor = `t:${String(T0 - 10)}:${gone.join(',')}`;
+      expect(titles(await latestFeed(r.client, { limit: 2, cursor }))).toEqual(['below them']);
+    });
+
+    it('on one relay never hide the videos below them behind the older ones of another', async () => {
+      const stores = [new FakeRelayPool(), new FakeRelayPool()];
+      const client = clientOf(stores);
+      for (const ev of await others(10, 10)) stores[0]!.store(ev);
+      stores[0]!.store(await ours('below them', 50));
+      stores[1]!.store(await ours('older', 100));
+      stores[1]!.store(await ours('oldest', 200));
+      const p1 = await latestFeed(client, { limit: 2 });
+      expect(titles(p1)).toEqual(['below them', 'older']);
+      expect(titles(await latestFeed(client, { limit: 2, cursor: p1.next }))).toEqual(['oldest']);
+    });
+
+    it('nor when that relay sends 100 at most, and those of the cursor among them', async () => {
+      const stores = [new FakeRelayPool(), new FakeRelayPool()];
+      // Seven are read first. Then the relay sends the seventh again and 99 more: not the next one.
+      for (const ev of await others(106, 10)) stores[0]!.store(ev);
+      stores[0]!.store(await ours('below them', 116));
+      stores[1]!.store(await ours('older', 500));
+      const page = await latestFeed(clientOf(stores, 100), { limit: 2 });
+      expect(titles(page)).toEqual(['below them', 'older']);
+    });
+  });
+
+  it('more videos in one second than a page holds: each one is listed once', async () => {
+    const r = rig();
+    const s = new TestSigner();
+    const all = await Promise.all(
+      Array.from({ length: 101 }, (_, i) =>
+        sign(s, buildVideoEvent({ ...VIDEOS[0]!, title: String(i) }, { createdAt: unixAt(T0) })),
+      ),
+    );
+    for (const ev of all) r.pool.store(ev);
+    const p1 = await latestFeed(r.client, { limit: 100 });
+    expect(p1.items).toHaveLength(100);
+    const p2 = await latestFeed(r.client, { limit: 100, cursor: p1.next });
+    expect(p2.items).toHaveLength(1);
+    expect(p2.next).toBeUndefined();
+    const listed = [...p1.items, ...p2.items].map((v) => v.id);
+    expect(listed.sort()).toEqual(all.map((e) => e.id).sort());
   });
 
   it('every feed drops a tampered video event (T9)', async () => {

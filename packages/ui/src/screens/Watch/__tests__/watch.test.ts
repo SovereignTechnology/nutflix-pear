@@ -653,6 +653,60 @@ describe('Watch — comments', () => {
     expect([...list.querySelectorAll('strong')].some((s) => s.textContent === 'fine')).toBe(true);
   });
 
+  it('a page of the list before a change of order never lands in the new one', async () => {
+    const all = fixtureComments(VIDEO.id);
+    const answers: ((ok: boolean) => void)[] = [];
+    const adapter = new MockNetworkAdapter();
+    adapter.comments = (_id, sort, cursor) =>
+      cursor === undefined
+        ? Promise.resolve({ items: [all[sort === 'new' ? 0 : 1]!], next: `${sort}-2` })
+        : new Promise((resolve, reject) => {
+            answers.push((ok) => {
+              if (ok) resolve({ items: [all[2]!], next: 'stale' });
+              else reject(new Error('relay-down: gone'));
+            });
+          });
+    const { r } = mount(adapter);
+    keep(r);
+    await flush();
+    const more = (): HTMLElement =>
+      r.all('.nf-watch__comments button').find((b) => b.textContent === 'More comments')!;
+    const shown = (): number => r.all('.nf-watch__comment').length;
+    for (const [i, order] of (['Top', 'Newest'] as const).entries()) {
+      click(more());
+      await flush();
+      click(r.all('button').find((b) => b.textContent === order)!);
+      await flush();
+      // The answer (or the failure) of the list before this one.
+      answers[i]!(i === 0);
+      await flush();
+      expect(shown()).toBe(1);
+      expect(more()).toBeTruthy();
+      expect(r.all('.nf-watch__comments [role="alert"]')).toHaveLength(0);
+    }
+    // One that belongs to the list on screen is added.
+    click(more());
+    await flush();
+    answers[2]!(true);
+    await flush();
+    expect(shown()).toBe(2);
+  });
+
+  it('a page without comments that is not the last does not say there are none', async () => {
+    const adapter = new MockNetworkAdapter();
+    const [first] = fixtureComments(VIDEO.id);
+    adapter.comments = (_id, _sort, cursor) =>
+      Promise.resolve(cursor === undefined ? { items: [], next: 'older' } : { items: [first!] });
+    const { r } = mount(adapter);
+    keep(r);
+    await flush();
+    const section = r.get('.nf-watch__comments');
+    expect(section.querySelector('.nf-state--empty')).toBeNull();
+    click([...section.querySelectorAll('button')].find((b) => b.textContent === 'More comments')!);
+    await flush();
+    expect(r.all('.nf-watch__comment')).toHaveLength(1);
+  });
+
   it('one reply level: reply composer posts with the root comment as parent', async () => {
     const adapter = new MockNetworkAdapter();
     const comment = vi.spyOn(adapter, 'comment');

@@ -96,6 +96,26 @@ describe('nfxVideoPage', () => {
     expect([...seen].sort()).toEqual([...ids].sort());
   });
 
+  it('what cannot be listed leaves a page short, or empty, and never ends the feed', async () => {
+    const { r, creator, events } = await seeded(4);
+    // Newer than them all and no manifest (no `root`): more than a page of two asks for on top.
+    for (let i = 0; i < 12; i++) {
+      const draft = manifestDraft(`broken-${String(i)}`, T0 - 500 + i);
+      const tags = draft.tags.filter(([name]) => name !== 'root');
+      r.pool.store(await sign(creator, { ...draft, tags }));
+    }
+    const got: string[][] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await nfxTagsFeed(r.client, NS, ['space'], { limit: 2, cursor });
+      got.push(page.items.map((v) => v.eventId));
+      cursor = page.next;
+    } while (cursor !== undefined && got.length < 10);
+    // Seven events a read: seven broken ones, then five with the first two videos.
+    const [d, c, b, a] = [...events].reverse().map((e) => e.id);
+    expect(got).toEqual([[], [d, c], [b, a], []]);
+  });
+
   it('asks for deletions of exactly the page’s addresses, and honours them', async () => {
     const { r, creator } = await seeded(3);
     const gone = addr(creator.pubkey, 'video-001');

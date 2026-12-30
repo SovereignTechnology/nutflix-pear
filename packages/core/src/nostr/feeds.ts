@@ -16,13 +16,13 @@ import type {
 import { NostrKind } from '../contracts/index.js';
 import { parseVideoEvent } from '../manifest/parse.js';
 import type { NostrClient } from './client.js';
-import { applyTimeCursor, decodeTimeCursor, encodeTimeCursor } from './cursor.js';
 import { fetchSubscriptions } from './follows.js';
+import { MAX_READ, timePage } from './page.js';
 import type { Unsubscribe } from './types.js';
 
 export const VIDEO_KINDS: readonly number[] = [NostrKind.Video, NostrKind.ShortVideo];
 export const DEFAULT_PAGE = 20;
-export const MAX_PAGE = 100;
+export const MAX_PAGE = MAX_READ;
 
 export interface FeedOptions {
   readonly limit?: number | undefined;
@@ -44,7 +44,8 @@ export function toManifests(events: readonly NostrEvent[]): VideoManifest[] {
 
 /**
  * One page of videos matching `base` (kinds are forced to 21/22 unless `base.kinds` is
- * a subset of them). Over-fetches slightly so parse failures don't shrink the page.
+ * a subset of them). Other apps publish those kinds too: what does not parse, or `keep` refuses,
+ * is read past (`timePage`).
  */
 export async function videoPage(
   client: NostrClient,
@@ -52,23 +53,12 @@ export async function videoPage(
   opts: FeedOptions = {},
   keep: (v: VideoManifest) => boolean = () => true,
 ): Promise<Page<VideoManifest>> {
-  const limit = clampLimit(opts.limit);
   const kinds = base.kinds?.filter((k) => VIDEO_KINDS.includes(k)) ?? VIDEO_KINDS;
   if (kinds.length === 0) return { items: [] };
-  const cursor = decodeTimeCursor(opts.cursor);
-  const applied = applyTimeCursor({ ...base, kinds, limit: limit + 5 }, cursor);
-  const events = (await client.query(applied.filter)).filter(applied.keep);
-  const items: VideoManifest[] = [];
-  const consumed: NostrEvent[] = [];
-  for (const ev of events) {
+  return timePage(client, { ...base, kinds }, clampLimit(opts.limit), opts.cursor, (ev) => {
     const r = parseVideoEvent(ev);
-    if (!r.ok || !keep(r.value)) continue;
-    items.push(r.value);
-    consumed.push(ev);
-    if (items.length === limit) break;
-  }
-  const next = items.length === limit ? encodeTimeCursor(consumed) : undefined;
-  return next === undefined ? { items } : { items, next };
+    return r.ok && keep(r.value) ? r.value : undefined;
+  });
 }
 
 /** Videos from the channels `viewer` subscribes to (channel set, else kind 3). */

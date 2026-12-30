@@ -21,9 +21,10 @@ import { parseATag } from '../nfx/beacon.js';
 import { listNfxVideos } from '../nfx/catalog.js';
 import { KIND_DELETION, KIND_MANIFEST } from '../nfx/event.js';
 import type { NostrClient } from './client.js';
-import { applyTimeCursor, decodeTimeCursor, nextTimeCursor } from './cursor.js';
+import { advance, decodeTimeCursor, type TimeCursor } from './cursor.js';
 import { DEFAULT_PAGE, MAX_PAGE, type FeedOptions } from './feeds.js';
-import { mergeNfxPages } from './nfx-merge.js';
+import { mergePages } from './nfx-merge.js';
+import { MAX_READ, pageUpTo, readBatch, type Batch } from './page.js';
 
 const clampLimit = (n: number | undefined): number =>
   Math.min(MAX_PAGE, Math.max(1, n ?? DEFAULT_PAGE));
@@ -110,6 +111,28 @@ async function listed(
 }
 
 /**
+ * `videos`, listed from `batch`, as a page: its cursor follows the last of `limit` videos or, when
+ * there are fewer, all that was read. So a page can be short, or empty, and still have a `next`.
+ */
+function pageOf(
+  videos: readonly NfxVideo[],
+  limit: number,
+  batch: Batch,
+  from: TimeCursor | undefined,
+): Page<NfxVideo> {
+  const items = videos.slice(0, limit);
+  if (items.length < limit)
+    return batch.more ? pageUpTo(items, advance(batch.events, from)) : { items };
+  return pageUpTo(
+    items,
+    advance(
+      items.map((v) => v.event),
+      from,
+    ),
+  );
+}
+
+/**
  * One page of NFX videos in `namespace` matching `base` (`authors`, `#t`, `search`, `since`,
  * `until`), newest revision first, with the time cursor `videoPage` uses, so a NIP-71 page and an
  * NFX page can share one cursor. `keep` filters further (search's duration limits).
@@ -123,28 +146,11 @@ export async function nfxVideoPage(
 ): Promise<Page<NfxVideo>> {
   const limit = clampLimit(opts.limit);
   const cursor = decodeTimeCursor(opts.cursor);
-  // The cursor's own ids at its second come back from the relay and are dropped here, so they
-  // are asked for on top: a batch of only those would read as the end.
-  const applied = applyTimeCursor(
-    {
-      ...base,
-      kinds: [KIND_MANIFEST],
-      '#n': [namespace],
-      limit: limit + 5 + (cursor?.seen.length ?? 0),
-    },
-    cursor,
-  );
-  const events = (await client.query(applied.filter, opts.relays)).filter(applied.keep);
-  const videos = (await listed(client, namespace, events, opts.relays)).filter(keep);
-  const items = videos.slice(0, limit);
-  const next =
-    items.length === limit
-      ? nextTimeCursor(
-          items.map((v) => v.event),
-          cursor,
-        )
-      : undefined;
-  return next === undefined ? { items } : { items, next };
+  const filter = { ...base, kinds: [KIND_MANIFEST], '#n': [namespace] };
+  const size = Math.min(MAX_READ, limit + 5);
+  const batch = await readBatch(client, filter, size, cursor, opts.relays);
+  const videos = (await listed(client, namespace, batch.events, opts.relays)).filter(keep);
+  return pageOf(videos, limit, batch, cursor);
 }
 
 export function nfxAuthorsFeed(
@@ -225,7 +231,7 @@ export function nfxVideoMatchesText(video: NfxVideo, text: string): boolean {
 }
 
 /** How many manifests one page of a client-side search reads from a relay that does not search. */
-export const NFX_SCAN_PAGE = MAX_PAGE;
+export const NFX_SCAN_PAGE = MAX_READ;
 
 /**
  * Search on relays that do not answer NIP-50 (ADR 0022): a plain query for the namespace's
@@ -246,37 +252,19 @@ export async function scanNfxVideos(
   if (q === '') return { items: [] };
   const limit = clampLimit(opts.limit);
   const cursor = decodeTimeCursor(opts.cursor);
-  // As in `nfxVideoPage`: the cursor's own ids are asked for on top of a full scan page.
-  const want = NFX_SCAN_PAGE + (cursor?.seen.length ?? 0);
-  const applied = applyTimeCursor(
-    { ...searchBase(filters), kinds: [KIND_MANIFEST], '#n': [namespace], limit: want },
-    cursor,
-  );
-  const read = await client.query(applied.filter, opts.relays);
-  const events = read.filter(applied.keep);
+  const filter = { ...searchBase(filters), kinds: [KIND_MANIFEST], '#n': [namespace] };
+  const batch = await readBatch(client, filter, NFX_SCAN_PAGE, cursor, opts.relays);
   const inRange = withinDuration(filters);
-  const videos = (await listed(client, namespace, events, opts.relays)).filter(
+  const videos = (await listed(client, namespace, batch.events, opts.relays)).filter(
     (v) => inRange(v) && nfxVideoMatchesText(v, q),
   );
-  const items = videos.slice(0, limit);
-  const next =
-    items.length === limit
-      ? nextTimeCursor(
-          items.map((v) => v.event),
-          cursor,
-        )
-      : // A full scan page, compared with the page size and not with `want`: a relay that caps
-        // its answers at `NFX_SCAN_PAGE` still has more to read.
-        read.length >= NFX_SCAN_PAGE
-        ? nextTimeCursor(events, cursor)
-        : undefined;
-  return next === undefined ? { items } : { items, next };
+  return pageOf(videos, limit, batch, cursor);
 }
 
 /**
  * Search routed by what each relay supports (ADR 0022): `search` goes only to the relays whose
  * NIP-11 document lists NIP-50 (`supports`), the others are read with `scanNfxVideos`, and the
- * two are merged by address, the newest revision winning (`mergeNfxPages`: the cursor never
+ * two are merged by address, the newest revision winning (`mergePages`: the cursor never
  * passes either group's unread manifests). It fails only when every relay set
  * does. `opts.relays` absent means the client's read relays.
  */
@@ -307,7 +295,7 @@ export async function searchNfxVideosRouted(
   if (pages.length === 0 && failed !== undefined) throw failed.reason;
   // One page as `NfxCatalog` merges relay sets: the cursor never passes either group's unread
   // manifests (a scan that matched nothing still has read only down to its own cursor).
-  return mergeNfxPages(pages, clampLimit(opts.limit), new Set(), opts.cursor).page;
+  return mergePages(pages, clampLimit(opts.limit), new Set(), opts.cursor).page;
 }
 
 /** The most NIP-71 events one `nfxTwinsOf` call asks about (a page's worth). */
