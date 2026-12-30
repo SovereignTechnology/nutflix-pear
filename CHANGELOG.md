@@ -13,7 +13,8 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   `.deb`, an `.rpm` (`nutflix-<version>-1.x86_64.rpm`, for Fedora, openSUSE and other rpm-based
   distributions) and the AppImage, for x86_64 and for 64-bit ARM (`arm64` / `aarch64`), all
   covered by `SHA256SUMS` and the signed notice. The `.rpm` installs the same setuid sandbox
-  helper as the `.deb`, with no install scripts, and recommends ffmpeg.
+  helper as the `.deb`, with no install scripts, requires the ALSA library (without it the app
+  cannot start on a small openSUSE), and recommends ffmpeg.
 - **AppStream metadata.** Every Linux package installs `pro.sovtech.Nutflix.metainfo.xml`, so
   software centres can list the app with its description, licence and releases.
 - **Studio finds ffmpeg in `/app/bin`** as well, after `PATH`: where a Flatpak build would ship it.
