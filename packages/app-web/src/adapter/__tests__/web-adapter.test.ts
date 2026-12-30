@@ -709,6 +709,65 @@ describe('playNfx: beacons → endpoints → nfx’s player', () => {
     ]);
   });
 
+  it('nutflix #142: with No HTTPS on, a seeder that names no origin ends the wait for beacons', async () => {
+    const r = make({ beaconWaitMs: 60_000 });
+    const { addr } = await playable(r);
+    const nfx = (await r.adapter.settings()).nfx;
+    if (nfx === undefined) throw new Error('no nfx settings');
+    await r.adapter.updateSettings({ nfx: { ...nfx, peersOnly: true } });
+    const pending = r.adapter.playNfx(addr);
+    await tick(20);
+    // No origin is asked for anything, so there is none to wait for: a seeder is online.
+    put(r.relays, [SCOPED], beacon(new Key(), addr, [webrtc('wss://bridge.example/a')]));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const session = await Promise.race([
+      pending,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(resolve, 2_000, null);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (session === null) throw new Error('the play still waits for a beacon naming an origin');
+    if (session.source.kind !== 'element') throw new Error('not an element source');
+    session.source.attach(document.createElement('video'));
+    await tick();
+    expect(r.player.last.options.segmentSource).toBe('peers-only');
+    // Only this site's own origin is known, for when the viewer switches HTTPS back on.
+    expect(r.player.last.options.origins).toEqual([WEB_FALLBACK_ORIGIN]);
+    await session.close();
+  });
+
+  it('No HTTPS counts for nothing without signaling relays: the wait is for an origin', async () => {
+    const r = make({ beaconWaitMs: 60_000 });
+    const { addr } = await playable(r);
+    const nfx = (await r.adapter.settings()).nfx;
+    if (nfx === undefined) throw new Error('no nfx settings');
+    await r.adapter.updateSettings({ nfx: { ...nfx, meshRelays: [], peersOnly: true } });
+    let done = false;
+    const pending = r.adapter.playNfx(addr).then((s) => {
+      done = true;
+      return s;
+    });
+    await tick(20);
+    put(r.relays, [SCOPED], beacon(new Key(), addr, [webrtc('wss://bridge.example/a')]));
+    await tick(200);
+    expect(done).toBe(false);
+    put(r.relays, [SCOPED], beacon(new Key(), addr, [https('https://origin.example')]));
+    const session = await pending;
+    await session.close();
+  });
+
+  it('nutflix #142: with No HTTPS on and no beacon at all, the play is still no-seeders', async () => {
+    const r = make({ beaconWaitMs: 50 });
+    const { addr } = await playable(r);
+    const nfx = (await r.adapter.settings()).nfx;
+    if (nfx === undefined) throw new Error('no nfx settings');
+    await r.adapter.updateSettings({ nfx: { ...nfx, peersOnly: true } });
+    const e = await rejection(r.adapter.playNfx(addr));
+    expect(e.code).toBe('no-seeders');
+    expect(r.adapter.openSessions).toBe(0);
+  });
+
   it('no free beacon for this address: no-seeders (a paid one, another creator’s, another video’s)', async () => {
     const r = make({ beaconWaitMs: 50 });
     const { addr } = await playable(r);
@@ -978,6 +1037,42 @@ describe('playNfx: beacons → endpoints → nfx’s player', () => {
     ]);
     expect(r.player.last.session.setLevelCalls).toEqual([]);
     expect(unheld.rendition).toBe(AUTO_RENDITION);
+
+    // With HTTPS off nothing is asked of an origin, not even the hash list: the player is given
+    // no list, and offers what the peers it meets hold.
+    await r.adapter.updateSettings({
+      nfx: { enabled: true, network: NS, scopedRelays: [SCOPED], peersOnly: true },
+    });
+    const held = [
+      beacon(new Key(), addr, [{ ...https('https://seed-1.example/o'), renditions: ['360p'] }]),
+      beacon(new Key(), addr, [
+        { ...https('https://seed-2.example/o'), renditions: ['360p', '720p'] },
+      ]),
+    ];
+    put(r.relays, [SCOPED], ...held);
+    const before = served.length;
+    const alone = await r.adapter.playNfx(addr);
+    if (alone.source.kind !== 'element') throw new Error('not an element source');
+    alone.source.attach(document.createElement('video'));
+    await tick();
+    expect(r.player.last.options.segmentSource).toBe('peers-only');
+    expect('renditions' in r.player.last.options).toBe(false);
+    expect(served.slice(before)).toEqual([]);
+    await alone.close();
+
+    // Without signaling relays there are no peers: the choice does not apply, and origins serve.
+    await r.adapter.updateSettings({
+      nfx: { enabled: true, network: NS, scopedRelays: [SCOPED], peersOnly: true, meshRelays: [] },
+    });
+    put(r.relays, [SCOPED], ...held);
+    const noMesh = await r.adapter.playNfx(addr);
+    if (noMesh.source.kind !== 'element') throw new Error('not an element source');
+    noMesh.source.attach(document.createElement('video'));
+    await tick();
+    expect(r.player.last.options.segmentSource).toBeUndefined();
+    expect(r.player.last.options.renditions).toEqual(['360p', '720p']);
+    expect(served.slice(before)).toContain(`https://seed-1.example/o/${root}`);
+    await noMesh.close();
   });
 
   it('close() of the adapter closes every play', async () => {

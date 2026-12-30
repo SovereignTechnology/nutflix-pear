@@ -95,6 +95,9 @@ A client that does only that avoids every reason ADR 0019 gave:
    Media segments come from peers over WebRTC where they can, and from the origin otherwise;
    playlists and inits never travel over the mesh (NFX-10 §1). Everything an origin serves is
    checked as above.
+   **Note 2026-12-29:** since nutflix #142 they do, on the mesh's file channel (NFX-10 §6.10), and
+   this client asks peers for them first ([ADR 0025](0025-the-web-client-takes-segments-from-peers-first.md),
+   amended that day).
 6. **Default relays.** The read relays are ADR 0009's four, with its 2026-11-07 amendment
    (`relay.damus.io`, `nos.lol`, `relay.primal.net`, `relay.ditto.pub`). The network's scoped relay
    is `wss://relay.nutflix.xyz`, as in the desktop app's `DEFAULT_NFX`. NFX is always on in this
