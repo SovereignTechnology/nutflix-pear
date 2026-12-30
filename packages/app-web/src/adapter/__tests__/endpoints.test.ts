@@ -77,8 +77,9 @@ describe('isPublicHost', () => {
     'xn--bcher-kva.example',
     '93.184.215.14',
     '[2606:4700::6810:84e5]',
+    '[2c0f:ffff::1]',
     '[::ffff:0:5db8:d70e]',
-    '[64:ff9b:2::7f00:1]',
+    '[64:ff9b::5db8:d70e]',
   ])('%s is public', (h) => {
     expect(isPublicHost(h)).toBe(true);
   });
@@ -102,7 +103,17 @@ describe('isPublicHost', () => {
     '[::ffff:0:c0a8:101]',
     '[64:ff9b:1::7f00:1]',
     '[64:ff9b:1:c0a8:1:100::]',
+    '[64:ff9b:2::7f00:1]',
     '[2002:7f00:1::]',
+    // Outside 2000::/3: nobody's, or used by private networks.
+    '[200::1]',
+    '[300:abcd::1]',
+    '[100:0:0:1::1]',
+    '[1fff::1]',
+    '[4000::1]',
+    '[5f00::1]',
+    '[8000::1]',
+    '[3fff:fff::1]', // documentation
     '[::1',
   ])('%s is not', (h) => {
     expect(isPublicHost(h)).toBe(false);

@@ -172,6 +172,16 @@ describe('isNonPublicAddress', () => {
     'fe80::1%eth0',
     'ff02::1',
     '2001:db8::1',
+    '3fff:fff::1', // documentation too
+    // Outside 2000::/3: nobody's, or used by private networks.
+    '200::1',
+    '300:abcd::1',
+    '100:0:0:1::1',
+    '1fff::1',
+    '4000::1',
+    '5f00::1',
+    '8000::1',
+    '0:0:0:1::1',
     'not-an-ip',
   ])('%s is not public', (a) => {
     expect(isNonPublicAddress(a)).toBe(true);
@@ -182,6 +192,8 @@ describe('isNonPublicAddress', () => {
     '172.32.0.1',
     '100.128.0.1',
     '2606:4700::1111',
+    '2c0f:ffff::1',
+    '3fff:1000::1',
     '::ffff:1.1.1.1',
   ])('%s is public', (a) => {
     expect(isNonPublicAddress(a)).toBe(false);
@@ -216,6 +228,7 @@ describe('checkImageUrl', () => {
     'https://[::ffff:127.0.0.1]/a.png',
     'https://[::ffff:0:169.254.169.254]/a.png',
     'https://[64:ff9b:1::7f00:1]/a.png',
+    'https://[200:1234::1]/a.png',
     'https://10.0.0.5/a.png',
     'https://169.254.169.254/latest/meta-data',
     'https://[fe80::1]/a.png',

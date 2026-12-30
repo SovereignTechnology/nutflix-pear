@@ -88,6 +88,12 @@ export type Endpoint =
 
 /** The most addresses one `stun` endpoint carries (NFX-10 §1). */
 export const MAX_STUN_ADDRS = 4;
+/**
+ * The most different `hyperdht` endpoints read of one beacon: this reader's own bound. NFX-12 §2
+ * gives a seeder one peer key, so an honest beacon has one. Each `bind` takes milliseconds to
+ * check, on the thread that runs everything else, and anybody can send beacons.
+ */
+export const MAX_HYPERDHT_BINDS = 2;
 
 /** How much of the hash list a seeder holds: all of it, or a count of entries. */
 export type Chunks = 'all' | bigint;
@@ -117,9 +123,60 @@ export interface Beacon {
 
 const bad = (reason: string): NfxResult<never> => fail('beacon', reason);
 
+/** A beacon event as signed: its tags, checked in all that does not depend on the time. */
+interface Head {
+  readonly event: NostrEvent;
+  readonly creator: string;
+  readonly addr: VideoAddr;
+  readonly expiration: bigint;
+}
+
+/** What has been read of one event: its head, and its content once somebody asked for it. */
+interface Reading {
+  readonly head: NfxResult<Head>;
+  content?: NfxResult<BeaconContent>;
+}
+
+/**
+ * By event object, for as long as somebody holds it. A play that waits for a seeder asks about
+ * every beacon again with each new one; the signatures take milliseconds to check, and only the
+ * dates have another answer the next time. (An event is not changed once it was received.)
+ */
+const readings = new WeakMap<object, Reading>();
+
+function readingOf(raw: unknown): Reading {
+  if (typeof raw !== 'object' || raw === null) return { head: readHead(raw) };
+  let r = readings.get(raw);
+  if (r === undefined) {
+    r = { head: readHead(raw) };
+    readings.set(raw, r);
+  }
+  return r;
+}
+
 /** Verify a kind-20464 event at time `now` (unix seconds). */
 export function parseBeacon(raw: unknown, now: number): NfxResult<Verified<Beacon>> {
   if (!Number.isSafeInteger(now) || now < 0) return bad('`now` is not a unix time');
+  const reading = readingOf(raw);
+  if (!reading.head.ok) return reading.head;
+  const { event, creator, addr, expiration } = reading.head.value;
+  if (Math.abs(now - event.created_at) > MAX_CLOCK_SKEW) {
+    return bad('`created_at` more than 15 min from now');
+  }
+  if (BigInt(now) >= expiration) return bad('expired');
+  reading.content ??= readContent(event, addr);
+  if (!reading.content.ok) return reading.content;
+  const beacon: Beacon = {
+    seeder: event.pubkey,
+    createdAt: event.created_at,
+    expiration,
+    creator,
+    content: reading.content.value,
+  };
+  return ok(beacon as Verified<Beacon>);
+}
+
+function readHead(raw: unknown): NfxResult<Head> {
   const verified = verifyEvent(raw);
   if (!verified.ok) return verified;
   const event = verified.value;
@@ -143,25 +200,15 @@ export function parseBeacon(raw: unknown, now: number): NfxResult<Verified<Beaco
   if (expiration < createdAt) return bad('`expiration` precedes `created_at`');
   const ttl = expiration - createdAt;
   if (ttl < BigInt(TTL_MIN) || ttl > BigInt(TTL_MAX)) return bad('TTL outside [60,120] s');
-  if (Math.abs(now - event.created_at) > MAX_CLOCK_SKEW) {
-    return bad('`created_at` more than 15 min from now');
-  }
-  if (BigInt(now) >= expiration) return bad('expired');
-  const json = parseJson(event.content);
-  if (!json.ok) return bad('content is not JSON');
-  const content = beaconContentFrom(json.value, event.pubkey);
-  if (!content.ok) return content;
-  if (!content.value.video.equals(target.value.addr)) {
+  return ok({ event, creator: target.value.creator, addr: target.value.addr, expiration });
+}
+
+function readContent(event: NostrEvent, addr: VideoAddr): NfxResult<BeaconContent> {
+  const content = parseBeaconContent(event.content, event.pubkey);
+  if (content.ok && !content.value.video.equals(addr)) {
     return bad("content `video` does not equal the `a` tag's d");
   }
-  const beacon: Beacon = {
-    seeder: event.pubkey,
-    createdAt: event.created_at,
-    expiration,
-    creator: target.value.creator,
-    content: content.value,
-  };
-  return ok(beacon as Verified<Beacon>);
+  return content;
 }
 
 /**
@@ -197,6 +244,40 @@ export function beaconContentText(content: BeaconContent): string {
  */
 export function beaconServes(beacon: Beacon, manifest: Manifest): boolean {
   return beacon.creator === manifest.author && beacon.content.video.equals(manifest.addr);
+}
+
+/** The address of the video a beacon announces: its `a` tag, and the `id` of an `NfxVideo`. */
+export function beaconAddress(beacon: Beacon): string {
+  return `${String(KIND_MANIFEST)}:${beacon.creator}:${beacon.content.video.toString()}`;
+}
+
+/**
+ * The free beacons of `events` that serve `video` (its author and address) at `now`: of each
+ * seeder its newest valid one, and only that one, whatever it names (NFX-03 §2), so a seeder can
+ * withdraw an endpoint. Seeders come in the order of `events` (`NfxBeaconWatch`'s: the newest
+ * first), not sorted by `created_at`: the sender writes that, and may write a later time. Lazy: a
+ * caller that has enough stops, and the signatures of the rest are not checked.
+ */
+export function* freeBeacons(
+  video: Pick<NfxVideo, 'id' | 'author'>,
+  events: readonly NostrEvent[],
+  now: number,
+): Generator<Verified<Beacon>, void, undefined> {
+  const bySeeder = new Map<string, NostrEvent[]>();
+  for (const ev of events) {
+    const own = bySeeder.get(ev.pubkey);
+    if (own === undefined) bySeeder.set(ev.pubkey, [ev]);
+    else own.push(ev);
+  }
+  for (const own of bySeeder.values()) {
+    for (const ev of own.sort((a, b) => b.created_at - a.created_at)) {
+      const parsed = parseBeacon(ev, now);
+      if (!parsed.ok) continue;
+      const b = parsed.value;
+      if (b.creator === video.author && beaconAddress(b) === video.id && b.content.free) yield b;
+      break;
+    }
+  }
 }
 
 /**
@@ -330,8 +411,14 @@ function beaconContentFrom(value: JsonValue, seeder: string): NfxResult<BeaconCo
     return bad('`accepts_mints` is required and non-empty unless `free`');
   }
   const namespace = video.value.namespace.toString();
-  for (const e of endpoints) {
-    if (e.t === 'hyperdht' && !verifyHyperdhtBind(e.peer, e.bind, seeder, namespace)) {
+  // Each once: a beacon may name its peer again, with other renditions.
+  const binds = new Map<string, Extract<Endpoint, { readonly t: 'hyperdht' }>>();
+  for (const e of endpoints) if (e.t === 'hyperdht') binds.set(`${e.peer}:${e.bind}`, e);
+  if (binds.size > MAX_HYPERDHT_BINDS) {
+    return bad(`more than ${String(MAX_HYPERDHT_BINDS)} different \`hyperdht\` endpoints`);
+  }
+  for (const { peer, bind } of binds.values()) {
+    if (!verifyHyperdhtBind(peer, bind, seeder, namespace)) {
       return bad('hyperdht `bind` does not verify for this seeder and network');
     }
   }
