@@ -1,15 +1,24 @@
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { mocks } from '@sovit/core';
 import type { PricePolicy } from '@sovit/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Seeder } from '../seeder.js';
 import type { SeederEvent } from '../seeder.js';
+import { BAN_FILE, type BanList } from '../store/ban-list.js';
 import { toHex } from '../util/hex.js';
 import { FakePayProtocol, hello } from './fake-pay-protocol.js';
-import { FakeStream, adapters, capturedLogger, noiseKey, pubkey, tmpDir } from './helpers.js';
+import {
+  FakeStream,
+  adapters,
+  capturedLogger,
+  loadedBanList,
+  noiseKey,
+  pubkey,
+  tmpDir,
+} from './helpers.js';
 
 const BLOCK = 1024;
 const cleanups: (() => Promise<void>)[] = [];
@@ -143,6 +152,48 @@ describe('Seeder façade', () => {
     expect(s.engine.isBanned(pk)).toBe(false);
     expect(s.seeder.sessions.admit(new FakeStream(noiseKey(9)))).not.toBeNull();
   });
+
+  it('a banned connection key loses all its connections, not only the newest', async () => {
+    const s = await make();
+    const streams = [new FakeStream(noiseKey(9)), new FakeStream(noiseKey(9))];
+    for (const st of streams) s.seeder.sessions.admit(st);
+    s.seeder.ban({ noiseKey: noiseKey(9) }, 'operator');
+    expect(streams.map((st) => st.destroyed)).toEqual([true, true]);
+  });
+
+  it('an account on another connection of a banned device is on the list too', async () => {
+    const s = await make();
+    for (const who of ['one', 'two'])
+      s.seeder.sessions.admit(new FakeStream(noiseKey(9)))!.bindPubkey(pubkey(who));
+    s.seeder.ban({ pubkey: pubkey('one'), noiseKey: noiseKey(9) }, 'operator');
+    await s.seeder.banList.flushed();
+    const saved = await loadedBanList(s.seeder.config.dataDir);
+    for (const who of ['one', 'two']) {
+      expect(s.engine.isBanned(pubkey(who))).toBe(true);
+      expect(saved.isPubkeyBanned(pubkey(who))).toBe(true);
+    }
+  });
+
+  it.each([
+    ['account', { pubkey: pubkey('v') }],
+    ['device', { noiseKey: noiseKey(9) }],
+  ])(
+    'an unban by the %s lifts it in the engine too, for the account and the device',
+    async (_what, key) => {
+      const s = await make();
+      s.seeder.sessions.admit(new FakeStream(noiseKey(9)))!.bindPubkey(pubkey('v'));
+      s.seeder.sessions.admit(new FakeStream(noiseKey(9))); // has not said an account yet
+      s.seeder.ban({ pubkey: pubkey('v'), noiseKey: noiseKey(9) }, 'operator');
+      expect(s.engine.bans().map((b) => b.pubkey)).toEqual([pubkey('v'), toHex(noiseKey(9))]);
+      expect(s.seeder.unban(key)).toBe(true);
+      expect(s.engine.bans()).toEqual([]);
+      await vi.waitFor(() => {
+        expect(s.seeder.sessions.admit(new FakeStream(noiseKey(9)))?.bindPubkey(pubkey('v'))).toBe(
+          true,
+        );
+      });
+    },
+  );
 
   it('a double-spend (v5: refused at verify) bans the peer on both keys and cuts its session', async () => {
     const s = await make({ windowBlocks: 8 });
@@ -613,5 +664,257 @@ describe('Seeder façade', () => {
     await s.seeder.close();
     await s.seeder.close();
     expect(s.engine.log.filter((l) => l.kind === 'flush')).toHaveLength(1);
+  });
+
+  describe('close() and the PAYs that come with it', () => {
+    /** A viewer that has 4 blocks; `pay` sends the PAY of one. */
+    async function paying() {
+      const s = await make({ windowBlocks: 8 });
+      const policy: PricePolicy = {
+        satsPerBlock: 2 as never,
+        blockSize: BLOCK,
+        mints: s.engine.config.acceptedMints,
+        split: { seeder: 50, creator: 50 },
+        creatorP2pk: mocks.asP2pk('creator'),
+      };
+      s.seeder.setPolicy(policy);
+      const stream = new FakeStream(noiseKey(30));
+      const session = s.seeder.sessions.admit(stream)!;
+      const protocol = new FakePayProtocol();
+      s.seeder.attachPayProtocol(session, protocol);
+      protocol.remoteHello(hello(pubkey('closing')));
+      const core = mocks.asCoreKey('c');
+      for (let i = 0; i < 4; i++) session.onUpload(core, i, BLOCK);
+      const viewer = new mocks.MockPaymentEngine();
+      const { ownPubkey, ownP2pk } = s.engine.config;
+      const ref = { pubkey: ownPubkey, p2pk: ownP2pk, mint: policy.mints[0]! };
+      const pay = async (block: number) => {
+        const msg = await viewer.pay({ core, fromBlock: block, toBlock: block }, ref, policy);
+        protocol.remotePay(msg);
+        return msg;
+      };
+      const flushes = (): number => s.engine.log.filter((l) => l.kind === 'flush').length;
+      const savedBans = (): Promise<BanList> => loadedBanList(s.seeder.config.dataDir);
+      /** A PAY that is accepted, and spent at the mint before it is redeemed. */
+      const paySpent = async (): Promise<void> => {
+        const { seederProofs } = await pay(0);
+        await vi.waitFor(() => {
+          expect(s.engine.pendingCount()).toBe(1);
+        });
+        s.engine.markSpentAtMint(seederProofs.proofs.map((p) => p.secret));
+      };
+      return { ...s, stream, pay, paySpent, flushes, savedBans };
+    }
+    /** Holds a call of the engine until it is opened. */
+    const gate = (): { readonly opened: Promise<void>; readonly open: () => void } => {
+      let open: () => void = () => undefined;
+      const opened = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      return { opened, open };
+    };
+
+    it('one that is being verified is redeemed too', async () => {
+      const s = await paying();
+      const checked = gate();
+      const verify = s.engine.verify.bind(s.engine);
+      s.engine.verify = async (...args) => {
+        await checked.opened;
+        return verify(...args);
+      };
+      await s.pay(0);
+      const closing = s.seeder.close();
+      await vi.waitFor(() => {
+        expect(s.stream.destroyed).toBe(true);
+      });
+      checked.open();
+      await closing;
+      expect(s.engine.log.filter((l) => l.kind === 'flush').map((l) => l.detail)).toEqual([
+        'swapped=1 nutzapped=1 failed=0',
+      ]);
+      expect(s.engine.pendingCount()).toBe(0);
+    });
+
+    it('one that turns out to be forged still gets its viewer on the saved ban list', async () => {
+      const s = await paying();
+      const checked = gate();
+      s.engine.verify = async (peer) => {
+        await checked.opened;
+        s.engine.ban(peer, 'forged-proof');
+        return { ok: false, reason: 'bad-dleq' };
+      };
+      await s.pay(0);
+      const closing = s.seeder.close();
+      await vi.waitFor(() => {
+        expect(s.stream.destroyed).toBe(true);
+      });
+      checked.open();
+      await closing;
+      const saved = await s.savedBans();
+      expect(saved.isPubkeyBanned(pubkey('closing'))).toBe(true);
+      expect(saved.isNoiseBanned(noiseKey(30))).toBe(true);
+    });
+
+    it('one that the last flush finds spent gets its viewer on the saved ban list', async () => {
+      const s = await paying();
+      await s.paySpent();
+      await s.seeder.close();
+      const saved = await s.savedBans();
+      expect(saved.isPubkeyBanned(pubkey('closing'))).toBe(true);
+      expect(saved.isNoiseBanned(noiseKey(30))).toBe(true);
+    });
+
+    it.each([
+      ['the last flush', (s: Seeder) => s.close()],
+      ['a flush', (s: Seeder) => s.flushNow()],
+    ])(
+      'one that %s finds spent bans the key of a replaced connection too',
+      async (_what, flush) => {
+        const s = await paying();
+        await s.paySpent();
+        // The newest connection of this key has not said an account yet.
+        const newest = new FakeStream(noiseKey(30));
+        s.seeder.sessions.admit(newest);
+        await flush(s.seeder);
+        await s.seeder.banList.flushed();
+        expect((await s.savedBans()).isNoiseBanned(noiseKey(30))).toBe(true);
+        expect([s.stream.destroyed, newest.destroyed]).toEqual([true, true]);
+      },
+    );
+
+    it('one that the last flush finds spent bans every key the viewer was connected with', async () => {
+      const s = await paying();
+      await s.paySpent();
+      const other = s.seeder.sessions.admit(new FakeStream(noiseKey(31)))!;
+      const protocol = new FakePayProtocol();
+      s.seeder.attachPayProtocol(other, protocol);
+      protocol.remoteHello(hello(pubkey('closing'))); // cuts the first one, which is closing now
+      await s.seeder.close();
+      const saved = await s.savedBans();
+      expect([30, 31].map((n) => saved.isNoiseBanned(noiseKey(n)))).toEqual([true, true]);
+    });
+
+    it('bans that cannot be saved are logged', async () => {
+      const s = await paying();
+      const inTheWay = path.join(s.seeder.config.dataDir, BAN_FILE);
+      await mkdir(inTheWay);
+      s.seeder.ban({ pubkey: pubkey('closing') }, 'operator');
+      await s.seeder.close();
+      expect(s.log.records.filter((r) => r.level === 'warn').map((r) => r.msg)).toEqual([
+        'bans could not be written: they are gone after a restart',
+      ]);
+    });
+
+    it('a ban that comes while the other files are written is saved too', async () => {
+      const s = await paying();
+      const written = gate();
+      const waits = vi.spyOn(s.seeder.index, 'flushed').mockImplementation(() => written.opened);
+      const closing = s.seeder.close();
+      await vi.waitFor(() => {
+        expect(waits).toHaveBeenCalled();
+      });
+      await s.seeder.banList.flushed();
+      s.seeder.banList.ban({ pubkey: pubkey('closing'), reason: 'forged-proof' });
+      written.open();
+      await closing;
+      expect((await s.savedBans()).isPubkeyBanned(pubkey('closing'))).toBe(true);
+    });
+
+    it('who closes it a second time waits for the same shutdown', async () => {
+      const s = await paying();
+      const flushed = gate();
+      const flush = s.engine.flush.bind(s.engine);
+      s.engine.flush = async () => {
+        await flushed.opened;
+        return flush();
+      };
+      const done: string[] = [];
+      const first = s.seeder.close().then(() => done.push('first'));
+      const second = s.seeder.close().then(() => done.push('second'));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(done).toEqual([]);
+      flushed.open();
+      await Promise.all([first, second]);
+      expect(s.flushes()).toBe(1);
+    });
+
+    it('one whose check does not end keeps the others waiting for 2 s, and the shutdown no longer', async () => {
+      const s = await paying();
+      await s.pay(0);
+      await vi.waitFor(() => {
+        expect(s.engine.pendingCount()).toBe(1);
+      });
+      s.engine.verify = () => new Promise(() => undefined);
+      await s.pay(1);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const st = { closed: false };
+        void s.seeder.close().then(() => {
+          st.closed = true;
+        });
+        const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+        for (let i = 0; i < 10; i++) await turn();
+        await vi.advanceTimersByTimeAsync(1900);
+        expect(s.flushes()).toBe(0);
+        await vi.advanceTimersByTimeAsync(100);
+        const start = performance.now();
+        while (!st.closed && performance.now() - start < 4000) await turn();
+        expect(st.closed).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(s.engine.log.filter((l) => l.kind === 'flush').map((l) => l.detail)).toEqual([
+        'swapped=1 nutzapped=1 failed=0',
+      ]);
+    });
+
+    it('one whose check ends later writes nothing: the ban list may be the one of the next seeder', async () => {
+      const s = await paying();
+      const checked = gate();
+      s.engine.verify = async (peer) => {
+        await checked.opened;
+        s.engine.ban(peer, 'forged-proof');
+        return { ok: false, reason: 'bad-dleq' };
+      };
+      await s.pay(0);
+      await s.seeder.close();
+      const next = await s.savedBans();
+      next.ban({ pubkey: pubkey('banned by the next'), reason: 'double-spend' });
+      await next.flushed();
+      checked.open();
+      await vi.waitFor(() => {
+        expect(s.seeder.banList.isPubkeyBanned(pubkey('closing'))).toBe(true);
+      });
+      await s.seeder.banList.flushed();
+      expect((await s.savedBans()).entries()).toEqual(next.entries());
+    });
+
+    it('none is taken any more while the last flush runs, nor is anybody served', async () => {
+      const s = await paying();
+      const { sessions } = s.seeder;
+      // A second connection of the same peer: the registry knows the first only as still open.
+      const again = new FakeStream(noiseKey(30));
+      sessions.admit(again);
+      const flushed = gate();
+      const flush = s.engine.flush.bind(s.engine);
+      s.engine.flush = async () => {
+        const result = await flush();
+        await flushed.opened;
+        return result;
+      };
+      const closing = s.seeder.close();
+      await vi.waitFor(() => {
+        expect(s.flushes()).toBe(1);
+      });
+      expect([s.stream.destroyed, again.destroyed]).toEqual([true, true]);
+      await s.pay(0);
+      const late = new FakeStream(noiseKey(31));
+      expect(sessions.admit(late)).toBeNull();
+      expect(late.destroyed).toBe(true);
+      flushed.open();
+      await closing;
+      expect(s.engine.pendingCount()).toBe(0);
+      expect(s.seeder.banList.entries()).toEqual([]);
+    });
   });
 });

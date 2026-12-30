@@ -19,7 +19,7 @@ import type * as NodeHttp from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import type { Duplex as NodeDuplex } from 'node:stream';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import path from 'node:path';
 
 import type {
@@ -48,7 +48,7 @@ import type {
 import { RateLimiter, Seeder, fromHex, nodeAdapters, silentLogger } from '@sovit/seeder';
 
 import type { BlossomAuth } from './auth/index.js';
-import { BlossomHandler, UPLOAD_SPOOL_DIR } from './blossom/handler.js';
+import { BlossomHandler, UPLOAD_SPOOL_DIR, clearSpool } from './blossom/handler.js';
 import type { MirrorFetch } from './blossom/handler.js';
 import { OwnerIndex, ReportStore } from './blossom/store.js';
 import type { GatewayConfig } from './config.js';
@@ -137,6 +137,19 @@ function isMuxLike(x: unknown): x is MuxLike {
   );
 }
 
+/** Whether a request says that it has a body. Node knows only later that there is none. */
+function hasBody(req: IncomingMessage): boolean {
+  return 'transfer-encoding' in req.headers || Number(req.headers['content-length'] ?? 0) > 0;
+}
+
+/** A request that holds a slot. */
+interface OpenRequest {
+  readonly res: ServerResponse;
+  /** Gives the slot back if the request is over: it has its answer, and its body is in. */
+  readonly endIfOver: () => void;
+  readonly release: () => void;
+}
+
 export class Gateway {
   readonly config: GatewayConfig;
   readonly seeder: Seeder;
@@ -153,6 +166,8 @@ export class Gateway {
   readonly reports: ReportStore;
   private readonly server: Server;
   private readonly httpLimiter: RateLimiter;
+  /** The requests of each connection that are not over yet. */
+  private readonly requests = new WeakMap<Socket, Set<OpenRequest>>();
   private readonly deps: GatewayDeps;
   private readonly detachers = new Map<string, () => void>();
   private readonly coreDetachers = new Map<string, () => void>();
@@ -243,18 +258,33 @@ export class Gateway {
     );
     this.server = createServer({
       // Slow-loris: headers must arrive quickly; bodies are bounded by their own idle
-      // timeout in http/body.ts (a multi-GB upload legitimately outlives any fixed cap).
+      // timeout and pace in http/body.ts (a multi-GB upload may take hours).
       headersTimeout: config.http.headersTimeoutMs,
       requestTimeout: 0,
       keepAliveTimeout: config.http.socketIdleTimeoutMs,
       maxHeaderSize: 16 * 1024,
     });
+    // Not a timer set on the socket by hand: Node replaces that one after the first response.
+    this.server.timeout = config.http.socketIdleTimeoutMs;
     this.server.on('connection', (socket) => {
-      socket.setTimeout(config.http.socketIdleTimeoutMs, () => {
-        socket.destroy();
+      const requests = new Set<OpenRequest>();
+      this.requests.set(socket, requests);
+      socket.once('close', () => {
+        for (const { res, release } of requests) {
+          release();
+          // Node closes only the response it was sending. Without this, those queued behind it would
+          // keep the blobs they have open.
+          if (res.socket !== null || res.closed) continue;
+          res.destroy();
+          res.emit('close');
+        }
       });
     });
     this.server.on('request', (req, res) => {
+      this.onRequest(req, res);
+    });
+    // An `Expect` that Node does not know: it would answer that itself, and take the body.
+    this.server.on('checkExpectation', (req, res) => {
       this.onRequest(req, res);
     });
     this.server.on('upgrade', (req, socket, head) => {
@@ -298,7 +328,9 @@ export class Gateway {
       },
     );
     await seeder.openCore('blobs');
-    await mkdir(path.join(config.dataDir, UPLOAD_SPOOL_DIR), { recursive: true, mode: 0o700 });
+    const spoolDir = path.join(config.dataDir, UPLOAD_SPOOL_DIR);
+    await mkdir(spoolDir, { recursive: true, mode: 0o700 });
+    await clearSpool(spoolDir, logger);
     const owners = new OwnerIndex(config.dataDir, logger);
     const reports = new ReportStore(config.dataDir, logger);
     await Promise.all([owners.load(), reports.load()]);
@@ -610,9 +642,17 @@ export class Gateway {
     return req.socket.remoteAddress ?? 'unknown';
   }
 
+  /** Node hands over the next request before it says that the body of the one before it is in. */
+  private endEarlier(socket: Socket): void {
+    for (const earlier of this.requests.get(socket) ?? []) earlier.endIfOver();
+  }
+
   private onRequest(req: IncomingMessage, res: ServerResponse): void {
+    this.endEarlier(req.socket);
     const admitted = this.httpLimiter.admit(this.clientKey(req));
     if (!admitted.ok) {
+      // As in `fail`: nobody reads the body of a request that is refused.
+      if (hasBody(req)) res.setHeader('Connection', 'close');
       res.statusCode = 429;
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Retry-After', String(Math.ceil(this.config.http.windowMs / 1000)));
@@ -620,7 +660,22 @@ export class Gateway {
       res.end();
       return;
     }
-    res.once('close', admitted.release);
+    // Until its body is in: a client that is answered before that could otherwise go on sending on
+    // any number of connections.
+    const { release } = admitted;
+    const requests = this.requests.get(req.socket);
+    const request: OpenRequest = {
+      res,
+      endIfOver: () => {
+        if (!res.closed || !req.complete) return;
+        requests?.delete(request);
+        release();
+      },
+      release,
+    };
+    requests?.add(request);
+    res.once('close', request.endIfOver);
+    req.once('end', request.endIfOver);
     this.blossom.handle(req, res).catch((err: unknown) => {
       this.log.error('request handler threw', { error: err });
       if (!res.headersSent) {
@@ -634,6 +689,7 @@ export class Gateway {
   private onUpgrade(req: IncomingMessage, socket: NodeDuplex, head: Buffer): void {
     // The WS bridge has its own liveness (ping/pong); the plain-HTTP idle timer must go.
     (socket as NodeDuplex & { setTimeout?: (ms: number) => void }).setTimeout?.(0);
+    this.endEarlier(req.socket);
     const admitted = this.httpLimiter.admit(this.clientKey(req));
     if (!admitted.ok) {
       socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n', () => {

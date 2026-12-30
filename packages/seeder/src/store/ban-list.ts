@@ -50,6 +50,12 @@ function validateBanFile(raw: unknown): BanFile | null {
   return { version: 1, bans };
 }
 
+/** `Map.set` leaves a key that is there already at its old place. */
+function setLast<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+}
+
 export interface BanListOptions {
   readonly fs: SeederFs;
   readonly crypto: SeederCrypto;
@@ -58,15 +64,21 @@ export interface BanListOptions {
 }
 
 export class BanList {
+  /**
+   * The last ban of each pair of account and device. All three maps are in the order the bans were
+   * made, which `at` (seconds) cannot tell; so is the file.
+   */
+  private readonly records = new Map<string, PersistedBan>();
   private readonly byPubkey = new Map<string, PersistedBan>();
   private readonly byNoise = new Map<string, PersistedBan>();
   private readonly store: JsonStore<BanFile>;
   private readonly now: () => UnixSeconds;
   private writeChain: Promise<void> = Promise.resolve();
   private loaded = false;
+  private closed = false;
   /** True if the file on disk was unparseable and has been ignored (caller logs it). */
   corruptOnLoad = false;
-  /** Last persistence failure, if any (caller logs it; bans stay effective in memory). */
+  /** Why the last write failed, if it did (caller logs it; bans stay effective in memory). */
   lastPersistError: Error | null = null;
 
   constructor(opts: BanListOptions) {
@@ -83,8 +95,7 @@ export class BanList {
   async load(): Promise<void> {
     const { value, corrupt } = await this.store.load();
     this.corruptOnLoad = corrupt;
-    this.byPubkey.clear();
-    this.byNoise.clear();
+    this.clear();
     for (const b of value.bans) this.index(b);
     this.loaded = true;
   }
@@ -105,25 +116,43 @@ export class BanList {
     return b;
   }
 
+  /**
+   * What an unban of `key` lifts, `key` itself included: an account with every device it was banned
+   * on, a device (in hex) with the accounts that were banned on it and their other devices.
+   */
+  linked(key: { readonly pubkey?: NostrPubkey; readonly noiseKey?: Uint8Array }): {
+    readonly accounts: ReadonlySet<string>;
+    readonly devices: ReadonlySet<string>;
+  } {
+    const accounts = new Set<string>(key.pubkey !== undefined ? [key.pubkey] : []);
+    const devices = new Set<string>(key.noiseKey !== undefined ? [toHex(key.noiseKey)] : []);
+    const both = [...this.records.values()].flatMap(({ pubkey, noiseKey }) =>
+      pubkey !== null && noiseKey !== null ? [{ pubkey, noiseKey }] : [],
+    );
+    for (const b of both) if (devices.has(b.noiseKey)) accounts.add(b.pubkey);
+    for (const b of both) if (accounts.has(b.pubkey)) devices.add(b.noiseKey);
+    return { accounts, devices };
+  }
+
+  /**
+   * Lifts every ban of what is `linked()` to `key`. Another account that was banned on one of the
+   * devices stays banned itself; the device does not. Persists.
+   */
   unban(key: { readonly pubkey?: NostrPubkey; readonly noiseKey?: Uint8Array }): boolean {
     this.assertLoaded();
-    let removed = false;
-    const victims = new Set<PersistedBan>();
-    if (key.pubkey !== undefined) {
-      const b = this.byPubkey.get(key.pubkey);
-      if (b) victims.add(b);
+    const { accounts, devices } = this.linked(key);
+    const all = this.entries();
+    this.clear();
+    let lifted = false;
+    for (const b of all) {
+      const account = b.pubkey !== null && accounts.has(b.pubkey);
+      const device = b.noiseKey !== null && devices.has(b.noiseKey);
+      if (account || device) lifted = true;
+      if (!account && !device) this.index(b);
+      else if (!account && b.pubkey !== null) this.index({ ...b, noiseKey: null });
     }
-    if (key.noiseKey !== undefined) {
-      const b = this.byNoise.get(toHex(key.noiseKey));
-      if (b) victims.add(b);
-    }
-    for (const b of victims) {
-      if (b.pubkey !== null) this.byPubkey.delete(b.pubkey);
-      if (b.noiseKey !== null) this.byNoise.delete(b.noiseKey);
-      removed = true;
-    }
-    if (removed) this.persist();
-    return removed;
+    if (lifted) this.persist();
+    return lifted;
   }
 
   isPubkeyBanned(pubkey: string): boolean {
@@ -142,16 +171,13 @@ export class BanList {
   readonly firewall = (remotePublicKey: Uint8Array): boolean => this.isNoiseBanned(remotePublicKey);
 
   entries(): readonly PersistedBan[] {
-    const seen = new Set<PersistedBan>();
-    for (const b of this.byPubkey.values()) seen.add(b);
-    for (const b of this.byNoise.values()) seen.add(b);
-    return [...seen].sort((a, b) => a.at - b.at);
+    return [...this.records.values()];
   }
 
-  /** Contract-shaped view (`PaymentEngineSeeder.bans()`), for entries that carry a pubkey. */
+  /** Contract-shaped view (`PaymentEngineSeeder.bans()`): each banned account once, its newest ban. */
   asBanEntries(): readonly BanEntry[] {
-    return this.entries()
-      .filter((b) => b.pubkey !== null)
+    return [...this.byPubkey.values()]
+      .sort((a, b) => a.at - b.at)
       .map((b) => ({
         pubkey: b.pubkey as NostrPubkey,
         reason: b.reason,
@@ -165,15 +191,40 @@ export class BanList {
     return this.writeChain;
   }
 
+  /**
+   * Resolves once every ban is on disk, also those that come meanwhile. From then on nothing is
+   * written: a late ban counts in this process only. The file may belong to the next seeder by then,
+   * and a write would replace its bans with the ones of here.
+   */
+  async close(): Promise<void> {
+    let written: Promise<void>;
+    do {
+      written = this.writeChain;
+      await written;
+    } while (written !== this.writeChain);
+    this.closed = true;
+  }
+
+  private clear(): void {
+    this.records.clear();
+    this.byPubkey.clear();
+    this.byNoise.clear();
+  }
+
   private index(b: PersistedBan): void {
-    if (b.pubkey !== null) this.byPubkey.set(b.pubkey, b);
-    if (b.noiseKey !== null) this.byNoise.set(b.noiseKey, b);
+    setLast(this.records, JSON.stringify([b.pubkey, b.noiseKey]), b);
+    if (b.pubkey !== null) setLast(this.byPubkey, b.pubkey, b);
+    if (b.noiseKey !== null) setLast(this.byNoise, b.noiseKey, b);
   }
 
   private persist(): void {
+    if (this.closed) return;
     const snapshot: BanFile = { version: 1, bans: this.entries() };
     this.writeChain = this.writeChain
       .then(() => this.store.save(snapshot))
+      .then(() => {
+        this.lastPersistError = null; // each write has all bans
+      })
       .catch((err: unknown) => {
         this.lastPersistError = err instanceof Error ? err : new Error(String(err));
       });

@@ -230,6 +230,29 @@ describe.skipIf(getBlossomAuth() === undefined)(`BlossomAuth kind 24242 (${SKIP_
     if (rejected(missing)) expect(['wrong-verb', 'malformed']).toContain(missing.reason);
   });
 
+  it('hashPending: everything but the hash is checked, and the token is not used up', async () => {
+    const early = (header: string): Promise<BlossomAuthResult> =>
+      auth.verify({ verb: 'upload', header, now: NOW, hashPending: true });
+    const header = signedHeader(sk);
+    expect(await early(header)).toMatchObject({ ok: true, pubkey });
+    expect(await early(header)).toMatchObject({ ok: true, pubkey });
+    // The hash still has to be right afterwards, and that uses the token up.
+    const other = await auth.verify(request(header, 'upload', OTHER_BLOB));
+    expect(other).toMatchObject({ ok: false, reason: 'wrong-hash' });
+    expect(await auth.verify(request(header))).toMatchObject({ ok: true, pubkey });
+    expect(await early(header)).toMatchObject({ ok: false, reason: 'replayed' });
+
+    const refused: [Parameters<typeof signedHeader>[1], string][] = [
+      [{ kind: 1 }, 'wrong-kind'],
+      [{ expiration: NOW - 1 }, 'expired'],
+      [{ verb: 'delete' }, 'wrong-verb'],
+    ];
+    for (const [over, reason] of refused)
+      expect(await early(signedHeader(sk, over)), reason).toMatchObject({ ok: false, reason });
+    auth.deny(pubkey);
+    expect(await early(signedHeader(sk))).toMatchObject({ ok: false, reason: 'denied' });
+  });
+
   it('wrong hash: for blob-targeting verbs the requested sha256 must be among the `x` tags → 401 wrong-hash', async () => {
     const wrong = await auth.verify(request(signedHeader(sk, { x: [OTHER_BLOB] }), 'upload', BLOB));
     expect(rejected(wrong)).toBe(true);

@@ -103,6 +103,46 @@ describe('FlushScheduler', () => {
     expect(s.flushes).toBe(2);
   });
 
+  it('stop() returns after the last flush, also when one was already running', async () => {
+    const engine = fakeEngine();
+    const s = new FlushScheduler(engine, {
+      everyBlocks: 1,
+      everyMs: 60_000,
+      logger: capturedLogger().logger,
+    });
+    s.start();
+    void s.flush('manual');
+    let stopped = false;
+    const stop = s.stop().then(() => {
+      stopped = true;
+    });
+    engine.resolveNext[0]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(engine.calls).toBe(2); // what was paid while the first one ran
+    expect(stopped).toBe(false);
+    engine.resolveNext[1]!();
+    await stop;
+    expect(s.flushes).toBe(2);
+  });
+
+  it('stop({ flush: false }) waits for the flush that is running and starts no other', async () => {
+    const engine = fakeEngine();
+    const s = new FlushScheduler(engine, {
+      everyBlocks: 1,
+      everyMs: 60_000,
+      logger: capturedLogger().logger,
+    });
+    s.start();
+    void s.flush('manual');
+    void s.flush('manual');
+    const stop = s.stop({ flush: false });
+    engine.resolveNext[0]!();
+    await stop;
+    s.notePaidBlocks(5);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(engine.calls).toBe(1);
+  });
+
   it('logs and survives a failing engine flush', async () => {
     const { logger, records } = capturedLogger();
     const s = new FlushScheduler(

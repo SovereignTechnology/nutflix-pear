@@ -34,6 +34,7 @@ export type AdmitResult =
 export class RateLimiter {
   private readonly active = new Map<string, number>();
   private readonly attempts = new Map<string, number[]>();
+  private prunedAt = Number.NEGATIVE_INFINITY;
   private total = 0;
 
   constructor(
@@ -47,6 +48,11 @@ export class RateLimiter {
 
   activeFor(key: string): number {
     return this.active.get(key) ?? 0;
+  }
+
+  /** Keys whose attempts are remembered (tests, metrics). */
+  get rememberedKeys(): number {
+    return this.attempts.size;
   }
 
   /**
@@ -78,6 +84,11 @@ export class RateLimiter {
   /** Sliding-window attempt counter. Returns false when the window is exhausted. */
   private recordAttempt(key: string): boolean {
     const t = this.now();
+    // Once a window, whichever way the clock has moved: most keys never come back.
+    if (Math.abs(t - this.prunedAt) >= this.config.windowMs) {
+      this.prunedAt = t;
+      this.prune();
+    }
     const cutoff = t - this.config.windowMs;
     const list = (this.attempts.get(key) ?? []).filter((x) => x > cutoff);
     if (list.length >= this.config.connectsPerWindow) {
@@ -89,7 +100,7 @@ export class RateLimiter {
     return true;
   }
 
-  /** Drop attempt history older than the window (call occasionally; memory hygiene). */
+  /** Drop attempt history older than the window. `admit` does it once a window. */
   prune(): void {
     const cutoff = this.now() - this.config.windowMs;
     for (const [k, list] of this.attempts) {

@@ -1159,13 +1159,9 @@ export class WorkerHost {
       };
     const stats = net.seeder.stats();
     const banned: SeederStatusWire['banned'][number][] = [];
-    for (const b of net.seeder.bans()) {
-      if (b.pubkey === null || !/^[0-9a-f]{64}$/.test(b.pubkey)) continue;
-      banned.push({
-        pubkey: b.pubkey as NostrPubkey,
-        reason: b.reason.slice(0, LIMITS.maxLabel),
-        at: b.at as SeederStatusWire['banned'][number]['at'],
-      });
+    for (const b of net.seeder.banList.asBanEntries()) {
+      if (!/^[0-9a-f]{64}$/.test(b.pubkey)) continue;
+      banned.push({ pubkey: b.pubkey, reason: b.reason.slice(0, LIMITS.maxLabel), at: b.at });
     }
     return {
       enabled: this.seeding.enabled,

@@ -25,6 +25,7 @@ export class FlushScheduler {
   private running: Promise<FlushResult> | null = null;
   private pendingAgain = false;
   private started = false;
+  private stopped = false;
   private readonly listeners = new Set<(r: FlushResult, trigger: FlushTrigger) => void>();
   private readonly log: Logger;
   flushes = 0;
@@ -41,14 +42,20 @@ export class FlushScheduler {
   start(): void {
     if (this.started) return;
     this.started = true;
+    this.stopped = false;
     this.arm();
   }
 
+  /**
+   * Returns once the flush that is running has ended and, unless `flush` is false, one last flush
+   * after it. From then on only `flush()` itself starts one.
+   */
   async stop(opts: { readonly flush?: boolean } = {}): Promise<void> {
     this.started = false;
+    this.stopped = true;
     this.disarm();
+    if (this.running) await this.running;
     if (opts.flush ?? true) await this.flush('stop');
-    else if (this.running) await this.running;
   }
 
   onFlush(cb: (r: FlushResult, trigger: FlushTrigger) => void): () => void {
@@ -60,7 +67,8 @@ export class FlushScheduler {
   notePaidBlocks(blocks: number): void {
     if (blocks <= 0) return;
     this.blocksSinceFlush += blocks;
-    if (this.blocksSinceFlush >= this.options.everyBlocks) void this.flush('blocks');
+    if (this.blocksSinceFlush >= this.options.everyBlocks && !this.stopped)
+      void this.flush('blocks');
   }
 
   get pendingBlocks(): number {
@@ -92,7 +100,7 @@ export class FlushScheduler {
         if (this.started) this.arm();
         if (this.pendingAgain) {
           this.pendingAgain = false;
-          void this.flush('coalesced');
+          if (!this.stopped) void this.flush('coalesced');
         }
       });
     return this.running;

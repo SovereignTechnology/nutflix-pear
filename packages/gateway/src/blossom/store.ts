@@ -47,6 +47,8 @@ export class OwnerIndex {
   private readonly map = new Map<string, Set<string>>();
   private readonly file: string;
   private chain: Promise<void> = Promise.resolve();
+  /** A write is queued that has not looked at the map yet. */
+  private queued = false;
   private loaded = false;
 
   constructor(
@@ -103,12 +105,16 @@ export class OwnerIndex {
     return this.chain;
   }
 
+  /** The whole file is written each time, so the changes made meanwhile share the next write. */
   private persist(): void {
-    const owners: Record<string, string[]> = {};
-    for (const [pk, set] of this.map) owners[pk] = [...set];
-    const doc: OwnersFile = { version: 1, owners };
+    if (this.queued) return;
+    this.queued = true;
     this.chain = this.chain
       .then(async () => {
+        this.queued = false;
+        const owners: Record<string, string[]> = {};
+        for (const [pk, set] of this.map) owners[pk] = [...set];
+        const doc: OwnersFile = { version: 1, owners };
         await mkdir(path.dirname(this.file), { recursive: true });
         const tmp = `${this.file}.tmp`;
         await writeFile(tmp, JSON.stringify(doc), { mode: 0o600 });

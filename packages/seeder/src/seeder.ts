@@ -22,6 +22,7 @@ import type {
   PricePolicy,
   Sats,
   UnixSeconds,
+  VerifyResult,
 } from '@sovit/core';
 import type { BlobReadStream } from 'hyperblobs';
 import type Hypercore from 'hypercore';
@@ -51,6 +52,7 @@ import type { CasEntry } from './store/cas-index.js';
 import { CorePolicyStore } from './store/core-policies.js';
 import { DiskCap } from './store/disk-cap.js';
 import { NfxStore } from './nfx-store/store.js';
+import { toHex } from './util/hex.js';
 
 export interface SeederDeps {
   /**
@@ -110,6 +112,12 @@ export interface SeederStats {
   readonly pendingPaidBlocks: number;
 }
 
+/**
+ * How long `close()` waits for the PAYs it is still checking. The daemon and the gateway have 25 s
+ * for their whole shutdown, the desktop's worker 10 s.
+ */
+const LAST_CHECKS_MS = 2_000;
+
 export class Seeder {
   readonly config: ResolvedSeederConfig;
   readonly log: Logger;
@@ -137,7 +145,10 @@ export class Seeder {
     { readonly core: Hypercore; readonly detach: () => void }
   >();
   private readonly protocols = new Map<PeerSession, PayProtocol>();
+  /** The PAYs that are being checked now. */
+  private readonly verifying = new Set<Promise<VerifyResult>>();
   private readonly unsubs: (() => void)[] = [];
+  private offDoubleSpend: () => void = () => undefined;
   private policyOverride: PricePolicy | null;
   /**
    * Per-core policies (`setCorePolicy`). Lane W8b-p2p (round-8 review, MEDIUM): loaded back from
@@ -168,6 +179,9 @@ export class Seeder {
   private readonly owedSent = new WeakSet<PeerSession>();
   private started = false;
   private closed = false;
+  private closing: Promise<void> | undefined;
+  /** The sessions that `close()` has cut. */
+  private lastSessions: readonly PeerSession[] = [];
 
   private constructor(
     config: ResolvedSeederConfig,
@@ -329,26 +343,51 @@ export class Seeder {
     this.log.info('seeder started', { swarm: this.swarm !== null });
   }
 
-  /** Graceful stop: final flush, drop every connection, close swarm + store, persist. */
-  async close(): Promise<void> {
-    if (this.closed) return;
+  /** Graceful stop: drop every connection, final flush, close swarm + store, persist. */
+  close(): Promise<void> {
+    this.closing ??= this.shutDown();
+    return this.closing;
+  }
+
+  private async shutDown(): Promise<void> {
     this.closed = true;
     this.started = false;
     for (const off of this.unsubs) off();
-    await this.scheduler.stop({ flush: true });
+    // The connections first: a PAY that came while the last flush runs would miss it. And a peer
+    // whose PAYs are not taken any more must get no more blocks, or it would run into its window.
+    this.lastSessions = this.sessions.open();
     this.sessions.closeAll();
+    await this.lastChecks();
+    await this.scheduler.stop({ flush: true });
+    this.offDoubleSpend(); // only now: a double-spend that the last flush finds is a ban to save
     for (const g of this.gates.values()) g.detach();
     this.gates.clear();
     if (this.swarm) await this.swarm.destroy();
     await this.blobs.close();
-    await Promise.all([
-      this.banList.flushed(),
-      this.index.flushed(),
-      this.corePolicyStore.flushed(),
-    ]);
+    await Promise.all([this.index.flushed(), this.corePolicyStore.flushed()]);
     if (this.corePolicyStore.lastPersistError !== null)
       this.log.warn('core policies could not be written: they are unpriced after a restart');
+    await this.banList.close(); // the last: the check of a PAY may end at any time, with a ban
+    if (this.banList.lastPersistError !== null)
+      this.log.warn('bans could not be written: they are gone after a restart');
     this.log.info('seeder closed');
+  }
+
+  /**
+   * Wait for the PAYs that are being checked, so that the last flush has them too, but not for long:
+   * a check may ask a mint first, and the other PAYs must not wait for that. One that is accepted
+   * later is left to the engine's `persistPending`, and with it to the next start.
+   */
+  private async lastChecks(): Promise<void> {
+    if (this.verifying.size === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(this.verifying),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, LAST_CHECKS_MS);
+      }),
+    ]);
+    clearTimeout(timer);
   }
 
   on(cb: (e: SeederEvent) => void): () => void {
@@ -489,6 +528,13 @@ export class Seeder {
       outstanding: (core) => this.ledger.outstandingOn(session.accountId(), core),
       onOpen: () => {
         this.announceOwed(session, protocol);
+      },
+      onVerify: (verdict) => {
+        this.verifying.add(verdict);
+        const checked = (): void => {
+          this.verifying.delete(verdict);
+        };
+        verdict.then(checked, checked);
       },
     });
     this.protocols.set(session, protocol);
@@ -778,16 +824,18 @@ export class Seeder {
       this.sessions.cutPubkey(target.pubkey, 'banned');
     }
     if (target.noiseKey !== undefined) {
-      this.sessions.get(target.noiseKey)?.cut('banned');
+      this.sessions.cutPubkey(toHex(target.noiseKey) as NostrPubkey, 'banned');
       this.swarm?.peerInfo(target.noiseKey)?.ban(true);
     }
   }
 
   unban(target: { pubkey?: NostrPubkey; noiseKey?: Uint8Array }): boolean {
+    const { accounts, devices } = this.banList.linked(target);
     const ok = this.banList.unban(target);
-    if (target.pubkey !== undefined && this.engine.isBanned(target.pubkey))
-      this.engine.unban(target.pubkey);
-    if (target.noiseKey !== undefined) this.swarm?.peerInfo(target.noiseKey)?.ban(false);
+    // The engine knows a viewer that has not said HELLO by its device.
+    for (const id of [...accounts, ...devices] as NostrPubkey[])
+      if (this.engine.isBanned(id)) this.engine.unban(id);
+    for (const device of devices) this.swarm?.peerInfo(device)?.ban(false);
     return ok;
   }
 
@@ -880,20 +928,21 @@ export class Seeder {
         this.sessions.cutPubkey(w.peer, 'window-exceeded');
       }),
     );
-    this.unsubs.push(
-      this.engine.onDoubleSpend((peer, detail) => {
-        this.log.warn('double-spend reported by mint — banning', {
-          peer,
-          mint: detail.mint,
-          amount: detail.amount,
-        });
-        const noise = this.sessions.find(peer)[0]?.noiseKey ?? null;
-        this.banList.ban({ pubkey: peer, noiseKey: noise, reason: 'double-spend' });
-        this.sessions.cutPubkey(peer, 'banned');
-        if (noise) this.swarm?.peerInfo(noise)?.ban(true);
-        this.emit({ type: 'double-spend', peer, mint: detail.mint, amount: detail.amount });
-      }),
-    );
+    this.offDoubleSpend = this.engine.onDoubleSpend((peer, detail) => {
+      this.log.warn('double-spend reported by mint — banning', {
+        peer,
+        mint: detail.mint,
+        amount: detail.amount,
+      });
+      // The last flush runs when the sessions are cut: the keys of those that `close()` found open
+      // are banned all the same.
+      const theirs = this.lastSessions.filter((s) => s.pubkey === peer || s.noiseKeyHex === peer);
+      theirs.push(...this.sessions.find(peer));
+      const keys = new Map(theirs.map((s) => [s.noiseKeyHex, s.noiseKey]));
+      if (keys.size === 0) this.ban({ pubkey: peer }, 'double-spend');
+      for (const noiseKey of keys.values()) this.ban({ pubkey: peer, noiseKey }, 'double-spend');
+      this.emit({ type: 'double-spend', peer, mint: detail.mint, amount: detail.amount });
+    });
     this.unsubs.push(
       this.scheduler.onFlush((result, trigger) => {
         this.emit({ type: 'flush', result, trigger });

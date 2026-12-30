@@ -25,7 +25,8 @@
  * deny and `deny()` removes an allow; the later call wins.
  *
  * The replay memory is bounded (`capacity`). When it is full of tokens that are still live the
- * answer is 503 `busy`, never an eviction: evicting a live token re-opens it to replay.
+ * answer is 503 `busy`, never an eviction: evicting a live token re-opens it to replay. One pubkey
+ * gets only its share of it (`capacityPerPubkey`, 429 `too-many`), so that it cannot fill it alone.
  *
  * Nothing here logs, and a rejection carries only `{ ok, status, reason }` — never the token.
  */
@@ -50,6 +51,12 @@ export const CLOCK_SKEW_SEC = 60;
 /** Default ceiling on a token's age, whatever its `expiration` says (nostr-tools' default life). */
 export const DEFAULT_MAX_AGE_SEC = 3600;
 export const DEFAULT_REPLAY_CAPACITY = 200_000;
+/**
+ * Keeps allow-listed pubkeys from crowding each other out. It does not protect an open gateway: a
+ * new pubkey costs nothing, and twenty of them fill the memory. There the limit is how many
+ * requests one client address may send (`http.requestsPerWindow`).
+ */
+export const DEFAULT_REPLAY_CAPACITY_PER_PUBKEY = 10_000;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -70,6 +77,8 @@ export interface BlossomAuthOptions {
   readonly maxAgeSec?: number;
   /** Most tokens remembered for replay protection (default DEFAULT_REPLAY_CAPACITY). */
   readonly capacity?: number;
+  /** Most of them from one pubkey (default DEFAULT_REPLAY_CAPACITY_PER_PUBKEY). */
+  readonly capacityPerPubkey?: number;
 }
 
 type Failure = Extract<BlossomAuthResult, { ok: false }>;
@@ -84,6 +93,7 @@ const STATUS: Readonly<Record<BlossomAuthReason, Failure['status']>> = {
   'wrong-server': 401,
   replayed: 401,
   denied: 403,
+  'too-many': 429,
   busy: 503,
 };
 
@@ -141,11 +151,17 @@ export class BlossomAuthImpl implements BlossomAuth {
   private readonly serverHost: string | null;
   private readonly maxAgeSec: number;
   private readonly capacity: number;
+  private readonly capacityPerPubkey: number;
   private readonly allowed = new Set<NostrPubkey>();
   private readonly denied = new Set<NostrPubkey>();
-  /** Accepted event id → the last second at which it could pass the time checks. */
-  private readonly seen = new Map<string, number>();
-  /** `floor(until / BUCKET_SEC)` → ids, so a sweep drops whole buckets. */
+  /** Accepted event id → who signed it. */
+  private readonly seen = new Map<string, NostrPubkey>();
+  /** How many of them each pubkey signed. */
+  private readonly seenOf = new Map<NostrPubkey, number>();
+  /**
+   * `floor(until / BUCKET_SEC)` → ids, so a sweep drops whole buckets. `until` is the last second at
+   * which the event could pass the time checks.
+   */
   private readonly buckets = new Map<number, string[]>();
   private lastSweep = Number.NEGATIVE_INFINITY;
 
@@ -156,10 +172,13 @@ export class BlossomAuthImpl implements BlossomAuth {
         : null;
     this.maxAgeSec = opts.maxAgeSec ?? DEFAULT_MAX_AGE_SEC;
     this.capacity = opts.capacity ?? DEFAULT_REPLAY_CAPACITY;
+    this.capacityPerPubkey = opts.capacityPerPubkey ?? DEFAULT_REPLAY_CAPACITY_PER_PUBKEY;
     if (!Number.isSafeInteger(this.maxAgeSec) || this.maxAgeSec <= 0)
       throw new TypeError('invalid-argument: maxAgeSec must be a positive integer');
     if (!Number.isSafeInteger(this.capacity) || this.capacity <= 0)
       throw new TypeError('invalid-argument: capacity must be a positive integer');
+    if (!Number.isSafeInteger(this.capacityPerPubkey) || this.capacityPerPubkey <= 0)
+      throw new TypeError('invalid-argument: capacityPerPubkey must be a positive integer');
   }
 
   allow(pubkey: NostrPubkey): void {
@@ -225,7 +244,8 @@ export class BlossomAuthImpl implements BlossomAuth {
     }
 
     // 6: hash.
-    if (TARGETS_BLOB[req.verb] || (req.verb === 'get' && req.sha256 !== undefined)) {
+    const pending = req.hashPending === true;
+    if (!pending && (TARGETS_BLOB[req.verb] || (req.verb === 'get' && req.sha256 !== undefined))) {
       const sha: Sha256Hex | undefined = req.sha256;
       if (sha === undefined || !tagValuesNamed(ev, 'x').includes(sha)) return fail('wrong-hash');
     }
@@ -244,14 +264,21 @@ export class BlossomAuthImpl implements BlossomAuth {
 
     // 9: replay, then consume.
     if (this.seen.has(ev.id)) return fail('replayed');
-    this.sweep(now, this.seen.size >= this.capacity);
+    this.sweep(now, this.seen.size >= this.capacity || this.usedUp(pubkey));
+    if (this.usedUp(pubkey)) return fail('too-many');
     if (this.seen.size >= this.capacity) return fail('busy');
-    this.remember(ev.id, Math.min(expiration - 1, createdAt + this.maxAgeSec));
+    if (pending) return { ok: true, pubkey, event: ev };
+    this.remember(ev.id, pubkey, Math.min(expiration - 1, createdAt + this.maxAgeSec));
     return { ok: true, pubkey, event: ev };
   }
 
-  private remember(id: string, until: number): void {
-    this.seen.set(id, until);
+  private usedUp(pubkey: NostrPubkey): boolean {
+    return (this.seenOf.get(pubkey) ?? 0) >= this.capacityPerPubkey;
+  }
+
+  private remember(id: string, pubkey: NostrPubkey, until: number): void {
+    this.seen.set(id, pubkey);
+    this.seenOf.set(pubkey, (this.seenOf.get(pubkey) ?? 0) + 1);
     const b = Math.floor(until / BUCKET_SEC);
     const bucket = this.buckets.get(b);
     if (bucket === undefined) this.buckets.set(b, [id]);
@@ -265,8 +292,17 @@ export class BlossomAuthImpl implements BlossomAuth {
     const horizon = now - SWEEP_MARGIN_SEC;
     for (const [b, ids] of this.buckets) {
       if ((b + 1) * BUCKET_SEC > horizon) continue;
-      for (const id of ids) this.seen.delete(id);
+      for (const id of ids) this.forget(id);
       this.buckets.delete(b);
     }
+  }
+
+  private forget(id: string): void {
+    const pubkey = this.seen.get(id);
+    if (pubkey === undefined) return;
+    this.seen.delete(id);
+    const left = (this.seenOf.get(pubkey) ?? 1) - 1;
+    if (left > 0) this.seenOf.set(pubkey, left);
+    else this.seenOf.delete(pubkey);
   }
 }

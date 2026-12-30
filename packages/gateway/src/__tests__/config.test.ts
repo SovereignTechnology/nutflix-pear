@@ -200,6 +200,18 @@ describe('validateConfig', () => {
     expect(Number.isInteger(price(3, 1))).toBe(true);
   });
 
+  it('refuses a price that is no longer exact with the markup on it', () => {
+    const r = validateConfig({
+      ...MINIMAL,
+      policy: { ...MINIMAL.policy, satsPerBlock: 1e12 },
+      markupPercent: 1e12,
+    });
+    expect(r).toEqual({
+      ok: false,
+      errors: ['$.markupPercent: the price with the markup is too large'],
+    });
+  });
+
   it('gatewayPolicy carries the marked-up price; everything else is the base policy', () => {
     const r = validateConfig({ ...MINIMAL, markupPercent: 50 });
     if (!r.ok) throw new Error('config');

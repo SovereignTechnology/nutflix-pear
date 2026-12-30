@@ -17,7 +17,14 @@
  * The seeder never calls `protocol.cut()`: the session owns the ban+destroy so the ban
  * list and the swarm `PeerInfo` are always updated together.
  */
-import type { AckMessage, BlockRange, CoreKeyHex, PayProtocol, PricePolicy } from '@sovit/core';
+import type {
+  AckMessage,
+  BlockRange,
+  CoreKeyHex,
+  PayProtocol,
+  PricePolicy,
+  VerifyResult,
+} from '@sovit/core';
 
 import type { Logger } from '../log/logger.js';
 import type { PeerSession } from '../net/peer-session.js';
@@ -41,6 +48,8 @@ export interface PayBridgeOptions {
    * safe count (the codec would refuse the frame).
    */
   readonly outstanding?: (core: CoreKeyHex) => number;
+  /** Called for every `PAY` as soon as its check has begun. */
+  readonly onVerify?: (verdict: Promise<VerifyResult>) => void;
   /**
    * Runs once the channel opened and the pubkey bound (not after a refused bind). Fails closed: if
    * it throws, the session is cut (`local`, no ban) in the same tick — for the seeder's `OWED`
@@ -71,8 +80,13 @@ export function attachPayBridge(opts: PayBridgeOptions): () => void {
     protocol.on('pay', (msg) => {
       void (async () => {
         const core = msg.range.core;
-        const r = await session.verifyPay(msg, opts.policy(core, msg.range));
-        if (session.closed) return;
+        const verdict = session.verifyPay(msg, opts.policy(core, msg.range));
+        opts.onVerify?.(verdict);
+        const r = await verdict;
+        if (session.closed) {
+          if (session.engineBanned) session.cut('banned');
+          return;
+        }
         const at = { core, fromBlock: msg.range.fromBlock, toBlock: msg.range.toBlock };
         const ack: Omit<AckMessage, 'type'> = r.ok
           ? { ...at, ok: true }

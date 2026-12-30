@@ -208,6 +208,38 @@ describe('BlossomAuth — replay keyed on the event id', () => {
     expect(await auth.verify(req(header(second)))).toMatchObject({ ok: false, reason: 'replayed' });
   });
 
+  it('one key fills only its own share of the memory: 429 for it, room for the others', async () => {
+    const greedy = generateSecretKey();
+    const other = generateSecretKey();
+    const auth = new BlossomAuthImpl({ capacity: 10, capacityPerPubkey: 2 });
+    for (let i = 0; i < 2; i++)
+      expect(await auth.verify(req(signed(greedy, { content: `u${i}` })))).toMatchObject({
+        ok: true,
+      });
+    expect(await auth.verify(req(signed(greedy, { content: 'u2' })))).toEqual({
+      ok: false,
+      status: 429,
+      reason: 'too-many',
+    });
+    expect(await auth.verify(req(signed(other)))).toMatchObject({ ok: true });
+    // Nothing was forgotten to make room, and the share is free again once its tokens are.
+    expect(await auth.verify(req(signed(greedy, { content: 'u0' })))).toMatchObject({
+      ok: false,
+      reason: 'replayed',
+    });
+    const later = NOW + 600 + 400;
+    const fresh = signed(greedy, {
+      created_at: later - 5,
+      tags: [
+        ['t', 'upload'],
+        ['x', BLOB],
+        ['expiration', String(later + 600)],
+      ],
+    });
+    expect(await auth.verify(req(fresh, 'upload', BLOB, later))).toMatchObject({ ok: true });
+    expect(auth.remembered()).toBe(1);
+  });
+
   it('memory is bounded: full of live tokens → 503 busy (never an eviction); expired tokens are swept', async () => {
     const sk = generateSecretKey();
     const auth = new BlossomAuthImpl({ capacity: 3 });
