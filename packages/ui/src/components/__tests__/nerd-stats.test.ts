@@ -135,6 +135,24 @@ describe('stats for nerds: the model', () => {
     );
   });
 
+  it('v23: start-up files from peers have a row, and count in the share from peers', () => {
+    const row = (
+      startFiles: { files: number; bytes: number } | undefined,
+    ): Record<string, string> =>
+      Object.fromEntries(
+        statRows(startFiles === undefined ? STATS : { ...STATS, startFiles }, null),
+      );
+    expect(row(undefined)['Start-up files']).toBeUndefined();
+    expect(row({ files: 0, bytes: 0 })).toMatchObject({
+      'Start-up files': 'none from peers',
+      'From peers': '75% (3.00 KiB of 4.00 KiB)',
+    });
+    expect(row({ files: 5, bytes: 4096 })).toMatchObject({
+      'Start-up files': '5 from peers (4.00 KiB)',
+      'From peers': '88% (7.00 KiB of 8.00 KiB)',
+    });
+  });
+
   it('sources and the paid seeders, as text', () => {
     const rows = sourceRows(STATS.sources);
     expect(rows.map((r) => [r.source, r.id, r.via, r.down, r.up, r.files, r.connected])).toEqual([
@@ -273,7 +291,7 @@ describe('stats for nerds: the No HTTPS switch (v20)', () => {
     const on = mounted.get('[data-testid="nerd-peers-only"]') as HTMLInputElement;
     expect(on.checked).toBe(true);
     expect(mounted.get('.nf-nerd__live [data-testid="nerd-https-off"]').textContent).toContain(
-      'HTTPS is off: the video comes from peers only',
+      'HTTPS is off: the whole video comes from peers only',
     );
     click(on);
     expect(asked).toEqual([true, false]);

@@ -697,6 +697,8 @@ export const isNfxPlayStats: Guard<NfxPlayStats> = obj<
       { source: oneOf(['peers-then-https', 'peers-only', 'https-first'] as const) },
       { rescues: isCount, webrtc: oneOf(['ok', 'blocked'] as const) },
     ),
+    // Contracts v23: start-up files from peers. This app's worker reports none either.
+    startFiles: obj({ files: isCount, bytes: isCount }),
   },
 );
 
