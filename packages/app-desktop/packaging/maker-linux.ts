@@ -143,14 +143,17 @@ export const RPMBUILD_DEFINES: readonly string[] = Object.freeze([
 /**
  * electron-installer-redhat's Electron dependencies with the two names openSUSE lacks given an
  * alternative (rpm boolean dependencies, as upstream writes the others): `gtk3` is openSUSE's
- * `libgtk-3-0` and `libsecret` its `libsecret-1-0`.
+ * `libgtk-3-0` and `libsecret` its `libsecret-1-0`. Added: the ALSA library. Electron does not
+ * start without it and upstream leaves it out; other packages bring it on Fedora, and nothing
+ * does on a small openSUSE. It is asked for by the file, as rpm itself does it: that name is the
+ * same on both, and a 32-bit copy does not have the `(64bit)`.
  */
 export function rpmRequires(requires: readonly string[]): string[] {
   const alt: Readonly<Record<string, string>> = {
     gtk3: '(gtk3 or libgtk-3-0)',
     libsecret: '(libsecret or libsecret-1-0)',
   };
-  return requires.map((r) => alt[r] ?? r);
+  return [...requires.map((r) => alt[r] ?? r), 'libasound.so.2()(64bit)'];
 }
 
 /** A spec field value: one line, no macro expansion. */
