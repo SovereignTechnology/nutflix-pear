@@ -259,6 +259,21 @@ describe('keepRendition', () => {
       await keepRendition(input(store, p, { fetch: () => Promise.resolve(new Uint8Array(3)) })),
     ).toMatchObject({ ok: false, state: 'failed', error: 'mismatch' });
   });
+
+  it('fails on a playlist that names an address, without a second fetch of it', async () => {
+    const store = await openStore(await dir());
+    const text = '#EXTM3U\nhttps://tracker.example/v.m3u8\n';
+    const p = pkg('job-outside', 2, undefined, [['second.m3u8', 'playlist-master', text]]);
+    // The play already has the files (`held`): the refusal is of what they say, not of a copy.
+    const fetch = vi.fn((f: NfxStoredFile) => Promise.resolve(p.files.get(f.sha256)!));
+    const held = (s: string) => Promise.resolve(p.files.get(s) ?? null);
+    expect(await keepRendition(input(store, p, { fetch, held }))).toMatchObject({
+      ok: false,
+      state: 'failed',
+      error: 'invalid',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('KeepBudget', () => {

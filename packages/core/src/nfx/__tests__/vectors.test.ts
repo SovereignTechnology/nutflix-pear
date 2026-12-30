@@ -1,6 +1,6 @@
 /**
- * Every NFX test vector this package implements (docs/vendor/nfx-test-vectors, nfx commit
- * 2119bea), mirroring nfx-proto's `tests/vectors.rs` case by case. Signed events are
+ * Every NFX test vector this package implements (docs/vendor/nfx-test-vectors, nfx commits
+ * f9f8067 and 2119bea), mirroring nfx-proto's `tests/vectors.rs` case by case. Signed events are
  * reproduced up to their id: nfx-proto re-signs with a zero BIP-340 `aux_rand`, which no
  * signer here exposes, so a rebuilt event's id is compared and the vector's signature verified.
  */
@@ -29,6 +29,7 @@ import {
   beaconServes,
   beaconTags,
   canonicalize,
+  checkFile,
   checkPlaylist,
   decodeFilesMessage,
   decodePayMessage,
@@ -504,6 +505,7 @@ describe('NFX-05 hash lists and playlists', () => {
     hashlist: { video: string; files: WireFile[]; renditions: WireRendition[] };
     fabricated: Record<string, string>;
     playlists: Record<string, string>;
+    valid_playlists: { name: string; playlist: string }[];
   };
   // The vector's structure, as nfx-proto's serde reads it (`serde_json::from_value`).
   const list: HashList = {
@@ -550,7 +552,10 @@ describe('NFX-05 hash lists and playlists', () => {
       const entry = list.files.find((f) => f.name === name)!;
       expect(verifyFile(entry.sha256, bytes).ok, name).toBe(true);
       expect(checkPlaylist(list, bytes).ok, name).toBe(true);
+      expect(checkFile(list, entry.role, bytes).ok, name).toBe(true);
     }
+    for (const c of v.valid_playlists)
+      expect(checkPlaylist(list, new TextEncoder().encode(c.playlist)).ok, c.name).toBe(true);
     // A playlist's content name identifies its rendition (NFX-10 §2 stream mapping).
     for (const r of list.renditions) {
       const playlist = list.files.find((f) => f.name === r.playlist)!;
@@ -563,10 +568,11 @@ describe('NFX-05 hash lists and playlists', () => {
     expect(resolveContentName(list, 'seg/0001.m4s')).toBeUndefined();
   });
 
-  it('rejects every invalid hash list and playlist', () => {
+  it('rejects every invalid hash list, playlist and file', () => {
     const invalid = load('hashlist-invalid.json') as {
       hashlists: { name: string; bytes_b64: string; root: string; video: string; segs: number }[];
       playlists: { name: string; playlist: string }[];
+      files: { name: string; role: Role; bytes_b64: string }[];
     };
     for (const c of invalid.hashlists) {
       const bytes = new Uint8Array(Buffer.from(c.bytes_b64, 'base64'));
@@ -575,6 +581,10 @@ describe('NFX-05 hash lists and playlists', () => {
     }
     for (const c of invalid.playlists) {
       expect(checkPlaylist(list, new TextEncoder().encode(c.playlist)).ok, c.name).toBe(false);
+    }
+    for (const c of invalid.files) {
+      const bytes = new Uint8Array(Buffer.from(c.bytes_b64, 'base64'));
+      expect(checkFile(list, c.role, bytes).ok, c.name).toBe(false);
     }
   });
 });

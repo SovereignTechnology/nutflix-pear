@@ -1,5 +1,6 @@
-# sha256 of each vendored NFX test vector: nfx commit 2119bea77083e730146fc0cae076c8b6ff976c03
-# (SovereignTechnology/nutflix main, the merge of PR #129; spec/test-vectors/). packages/core/src/nfx/__tests__ checks it.
+# sha256 of each vendored NFX test vector (SovereignTechnology/nutflix main, spec/test-vectors/): the two hash-list files from nfx
+# commit f9f80675d3d80d2d21e042900552ea0b0d3588ec (the merge of PR #187), the others from
+# 2119bea77083e730146fc0cae076c8b6ff976c03 (the merge of PR #129). packages/core/src/nfx/__tests__ checks it.
 82f1b593cb71f41e0e7ab499a426017bee3b437da118fdf81565ad5161bc9f5c  beacon-hyperdht.json
 828e8b298ab9180dfc660156749122c760eab545f3c4c3e9e3cc172fef552761  beacon-invalid.json
 2f291515e7e82c185b84bb5b5568f3add8cf6672cfbde3e3d2c0d52540e67678  beacon.json
@@ -8,8 +9,8 @@
 6870cfd2ceef74c8776f3d4959e79d876cb425b8cc952b38a6756cf13eee49c6  deletion.json
 6a43f7b7ddd85dcf459b1975fe26b8a3be36e0e90a52134be7abc249065a4114  derived.json
 0ef62a4cf4800f0889616b0b9deffea1326d689389f1475910beabf081d1b4c6  files1.json
-3dadcab17a656d5322d032dbf2d588e6056a1fa73f0a714e96f1f489d4c87cb8  hashlist-invalid.json
-4a0292939ebe45902ce975827683dbf1576791a5b2af143ed52cefc8379a5101  hashlist.json
+8e1674732c3d5d9a83cf37e2f189c0f88d3ede3656834ecf8516df343b664e34  hashlist-invalid.json
+8eec2e44a762cf019bf8c573ae5f9f7fbd106947b72e548ea38b02dbf44549e4  hashlist.json
 467619ca9484e9a8b71696f5a466a0be045d106671d7e2bf7b1a32c4ea23e419  manifest-invalid.json
 6c3feb6f9aadee40d619965262ddccf2f3b09ac9b5e41cf525eebcb1c1543c95  manifest.json
 4328986b13ba9a21b40bd8961b2e95fa45ba2f3449d387172e98e171241307c7  manifest-open.json

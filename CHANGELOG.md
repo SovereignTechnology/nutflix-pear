@@ -127,6 +127,10 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   fetched ahead. One that gave false lengths was downloaded whole at once.
 - **Pictures and sources named by others come from the public internet only, over IPv6 too.** Some
   addresses that only private networks use counted as public.
+- **A free video whose playlist names another server is neither kept nor seeded** (NFX-05 §3.1).
+  Some players would have followed such an address, and its server would have learned who watches.
+  This app's player never did. A video made with a tool other than Nutflix's may be refused too, for
+  example when its playlist has a web address in a comment.
 
 ### CI
 

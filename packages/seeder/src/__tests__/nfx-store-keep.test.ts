@@ -270,6 +270,30 @@ describe('NfxStore kept videos', () => {
     expect(await store.completeKeep(p.video, fillId)).toMatchObject({ ok: true, state: 'filling' });
   });
 
+  it('refuses a playlist that names an address, before a restart and after it', async () => {
+    const outside = '#EXTM3U\nhttps://tracker.example/v.m3u8\n';
+    const p = pkg('outside', 2, undefined, [
+      ['second.m3u8', 'playlist-master', outside],
+      ['thumb.jpg', 'thumb', `${outside}# as a thumbnail\n`],
+    ]);
+    const hostile = [...p.files].filter(([, b]) => new TextDecoder().decode(b).includes(outside));
+    expect(hostile).toHaveLength(2);
+    const first = await open();
+    const refuse = async (store: NfxStore): Promise<void> => {
+      const { fillId } = await startFill(store, p);
+      for (const [s, bytes] of hostile) {
+        const r = await store.putKeptFile(p.video, fillId, s, bytes);
+        expect(r).toMatchObject({ ok: false, error: 'invalid' });
+        expect(!r.ok && r.message).not.toContain('tracker');
+        expect(await onDisk(first.dir)).not.toContain(s);
+      }
+      expect(await store.completeKeep(p.video, fillId)).toMatchObject({ state: 'filling' });
+    };
+    await refuse(first.store);
+    // The next start reads the list again (`beginKeep`), and its files are checked against it.
+    await refuse((await open(undefined, first.dir)).store);
+  });
+
   it('resumes a filling rendition after a restart and leaves nothing on disk that no record names', async () => {
     const { store, dir } = await open();
     const p = pkg('d', 3);

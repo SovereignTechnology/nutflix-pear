@@ -11,9 +11,11 @@
  *   videos.json               per video: its hash list root, `segs`, and the files it lists
  *
  * - Nothing is stored unverified: a video's hash list (at most 16 MiB) is checked against its
- *   `root` first (`nfx.verifyHashList`), and each file's size and sha256 against the hash
- *   list's entry, in memory, before it is written. The file list comes from the verified hash
- *   list, never from the caller, and buffers are copied before they are checked.
+ *   `root` first (`nfx.verifyHashList`), and each file's size, sha256 and kind against the hash
+ *   list's entry (`nfx.checkFile`), in memory, before it is written. The file list comes from the
+ *   verified hash list, never from the caller, and buffers are copied before they are checked.
+ *   A file that another video brought is not read again: whatever list a playlist was checked
+ *   against, it names nothing but content names.
  * - One size per sha256: a list that gives one hash two sizes, or a size other than the one a
  *   stored file has, is refused, so a record never disagrees with the bytes it names (one that
  *   did would skew the cap and, at the next load, drop every video sharing the file).
@@ -191,7 +193,10 @@ export interface NfxPutVideo {
 }
 
 export type NfxPutError =
-  /** The hash list does not verify against `root`, `video` and `segs`. */
+  /**
+   * The hash list does not verify against `root`, `video` and `segs`, or a file it lists is not
+   * what its role asks for (NFX-05 §4).
+   */
   | 'invalid'
   /** A file's bytes are not the size or sha256 its hash-list entry says. */
   | 'mismatch'
@@ -412,6 +417,19 @@ function canonicalAddress(text: string): boolean {
   return parsed.ok && parsed.value.toString() === text;
 }
 
+/** A rendition being fetched: its identity, and what the verified hash list says of its files. */
+interface Fill {
+  readonly id: symbol;
+  readonly list: nfx.HashList;
+  readonly roles: ReadonlyMap<string, nfx.Role>;
+}
+
+const NO_FILL = {
+  ok: false,
+  error: 'unknown',
+  message: 'the fill is no longer active',
+} as const;
+
 export class NfxStore {
   private readonly records = new Map<string, NfxVideoRecord>();
   /** Kept videos (NFX-18), by address. */
@@ -431,7 +449,8 @@ export class NfxStore {
   private keptDirty = false;
   private keptGeneration = 0;
   private keptWritable = true;
-  private readonly fillIds = new WeakMap<NonNullable<NfxKeptRecord['filling']>, symbol>();
+  /** The fills begun in this run (`beginKeep`), by their record's `filling`. */
+  private readonly fills = new WeakMap<NonNullable<NfxKeptRecord['filling']>, Fill>();
   private readonly neededOf = new WeakMap<NfxKeptRecord, ReadonlyMap<string, NfxStoredFile>>();
   private readonly keepCleanup = new Set<string>();
   /**
@@ -933,7 +952,7 @@ export class NfxStore {
         // The state of the rendition asked for, not of another one filling meanwhile.
         return Object.hasOwn(known.held, input.rendition)
           ? { ok: true, state: 'held', missing: [] }
-          : this.fillingResult(record);
+          : this.fillingResult(record, list);
       }
       if (known.filling !== null)
         return fail('busy', `rendition ${known.filling.rendition} is being fetched`);
@@ -1017,7 +1036,7 @@ export class NfxStore {
         // left missing
       }
     }
-    return this.fillingResult(record);
+    return this.fillingResult(record, list);
   }
 
   private async putKept(
@@ -1031,8 +1050,9 @@ export class NfxStore {
   > {
     this.assertLoaded();
     const r = this.kept.get(video.toString());
-    if (r === undefined || r.filling === null || this.fillIdentity(r.filling) !== fillId)
-      return { ok: false, error: 'unknown', message: 'the fill is no longer active' };
+    if (r === undefined || r.filling === null) return NO_FILL;
+    const fill = this.fills.get(r.filling);
+    if (fill?.id !== fillId) return NO_FILL;
     const want = this.needed(r).get(sha);
     if (!SHA.test(sha) || want === undefined)
       return { ok: false, error: 'unwanted', message: 'not a file this rendition needs' };
@@ -1040,6 +1060,10 @@ export class NfxStore {
       const copy = new Uint8Array(bytes);
       if (copy.byteLength !== want.size || this.sha256(copy) !== sha)
         return { ok: false, error: 'mismatch', message: 'not the listed bytes' };
+      const role = fill.roles.get(sha); // none: the hash list itself
+      const checked = role === undefined ? undefined : nfx.checkFile(fill.list, role, copy);
+      if (checked?.ok === false)
+        return { ok: false, error: 'invalid', message: checked.error.reason };
       try {
         await this.writeVerified(sha, copy);
       } catch {
@@ -1054,8 +1078,8 @@ export class NfxStore {
     this.assertLoaded();
     const key = video.toString();
     const r = this.kept.get(key);
-    if (r === undefined || r.filling === null || this.fillIdentity(r.filling) !== fillId)
-      return { ok: false, error: 'unknown', message: 'the fill is no longer active' };
+    if (r === undefined || r.filling === null || this.fills.get(r.filling)?.id !== fillId)
+      return NO_FILL;
     const missing = this.missingOf(r);
     if (missing.length > 0) return { ok: true, state: 'filling', missing, fillId };
     const record: NfxKeptRecord = {
@@ -1094,23 +1118,21 @@ export class NfxStore {
     await this.persistKept().catch(() => undefined);
   }
 
-  private fillingResult(r: NfxKeptRecord): NfxKeepResult {
+  /** The state of `r`, whose rendition is being fetched as the verified `list` has it. */
+  private fillingResult(r: NfxKeptRecord, list: nfx.HashList): NfxKeepResult {
     if (r.filling === null) throw new Error('NfxStore: expected a filling rendition');
+    let fill = this.fills.get(r.filling);
+    if (fill === undefined) {
+      const roles = new Map(list.files.map((f) => [f.sha256, f.role] as const));
+      fill = { id: Symbol(), list, roles };
+      this.fills.set(r.filling, fill);
+    }
     return {
       ok: true,
       state: 'filling',
       missing: this.missingOf(r),
-      fillId: this.fillIdentity(r.filling),
+      fillId: fill.id,
     };
-  }
-
-  private fillIdentity(filling: NonNullable<NfxKeptRecord['filling']>): symbol {
-    let fillId = this.fillIds.get(filling);
-    if (fillId === undefined) {
-      fillId = Symbol();
-      this.fillIds.set(filling, fillId);
-    }
-    return fillId;
   }
 
   private setKept(r: NfxKeptRecord): void {
@@ -1228,6 +1250,12 @@ export class NfxStore {
       if (bytes.byteLength !== size || this.sha256(bytes) !== sha) {
         await undo();
         return fail('mismatch', `${entry?.name ?? 'the hash list'} is not the listed bytes`);
+      }
+      const checked =
+        entry === undefined ? undefined : nfx.checkFile(verified.value, entry.role, bytes);
+      if (checked?.ok === false) {
+        await undo();
+        return fail('invalid', `${entry?.name ?? ''}: ${checked.error.reason}`);
       }
       written.push(sha);
       try {
