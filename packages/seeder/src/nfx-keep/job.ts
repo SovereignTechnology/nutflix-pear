@@ -33,7 +33,10 @@ export type KeepFetch = (file: NfxStoredFile, signal: KeepSignal) => Promise<Uin
 export interface KeepProgress {
   readonly video: string;
   readonly rendition: string;
-  /** Files on disk of those the rendition needs (meta files included). */
+  /**
+   * Files on disk of those the rendition needs (meta files included). One that arrives from
+   * elsewhere is counted when its turn comes.
+   */
   readonly done: number;
   readonly total: number;
   /** Bytes fetched from the network by this job so far (not those already held). */
@@ -95,17 +98,24 @@ export async function keepRendition(input: KeepJobInput): Promise<KeepJobResult>
 
   // What the rendition needs in all, for progress: what is missing plus what is already here.
   const total = countNeeded(store, video);
+  const missing = store.keepMissing(video);
+  // Counted here: the store would go through every file to say it, after each one.
+  let done = total - missing.length;
   const report = (): void => {
     input.onProgress?.({
       video: video.toString(),
       rendition: input.rendition,
-      done: total - store.keepMissing(video).length,
+      done,
       total,
       fetchedBytes,
     });
   };
+  const next = (): void => {
+    done += 1;
+    report();
+  };
   report();
-  for (const file of store.keepMissing(video)) {
+  for (const file of missing) {
     if (aborted()) return stopped('aborted');
     if (file.size > input.maxFileBytes)
       return failed('too-large', 'a file of this rendition is too large to keep');
@@ -114,14 +124,17 @@ export async function keepRendition(input: KeepJobInput): Promise<KeepJobResult>
     if (held !== null) {
       const put = await store.putKeptFile(video, begun.fillId, file.sha256, held);
       if (put.ok) {
-        report();
+        next();
         continue;
       }
       if (put.error !== 'mismatch') return failed(put.error, put.message);
     }
     if (aborted()) return stopped('aborted');
     // Arrived meanwhile from elsewhere (a play's spool at its close): nothing to pay or fetch.
-    if (!store.keepMissing(video).some((f) => f.sha256 === file.sha256)) continue;
+    if (!store.keepMisses(video, file.sha256)) {
+      next();
+      continue;
+    }
     try {
       if (input.spend !== undefined && !(await input.spend(file.size))) {
         return stopped(aborted() ? 'aborted' : 'budget');
@@ -141,12 +154,12 @@ export async function keepRendition(input: KeepJobInput): Promise<KeepJobResult>
     fetchedBytes += bytes.byteLength;
     const put = await store.putKeptFile(video, begun.fillId, file.sha256, bytes);
     if (!put.ok) return failed(put.error, put.message);
-    report();
+    next();
   }
   if (aborted()) return stopped('aborted');
-  const done = await store.completeKeep(video, begun.fillId);
-  if (!done.ok) return failed(done.error, done.message);
-  if (done.state !== 'held') return failed('fetch', 'files went missing while keeping');
+  const ended = await store.completeKeep(video, begun.fillId);
+  if (!ended.ok) return failed(ended.error, ended.message);
+  if (ended.state !== 'held') return failed('fetch', 'files went missing while keeping');
   return { ok: true, state: 'held', fetchedBytes };
 }
 

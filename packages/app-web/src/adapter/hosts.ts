@@ -93,13 +93,10 @@ function v6Blocked(g: readonly number[]): boolean {
     return embeddedV4(g6, h);
   if (a === 0x64 && b === 0xff9b && c === 1) return true;
   if (a === 0x2002) return embeddedV4(b, c);
-  if (a === 0x100 && b === 0 && c === 0 && d === 0) return true;
+  if ((a & 0xe000) !== 0x2000) return true;
   if (a === 0x2001 && b === 0x0db8) return true;
+  if (a === 0x3fff && b < 0x1000) return true;
   if (a === 0x2001 && b < 0x200) return true;
-  if ((a & 0xfe00) === 0xfc00) return true;
-  if ((a & 0xffc0) === 0xfe80) return true;
-  if ((a & 0xffc0) === 0xfec0) return true;
-  if ((a & 0xff00) === 0xff00) return true;
   return false;
 }
 
