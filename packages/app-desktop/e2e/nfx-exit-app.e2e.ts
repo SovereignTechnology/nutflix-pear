@@ -25,8 +25,11 @@
  * Asserts: Play — free → the `<video>` plays past 3 s with no error and a picture, main's media
  * proxy answered with bytes and holds one link; switching quality opens the other rendition, which
  * plays too, still one link. Stats for nerds names nfxd's iroh node, with its route only behind
- * the switch (`checkNerdStats`). On failure the window is screenshotted and every process's log kept
- * in `NUTFLIX_EXIT_LOGS` (the workflow uploads it).
+ * the switch (`checkNerdStats`). What watching shares (ADR 0027): the page says so once, and the
+ * switch in Settings is on until it is switched off. Nothing is kept in this run: the viewer's
+ * history is a list on a relay that answers, which this network has not. What the setting does to
+ * a kept video is `src/worker/__tests__/nfx-keep-serve.integration.test.ts`. On failure the window
+ * is screenshotted and every process's log kept in `NUTFLIX_EXIT_LOGS` (the workflow uploads it).
  */
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
@@ -40,6 +43,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -486,6 +490,20 @@ void describe(
       });
     });
 
+    void it('says once, under the video, what watching it shares', async () => {
+      const { page } = the();
+      await evidence('notice', async () => {
+        const notice = page.locator('.nf-nfxwatch__notice');
+        await notice.waitFor({ timeout: 10_000 });
+        assert.match(
+          await notice.innerText(),
+          /stays on this device, which then seeds it to other viewers\. They see your IP address/,
+        );
+        await notice.getByRole('button', { name: 'Got it' }).click();
+        await notice.waitFor({ state: 'detached', timeout: 5_000 });
+      });
+    });
+
     void it('Play — free: the real Bare worker fetches over iroh and the video plays', async () => {
       const { app, page } = the();
       await evidence('play', async () => {
@@ -541,6 +559,40 @@ void describe(
         const end = Date.now() + 15_000;
         while ((await mediaLinks(app)) !== 1 && Date.now() < end) await sleep(250);
         assert.equal(await mediaLinks(app), 1);
+      });
+    });
+
+    void it('the switch in Settings turns the sharing off, and it stays off', async () => {
+      const { page } = the();
+      const goTo = (screen: string): Promise<void> =>
+        page
+          .getByRole('navigation', { name: 'Main' })
+          .getByRole('button', { name: screen, exact: true })
+          .click();
+      const seed = page.getByRole('switch', { name: 'Seed free videos' });
+      /** `Settings.nfx.seed` as the app saved it. */
+      const saved = (): unknown =>
+        (
+          JSON.parse(readFileSync(join(work, 'user-data', 'settings.json'), 'utf8')) as {
+            settings: { nfx?: { seed?: unknown } };
+          }
+        ).settings.nfx?.seed;
+      await evidence('seeding', async () => {
+        await goTo('Settings');
+        await seed.waitFor({ timeout: 10_000 });
+        assert.equal(await seed.isChecked(), true, 'on until the user switches it off');
+
+        await seed.click();
+
+        const end = Date.now() + 10_000;
+        while (saved() !== false && Date.now() < end) await sleep(100);
+        assert.equal(saved(), false);
+        // Another page and back: the switch shows what was saved.
+        await goTo('Library');
+        await seed.waitFor({ state: 'detached', timeout: 10_000 });
+        await goTo('Settings');
+        await seed.waitFor({ timeout: 10_000 });
+        assert.equal(await seed.isChecked(), false);
       });
     });
   },

@@ -324,13 +324,21 @@ describe('NfxMeshSignaler: two sessions meet (NFX-10 §6.6)', () => {
 });
 
 describe('NfxMeshSignaler against hand-made peers', () => {
+  /**
+   * One signaler at play. Its key is in the middle half of them all: `peer` draws keys until one
+   * lies above or below it, and for a very low or high one that can take minutes.
+   */
   async function one(): Promise<{ w: World; s: NfxMeshSignaler; rtc: FakeRtc; me: string }> {
-    const w = world();
-    const { s, rtc } = signalerIn(w, 'me');
-    s.play('sid', SWARM);
-    s.start();
-    await settle();
-    return { w, s, rtc, me: s.keyIn(SWARM)! };
+    for (;;) {
+      const w = world();
+      const { s, rtc } = signalerIn(w, 'me');
+      s.play('sid', SWARM);
+      s.start();
+      await settle();
+      const me = s.keyIn(SWARM)!;
+      if (/^[4-9ab]/.test(me)) return { w, s, rtc, me };
+      s.stop();
+    }
   }
 
   it('an unanswered offer fails after 15 s, is hung up, and backs off 30 s then 60 s', async () => {
