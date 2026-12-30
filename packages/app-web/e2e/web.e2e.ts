@@ -1347,12 +1347,13 @@ async function main(): Promise<void> {
     }
 
     // 9c. No HTTPS from the start: every file of the video comes from peers.
+    await offApp(page, site, [stock], [relay], { peersOnly: true });
+    // From here on: the play before this one may still have asked an origin until its page was gone.
     const overHttps: string[] = [];
     const roots = [lead.root, held.root];
     context.on('request', (r) => {
       if (roots.some((x) => r.url().includes(x))) overHttps.push(r.url());
     });
-    await offApp(page, site, [stock], [relay], { peersOnly: true });
     await page.goto(`${site}/#/`);
     await go(page, `#/watch/${addr(lead)}`);
     await page.locator('.nf-nfxwatch__start button').click({ timeout: 60_000 });

@@ -23,9 +23,11 @@ The desktop app's interface in a browser, working like a Nostr client, for free 
   `nfxd` before its 0.2.0), signalled over ordinary
   Nostr relays (NFX-10 §6, pear #89; no tracker), with SovTech's own STUN server and two public ones
   (Cloudflare's and Google's) for when ours is unreachable.
-  The hash list, playlists and init segments come from peers too, those of nutflixd 0.2.0 and other
-  viewers of this page; HTTPS brings a file only when no peer sends it in time. With "No HTTPS" on
-  (stats for nerds) nothing of a video is asked for over HTTPS, and a play waits for a peer.
+  The player asks peers first for the hash list, playlists and init segments too; nutflixd 0.2.0 and
+  later send them, other viewers of this page send segments only. HTTPS brings the player a file only
+  when no peer sends it in time. When seeders hold different renditions, the page itself first reads
+  the hash list over HTTPS, to order them. With "No HTTPS" on (stats for nerds) nothing of a video is
+  asked for over HTTPS, and a play waits for a peer.
 - **Checked in WebAssembly.** The manifest's signature, the hash list against the manifest, and
   every segment against the hash list, whichever peer or origin sent it.
 - **Signed out.** No key, no wallet and no payment. NIP-07 sign-in comes after the first version.

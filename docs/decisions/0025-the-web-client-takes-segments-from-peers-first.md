@@ -68,15 +68,18 @@ covers the whole video. See [Amendment](#amendment-2026-12-29-start-up-files-fro
 
 nutflix #142 (its decision record 0112, released in nutflix 0.2.0) carries the hash list, playlists
 and init segments over WebRTC, on a file channel beside the segments (NFX-10 §6.10), and lets a page
-find a video's peers from its signed manifest alone. nutflixd 0.2.0 and browsers running that library
-serve them. With the library pinned since this amendment:
+find a video's peers from its signed manifest alone. nutflixd 0.2.0 and later serve them; browsers
+running that library ask for them and send segments only. With the library pinned since this
+amendment:
 
-1. **Peers first covers every file.** Under `peers-then-https` a start-up file is asked of peers
-   first too, and of an origin only once peers have had 4 s for it.
+1. **Peers first covers every file the player asks for.** Under `peers-then-https` a start-up file is
+   asked of peers first too, and of an origin only once peers have had 4 s for it. One request is not
+   the player's: when seeders hold different renditions, this client reads the hash list from an
+   origin before it starts the player, to order them (pear #97).
 2. **"No HTTPS" means none for the video.** On, nothing of a video is asked for over HTTPS: no
-   start-up file, no question of what an origin holds, and, on this client's side, no hash list read
-   to order the renditions seeders hold (pear #97), so the player offers those its peers say they
-   hold. The panel's text says so. Pictures and the page itself still come over HTTPS.
+   start-up file, no question of what an origin holds, and not the hash list this client reads to
+   order renditions, so the player offers those its peers say they hold. The panel's text says so.
+   Pictures and the page itself still come over HTTPS.
 3. **A play that starts with HTTPS off waits for peers for as long as it takes.** After 4 s the page
    says "Waiting for peers…". Turning HTTPS back on meanwhile starts the player again with it, on the
    same element; the player that was waiting is ended. Such a play has no numbers yet, so it says
