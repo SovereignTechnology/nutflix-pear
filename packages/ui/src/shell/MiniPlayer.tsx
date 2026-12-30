@@ -7,7 +7,8 @@
  *     another session resuming), and an element pause from outside (media keys, PiP) pauses the
  *     session — paused = not paying;
  *   - an element that cannot play on pauses the session too and says so; Play loads it anew;
- *   - Play → `coordinator.resumeMini()` (every other session pauses first);
+ *   - Play, the bar's or a media key's → `coordinator.resumeMini()` (every other session pauses
+ *     first);
  *   - Expand → navigate to the video; the router's intercept turns that into `resumeSession`;
  *   - Close → `coordinator.dismissMini()` closes the session.
  */
@@ -223,7 +224,7 @@ export function MiniPlayer({
               if (!pausedRef.current) session.pause();
             }}
             onPlay={() => {
-              if (pausedRef.current) coordinator.resumeMini();
+              if (pausedRef.current) play();
             }}
             onEnded={() => {
               session.pause();

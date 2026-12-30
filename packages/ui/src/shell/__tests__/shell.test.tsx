@@ -605,6 +605,28 @@ describe('a video that fails in the mini-player', () => {
     invariant(m);
   });
 
+  it('a media key loads it again too: it never pays for a video that stands still', async () => {
+    const m = await mount({ name: 'watch', videoId: V1 });
+    await playWatch(m);
+    await go(m, { name: 'home' });
+    const video = q(m, `${MINI} video`) as HTMLVideoElement;
+    const load = vi.spyOn(video, 'load').mockImplementation(() => undefined);
+    act(() => {
+      video.dispatchEvent(new Event('error'));
+    });
+    await flush();
+    expect(m.coordinator.snapshot().unpaused).toBe(0);
+    // The browser starts the element itself, and says so.
+    act(() => {
+      void video.play();
+    });
+    await flush();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(m.coordinator.snapshot().unpaused).toBe(1);
+    expect(q(m, MINI).textContent).not.toContain('Could not be played');
+    invariant(m);
+  });
+
   it('the next hand-off starts clean', async () => {
     const m = await mount({ name: 'watch', videoId: V1 });
     await playWatch(m);

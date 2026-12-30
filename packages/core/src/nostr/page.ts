@@ -27,7 +27,7 @@ export interface Batch {
   readonly more: boolean;
 }
 
-/** At most `size` events of `base`, newest first, from `from` on. */
+/** `size` new events of `base`, or a few more, newest first, from `from` on. */
 export async function readBatch(
   client: NostrClient,
   base: NostrFilter,
@@ -39,14 +39,12 @@ export async function readBatch(
   const limit = size + (from?.seen.length ?? 0);
   const { filter, keep } = applyTimeCursor({ ...base, limit }, from);
   const read = await client.query(filter, relays);
-  const fresh = read.filter(keep);
-  // Every relay sends its newest ones. Past the first `size` of them all, one relay's may be
-  // older than some that another did not send.
-  const events = fresh.slice(0, size);
-  // Ids that are gone from the relays by now leave room for others, so a read that is not full can
-  // hold more than `size` as well.
-  const more = fresh.length > size || read.length >= Math.min(limit, MAX_READ);
-  return { events, more };
+  // Every relay sends its newest ones, `sure` of them or all it has. Past the first `sure` of them
+  // all, one relay's may be older than some that another did not send.
+  const sure = Math.min(limit, MAX_READ);
+  // One at the cursor's own second passes over nothing: the next read is from that second again.
+  const events = read.filter((ev, i) => (i < sure || ev.created_at === from?.until) && keep(ev));
+  return { events, more: read.length >= sure };
 }
 
 /** `items` as a page that goes on at `at`: the last page when there is nothing after it. */
@@ -81,7 +79,8 @@ export async function timePage<T>(
     }
     if (items.length < limit && !more) return { items };
     at = advance(events.slice(0, used), at);
-    if (items.length === limit || reads === READS_PER_PAGE) return pageUpTo(items, at);
+    if (at === undefined || items.length === limit || reads === READS_PER_PAGE)
+      return pageUpTo(items, at);
     size = MAX_READ;
   }
 }

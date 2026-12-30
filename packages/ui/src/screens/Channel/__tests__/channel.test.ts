@@ -544,6 +544,12 @@ describe('Channel — a page without videos that is not the last', () => {
     await flush();
     expect(r.all('[role="alert"]')).toHaveLength(0);
     expect(r.get('[role="status"]').textContent).toContain('No videos in the latest uploads');
+    // Nobody is still asked for a profile: the header has the short key, and About is no skeleton.
+    expect(r.get('h1').textContent).not.toBe('Channel');
+    click(r.all('[role="tab"]')[3]!);
+    expect(r.get('[role="tabpanel"]').getAttribute('aria-busy')).not.toBe('true');
+    expect(r.get('[role="tabpanel"]').textContent).toContain('No description yet');
+    click(r.all('[role="tab"]')[0]!);
     click(button(r, 'Load older uploads')!);
     await flush();
     expect(cards(r)).toHaveLength(ORBITAL_LONG.length);

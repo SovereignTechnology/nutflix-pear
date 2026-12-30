@@ -21,7 +21,7 @@
  *   Studio    `tab`, `resolveFile` = identity (SE-1: the preload tokenises the File),
  *             `ffmpeg` + `onRecheckFfmpeg` from `desktop.ffmpeg`; kept mounted across tabs;
  *             no `onToast` — Studio raises no toasts (its notices are in-place state)
- *   Wallet    `intent` (extras)
+ *   Wallet    `intent` (extras), `onIntentDone` → out of the extras
  *   Settings  `onSettingsChange` → theme + hoverPreview, `onToast` → shell stack;
  *             `onChangeSigner` → `desktop.signer.connect` (ADR 0013: the kind only — the flow
  *             runs in main's trusted prompt window), when the host offers the signer flow;
@@ -358,6 +358,10 @@ export function Shell({
     },
     [router],
   );
+  // Done once per navigation: Unlock mounts the Wallet again, and going back to it does too.
+  const onWalletIntentDone = useCallback((): void => {
+    router.updateExtras({ walletIntent: undefined });
+  }, [router]);
 
   // ---- signer actions (ADR 0013) ------------------------------------------------------------
   const runFlow = useCallback(
@@ -486,7 +490,9 @@ export function Shell({
       );
       break;
     case 'wallet':
-      screen = <Wallet {...common} intent={extras.walletIntent} />;
+      screen = (
+        <Wallet {...common} intent={extras.walletIntent} onIntentDone={onWalletIntentDone} />
+      );
       break;
     case 'settings':
       screen = (

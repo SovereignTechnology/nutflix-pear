@@ -13,6 +13,8 @@ const video = (address: string, id: string, at: number): NfxVideo =>
   ({ id: address, eventId: id, event: { id, created_at: at } }) as unknown as NfxVideo;
 
 const hex = (c: string): string => c.repeat(64);
+/** As a cursor carries it. */
+const cut = (c: string): string => c.repeat(16);
 
 describe('mergePages', () => {
   it('an empty page with a cursor (a search scan that matched nothing) still bounds the merge', () => {
@@ -38,7 +40,7 @@ describe('mergePages', () => {
     expect(page.items).toEqual([]);
     const next = decodeTimeCursor(page.next);
     expect(next?.until).toBe(500);
-    expect([...(next?.seen ?? [])].sort()).toEqual([x, y].sort());
+    expect([...(next?.seen ?? [])].sort()).toEqual([cut('1'), cut('2')]);
   });
 
   it('a full page ends at its last video, skipping only what it accounts for at that second', () => {
@@ -51,7 +53,7 @@ describe('mergePages', () => {
     expect(page.items.map((v) => v.id)).toEqual(['a', 'b']);
     const next = decodeTimeCursor(page.next);
     expect(next?.until).toBe(400);
-    expect([...(next?.seen ?? [])].sort()).toEqual([hex('a'), hex('b')]);
+    expect([...(next?.seen ?? [])].sort()).toEqual([cut('a'), cut('b')]);
   });
 
   it('nothing more anywhere: no cursor', () => {

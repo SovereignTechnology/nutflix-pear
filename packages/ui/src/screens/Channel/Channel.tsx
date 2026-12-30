@@ -532,17 +532,19 @@ export function Channel({
 
   // ---- which profile the header shows ----------------------------------------------------
   // A pubkey with videos but no kind 0 is still a channel (plenty of Nostr keys never publish
-  // a profile): it renders under its short pubkey. "Not found" = no profile AND no videos.
+  // a profile): it renders under its short pubkey. "Not found" = no profile AND no videos, also
+  // not on an older page.
   const fallbackProfile = useMemo<Profile>(
     () => ({ pubkey, nip05Status: 'none', fetchedAt: 0 as UnixSeconds }),
     [pubkey],
   );
   const profileMissing = profileState.status === 'ready' && profileState.profile === null;
+  const hasUploads =
+    videos.status === 'ready' && (videos.items.length > 0 || videos.next !== undefined);
   const profile: Profile | null =
     profileState.status !== 'ready'
       ? null
-      : (profileState.profile ??
-        (videos.status === 'ready' && videos.items.length > 0 ? fallbackProfile : null));
+      : (profileState.profile ?? (hasUploads ? fallbackProfile : null));
   const name = profile ? (profile.displayName ?? profile.name ?? shortPubkey(pubkey)) : '';
   const about = profile?.about?.trim() ?? '';
   /** Header teaser: the description's first paragraph only, still via the Markdown subset. */
@@ -1069,12 +1071,7 @@ export function Channel({
       </section>
     );
   }
-  if (
-    profileMissing &&
-    videos.status === 'ready' &&
-    videos.items.length === 0 &&
-    videos.next === undefined
-  ) {
+  if (profileMissing && videos.status === 'ready' && !hasUploads) {
     return (
       <section className={cx('nf-channelpage', className)} aria-labelledby={`${id}-title`}>
         <h1 id={`${id}-title`} className="nf-channelpage__sr">

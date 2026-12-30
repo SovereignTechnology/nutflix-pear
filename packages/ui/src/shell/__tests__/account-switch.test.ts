@@ -40,6 +40,10 @@ interface App {
   readonly r: Rendered;
   /** The signer changes: the host swaps the wallet, then sends one status event. */
   become(next: Account): Promise<void>;
+  /** A link to the Wallet that asks for an invoice at once. */
+  fund(): Promise<void>;
+  /** The invoices the wallet has made so far. */
+  invoices(): number;
 }
 
 async function start(route: Route, first: Account): Promise<App> {
@@ -61,6 +65,10 @@ async function start(route: Route, first: Account): Promise<App> {
   adapter.wallet.balances = () => ifOpen((n) => new Map([[MINTS.a, mocks.sats(n)]]));
   adapter.wallet.mints = () => ifOpen(() => [MINTS.a]);
   adapter.wallet.history = () => ifOpen(() => []);
+  const ask = adapter.wallet.mintQuote.bind(adapter.wallet);
+  let invoices = 0;
+  adapter.wallet.mintQuote = (mint, amount) =>
+    ifOpen(() => ++invoices).then(() => ask(mint, amount));
   const done = (): Promise<unknown> => Promise.resolve({});
   const signerFlow: SignerFlow = {
     info: done,
@@ -94,6 +102,14 @@ async function start(route: Route, first: Account): Promise<App> {
       act(() => changed?.());
       await flush();
     },
+    fund: async () => {
+      const walletIntent = { action: 'fund', mint: MINTS.a, amount: 500 } as const;
+      act(() => {
+        model.router.navigate({ name: 'wallet' }, { walletIntent });
+      });
+      await flush();
+    },
+    invoices: () => invoices,
   };
 }
 
@@ -134,6 +150,26 @@ describe('Wallet', () => {
     await app.become(A_LOCKED);
     await app.become(A);
     expect(page(app)).toContain('Total balance: 1,234 sats');
+  });
+
+  it('a link that asks for an invoice asks once, also when the account is unlocked after', async () => {
+    const app = await start({ name: 'home' }, A);
+    await app.fund();
+    expect(app.invoices()).toBe(1);
+    await app.become(A_LOCKED);
+    await app.become(A);
+    expect(app.invoices()).toBe(1);
+    // Followed again, it asks again.
+    await app.fund();
+    expect(app.invoices()).toBe(2);
+  });
+
+  it('a link followed while the account is locked asks when it is unlocked', async () => {
+    const app = await start({ name: 'home' }, A_LOCKED);
+    await app.fund();
+    expect(app.invoices()).toBe(0);
+    await app.become(A);
+    expect(app.invoices()).toBe(1);
   });
 });
 

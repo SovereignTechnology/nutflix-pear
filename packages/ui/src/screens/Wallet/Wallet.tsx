@@ -69,6 +69,8 @@ export type WalletIntent =
 
 export interface WalletProps extends ScreenProps {
   readonly intent?: WalletIntent | undefined;
+  /** `intent` is carried out. A Wallet mounted with it again would ask for another invoice. */
+  readonly onIntentDone?: (() => void) | undefined;
   /** Unix seconds; pinned in stories/tests. Drives relative times and expiry countdowns. */
   readonly clock?: (() => number) | undefined;
   /** `wallet.history({ limit })`. */
@@ -159,6 +161,7 @@ export function Wallet({
   navigate,
   miniPlayer,
   intent,
+  onIntentDone,
   clock,
   historyLimit = WALLET_HISTORY_LIMIT,
   pollIntervalMs = POLL_INITIAL_MS,
@@ -425,17 +428,22 @@ export function Wallet({
   // ---- deep link (applied once per distinct intent, after identity + balances) -----------
   const appliedIntent = useRef('');
   useEffect(() => {
+    // Gone once it is done: the same one after that is a new wish.
+    if (!intent) appliedIntent.current = '';
     if (!intent || !signedIn || balances.status === 'loading') return;
     const key = JSON.stringify(intent);
-    if (appliedIntent.current === key) return;
-    appliedIntent.current = key;
-    if (intent.action === 'fund') {
-      const amount = intent.amount !== undefined ? parseSats(String(intent.amount)) : undefined;
-      openFund(intent.mint, amount, intent.mint !== undefined && amount !== undefined);
-    } else {
-      openWithdraw(intent.mint, intent.invoice, intent.invoice !== undefined);
+    if (appliedIntent.current !== key) {
+      appliedIntent.current = key;
+      if (intent.action === 'fund') {
+        const amount = intent.amount !== undefined ? parseSats(String(intent.amount)) : undefined;
+        openFund(intent.mint, amount, intent.mint !== undefined && amount !== undefined);
+      } else {
+        openWithdraw(intent.mint, intent.invoice, intent.invoice !== undefined);
+      }
     }
-  }, [balances.status, intent, openFund, openWithdraw, signedIn]);
+    // While the account is locked, no wallet could do it: it stays for the Unlock then.
+    if (balances.status === 'ready') onIntentDone?.();
+  }, [balances.status, intent, onIntentDone, openFund, openWithdraw, signedIn]);
 
   // ---- auto top-up (optimistic, rolled back on failure) ---------------------------------
   const saveAutoTopUp = useCallback(
