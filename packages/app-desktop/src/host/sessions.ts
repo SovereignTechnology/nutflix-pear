@@ -279,7 +279,7 @@ function sessionClosed(): Error {
   return hostError('session-closed', 'this playback session is closed');
 }
 
-/** A paid open in progress (`SessionRegistry.beginOpen`). */
+/** An open in progress, paid or free (`SessionRegistry.beginOpen`). */
 export interface OpeningSession {
   /** The owner went away (`closeOwner`) since the open began: register nothing for it. */
   gone(): boolean;

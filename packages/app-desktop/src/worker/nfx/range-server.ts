@@ -141,10 +141,16 @@ export class NfxRangeServer {
     return this.bySid.size;
   }
 
-  /** Listen on 127.0.0.1 (once); resolves with the port. */
+  /** Listen on 127.0.0.1 (once; a failed start is tried again); resolves with the port. */
   listen(): Promise<number> {
     if (this.closing !== null) return Promise.reject(new Error('nfx: the range server is closed'));
-    this.listening ??= this.start();
+    if (this.listening === null) {
+      const started = this.start();
+      this.listening = started;
+      started.catch(() => {
+        if (this.listening === started) this.listening = null;
+      });
+    }
     return this.listening;
   }
 
@@ -269,12 +275,12 @@ export class NfxRangeServer {
       res.end();
       return;
     }
-    const pieces = nfx.locate(layout, start, end - start + 1, READ_BYTES);
-    const [head] = pieces;
-    if (head === undefined) throw new Error('nfx: an empty range');
+    const pieces = nfx.locateEach(layout, start, end - start + 1, READ_BYTES);
+    const head = pieces.next();
+    if (head.done === true) throw new Error('nfx: an empty range');
     let first: Uint8Array;
     try {
-      first = await e.source.read(head);
+      first = await e.source.read(head.value);
     } catch {
       if (!gone(res)) answer(res, 503);
       return;
@@ -282,9 +288,8 @@ export class NfxRangeServer {
     if (gone(res)) return;
     res.writeHead(status, headers);
     if (!(await write(res, first))) return;
-    for (let i = 1; i < pieces.length; i++) {
-      const piece = pieces[i];
-      if (piece === undefined || gone(res)) return;
+    for (const piece of pieces) {
+      if (gone(res)) return;
       // A failure here throws: the connection is cut (`onRequest`), never a short body.
       if (!(await write(res, await e.source.read(piece)))) return;
     }

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_DATA_PAYLOAD,
   MAX_PAY_MESSAGE,
+  MAX_RENDITIONS,
   beaconContentText,
   checkPlaylist,
   decodeFilesMessage,
@@ -160,6 +161,28 @@ describe('hash list reader (serde struct rules)', () => {
     expect(verify(utf8(new TextDecoder().decode(list('')).replace('"size":1', '"size":1.0')))).toBe(
       false,
     );
+  });
+
+  it('refuses more than MAX_RENDITIONS renditions', () => {
+    const holds = (n: number): boolean => {
+      const names = Array.from({ length: n }, (_, i) => `r${String(i)}`);
+      const bytes = utf8(
+        JSON.stringify({
+          v: 1,
+          video: 'nfx:testnet:1:some-video',
+          files: names.map((name, i) => ({
+            name,
+            role: 'playlist',
+            sha256: i.toString(16).padStart(64, '0'),
+            size: 1,
+          })),
+          renditions: names.map((id) => ({ id, playlist: id, bandwidth: 1 })),
+        }),
+      );
+      return verifyHashList(bytes, sha256Hex(bytes), video.value, BigInt(n)).ok;
+    };
+    expect(holds(MAX_RENDITIONS)).toBe(true);
+    expect(holds(MAX_RENDITIONS + 1)).toBe(false);
   });
 
   it('checks a playlist whose line is a long run of \\r in linear time', () => {

@@ -82,6 +82,19 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 - **A subscription kept private stays private** when another channel is added or removed.
 - **Pictures stored over Pear are shown.** The app dropped the size it needs to fetch them, so an
   avatar, banner or thumbnail set in the app stayed a placeholder.
+- **Free videos play again after the app's local video server failed to start.** It was not tried
+  a second time, so none played until a restart.
+- **A few videos that nobody delivers no longer block every paid video.** The app gives itself
+  credit for a few blocks before it pays for them. A block that was asked for and never came kept
+  its share, so after some dead videos, or some seeking within one, no paid video started until a
+  restart. Blocks nobody reads any more now give it back, and a seeder that stays silent with them
+  is asked last.
+- **"Open in wallet" no longer stops the video.** A link that opens another app ended the playing
+  video, and the wallet balance and an upload's progress on the page stood still from then on.
+- **A quality that cannot be opened leaves the video playing.** It was paused before the new
+  quality was tried, and stayed paused when nobody was seeding that one.
+- **A free video left before it started is closed.** Each one kept a place until a restart, and
+  with four of them no free video played.
 
 ### Security
 
@@ -95,6 +108,15 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   app's own DHT node and on the paid swarm's when free videos use it. The iroh helper already gave
   out none. The cost: two apps on one machine, or two machines behind a router without NAT
   loopback, may not reach each other over HyperDHT, and use another source.
+- **A crafted free video can no longer freeze the app.** A very long file list or playlist kept
+  the part that plays, seeds and pays busy for minutes, and some dozens of crafted announcements
+  stopped the whole app when Play was pressed.
+- **Announcements dated ahead no longer hide who seeds a free video.** A handful of them kept
+  every honest one out for 15 minutes.
+- **A free video takes at most 4 GiB of the disk while it plays,** and at most 512 MiB of it is
+  fetched ahead. One that gave false lengths was downloaded whole at once.
+- **Pictures and sources named by others come from the public internet only, over IPv6 too.** Some
+  addresses that only private networks use counted as public.
 
 ### CI
 
