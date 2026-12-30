@@ -763,6 +763,42 @@ describe('Wallet — withdraw to a Lightning invoice (NUT-05)', () => {
     expect(alert?.textContent).toContain('check History before you try again');
   });
 
+  it('a quote the app does not know any more → "Get a new quote" asks for one, and that is paid', async () => {
+    const w = seeded();
+    const quotes: MeltQuote[] = [];
+    const meltQuote = vi.fn(async (mint: MintUrl, invoice: string) => {
+      const q = await w.meltQuote(mint, invoice);
+      quotes.push(q);
+      return q;
+    });
+    // The first one is forgotten, as when many newer ones were asked for since.
+    const melt = vi.fn((q: MeltQuote) =>
+      q === quotes[1]
+        ? w.melt(q)
+        : Promise.reject(new Error('not-found: this quote is not known any more')),
+    );
+    const { r } = mount(withWallet(adapterFor(w), { meltQuote, melt }));
+    await flush();
+    const d = await review(r, INVOICE(1500));
+    click(button(d, 'Withdraw up to 1,515 sats'));
+    await flush();
+    const alert = dialog(r).querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('This quote is no longer valid');
+    expect(alert?.textContent).toContain('Nothing was sent');
+    expect(alert?.textContent).not.toContain('check History');
+    expect(buttons(dialog(r), 'Try again')).toHaveLength(0);
+    click(button(dialog(r), 'Get a new quote'));
+    await flush();
+    expect(meltQuote.mock.calls).toEqual([
+      [MINTS.a, INVOICE(1500)],
+      [MINTS.a, INVOICE(1500)],
+    ]);
+    expect(melt).toHaveBeenCalledTimes(1); // the user still has to say yes to the new one
+    click(button(dialog(r), 'Withdraw up to 1,515 sats'));
+    await flush();
+    expect(dialog(r).textContent).toContain('Payment sent');
+  });
+
   it('Back and Cancel never melt', async () => {
     const w = seeded();
     const melt = vi.spyOn(w, 'melt');

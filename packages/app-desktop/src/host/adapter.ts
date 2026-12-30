@@ -90,6 +90,7 @@ import type {
 } from '../ipc/protocol.js';
 import { IMAGE_MIMES } from '../ipc/protocol.js';
 import { rehydrate } from '../ipc/wiremap.js';
+import { isMintUrl } from '../ipc/guards.js';
 import type {
   NfxConfigureArgs,
   PublishDraft,
@@ -1383,15 +1384,19 @@ export class DesktopNetworkAdapter implements NetworkAdapter {
           'payments-unavailable',
           `this app pays at ${m} once it is restarted: the mints in Settings changed since it started`,
         );
-      if (holdsSats)
-        fail(
-          'payments-unavailable',
-          `this app cannot stream payments at ${m}, where the wallet holds sats: ` +
-            (inSettings
-              ? `it pays at ${String(payProtocol.MAX_HELLO_MINTS)} mints at most. ` +
-                'Remove one you do not need in Settings, then restart the app'
-              : 'add that mint in Settings, then restart the app'),
-        );
+      if (!holdsSats) continue;
+      const max = String(payProtocol.MAX_HELLO_MINTS);
+      const change = inSettings
+        ? `Leave no more than ${max} there, this one among them`
+        : `Add this one there, and leave no more than ${max} in all`;
+      // Settings takes the same addresses as the worker, so it is no way out for any other.
+      const why = isMintUrl(m)
+        ? `it pays at ${max} mints at most, those in Settings first. ${change}, then restart the app`
+        : 'it does not take such an address. Use those sats in the app that added the mint';
+      fail(
+        'payments-unavailable',
+        `this app cannot stream payments at ${m}, where the wallet holds sats: ${why}`,
+      );
     }
     fail('no-balance', `no balance at ${video.price.mints[0] ?? 'any accepted mint'}`);
   }

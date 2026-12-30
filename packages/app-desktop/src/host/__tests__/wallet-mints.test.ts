@@ -4,6 +4,8 @@
  * opens such a wallet here. The media worker starts all the same, with the mints it can use, and a
  * play whose only sats are at one of the others is refused before anything opens.
  */
+import { randomUUID } from 'node:crypto';
+
 import type { MintUrl, Sats, VideoManifest } from '@sovit/core';
 import { mocks, nostr, payProtocol, signer as signerMod } from '@sovit/core';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -42,7 +44,7 @@ async function hostWith(mints: readonly MintUrl[]): Promise<Rig> {
   );
   const mintRequest = (m: MintUrl) => servers.get(m)?.request;
   const { signer } = await signerMod.LocalSigner.create({
-    passphrase: Buffer.from('wallet mints test passphrase'),
+    passphrase: Buffer.from(randomUUID()),
     cost: signerMod.minimumCost(),
   });
   const pool = new nostr.FakeRelayPool();
@@ -162,12 +164,24 @@ describe('a wallet that lists mints streaming payments cannot use', () => {
     await adapter.updateSettings({ defaultMints: [left] });
     expect(((await refusal(adapter.play(only.id))) as IpcError).message).toContain('restarted');
 
-    // With too many in Settings a restart changes nothing: one has to go.
-    await adapter.updateSettings({ defaultMints: many(MAX + 2) });
-    const full = (await refusal(adapter.play(only.id))) as IpcError;
-    expect(full.code).toBe('payments-unavailable');
-    expect(full.message).toContain(`${String(MAX)} mints at most`);
-    expect(full.message).not.toContain('restarted');
+    // With too many in Settings a restart changes nothing: all but as many as it pays at have to
+    // go. One less is not enough here, and the answer does not say so.
+    const advice = `no more than ${String(MAX)} there, this one among them`;
+    for (const defaultMints of [many(MAX + 2), many(MAX + 2).slice(1)]) {
+      await adapter.updateSettings({ defaultMints });
+      const full = (await refusal(adapter.play(only.id))) as IpcError;
+      expect(full.code).toBe('payments-unavailable');
+      expect(full.message).toContain(advice);
+      expect(full.message).not.toContain('restarted');
+    }
+    await adapter.updateSettings({ defaultMints: many(MAX + 2).slice(2) });
+    expect(((await refusal(adapter.play(only.id))) as IpcError).message).toContain('restarted');
+
+    // Settings is full without it: adding it is not enough either.
+    await adapter.updateSettings({ defaultMints: many(MAX) });
+    expect(((await refusal(adapter.play(only.id))) as IpcError).message).toContain(
+      `Add this one there, and leave no more than ${String(MAX)} in all`,
+    );
 
     // Nothing anywhere stays what it was.
     const none = await videoAt(rr, [mint(1), mint(MAX)]);
@@ -175,5 +189,21 @@ describe('a wallet that lists mints streaming payments cannot use', () => {
       code: 'no-balance',
       message: `no-balance: no balance at ${mint(1)}`,
     });
+  }, 60_000);
+
+  it('sats at a mint whose address this app does not take: Settings is no way out', async () => {
+    // A video may name it, and another app may keep sats there.
+    const odd = 'https://mint.dot.test.' as MintUrl;
+    const rr = await hostWith([mint(0), odd]);
+    await rr.ready();
+    expect(started(rr).payments?.mints).toEqual([mint(0)]);
+    await fund(rr, odd, 5_000);
+    const v = await videoAt(rr, [odd]);
+    expect(v.price.mints).toEqual([odd]);
+    const no = (await refusal(rr.host.adapter.play(v.id))) as IpcError;
+    expect(no.code).toBe('payments-unavailable');
+    expect(no.message).toContain(odd);
+    expect(no.message).toContain('does not take such an address');
+    expect(no.message).not.toMatch(/Settings|restart/);
   }, 60_000);
 });
