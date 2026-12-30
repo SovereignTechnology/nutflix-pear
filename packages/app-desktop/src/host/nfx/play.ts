@@ -2,11 +2,10 @@
  * Free NFX play on the host (ADR 0020 slice 5d-3, contracts v11): who serves a video, and the
  * sessions the renderer holds.
  *
- * - **Who serves** comes from the video's live beacons (NFX-03 §5): kind 20464 with `#n` and `#a`,
- *   read from the network's scoped relays only (beacons are never on public relays). Each beacon
- *   must pass core's `parseBeacon` (signature, TTL, NIP-40 expiry, every `bind`) and name this
- *   manifest's author and address, and be free (Phase 1). Only each seeder's newest beacon counts
- *   (NFX-03 §2). "Endpoints come from it, trust never does": the worker still checks every file.
+ * - **Who serves** comes from the video's live beacons (NFX-03 §5): kind 20464 with `#n` and `#a`.
+ *   Which of them count is core's `freeBeacons`: each valid (signature, TTL, NIP-40 expiry, every
+ *   `bind`), for this manifest's author and address, free (Phase 1), and its seeder's newest.
+ *   "Endpoints come from it, trust never does": the worker still checks every file.
  * - **Both transports** (slice 5e-4): a beacon's `iroh` endpoints (NFX-06, which nfxd speaks) and
  *   its `hyperdht` ones (NFX-12). An iroh endpoint crosses only in the form the worker's guard
  *   takes: its relay kept only when it is one of the network's (`Settings.nfx.irohRelays`, NFX-06
@@ -106,10 +105,10 @@ export function irohWire(
 }
 
 /**
- * The endpoints of the free seeders `events` announce for `video`, newest beacon first, one
- * beacon per seeder: unique HyperDHT peers (at most `MAX_NFX_PLAY_PEERS`) and unique iroh nodes
- * (at most `MAX_NFX_PLAY_IROH`, in the wire form `irohWire` gives, against `networkRelays`), and
- * which renditions their seeders hold (pear #97).
+ * The endpoints of the free seeders `events` announce for `video`, in the order of `events`
+ * (`NfxBeaconWatch`: the newest first), one beacon per seeder: unique HyperDHT peers (at most
+ * `MAX_NFX_PLAY_PEERS`) and unique iroh nodes (at most `MAX_NFX_PLAY_IROH`, in the wire form
+ * `irohWire` gives, against `networkRelays`), and which renditions their seeders hold (pear #97).
  */
 export function beaconPeers(
   video: NfxVideo,
@@ -117,20 +116,11 @@ export function beaconPeers(
   now: number,
   networkRelays: readonly string[] = [],
 ): NfxPlaySources {
-  const newestFirst = [...events].sort((a, b) => b.created_at - a.created_at);
-  const seeders = new Set<string>();
   const peers = new Map<string, NfxHyperdhtEndpointWire>();
   const nodes = new Map<string, NfxIrohEndpointWire>();
   // Pear #97: what each seeder holds through the endpoints kept for it.
   const holds: nfx.SeederHolds[] = [];
-  for (const ev of newestFirst) {
-    const parsed = nfx.parseBeacon(ev, now);
-    if (!parsed.ok) continue;
-    const b = parsed.value;
-    if (seeders.has(b.seeder)) continue;
-    seeders.add(b.seeder);
-    const address = `${String(nfx.KIND_MANIFEST)}:${b.creator}:${b.content.video.toString()}`;
-    if (b.creator !== video.author || address !== video.id || !b.content.free) continue;
+  for (const b of nfx.freeBeacons(video, events, now)) {
     let every = false;
     const ids = new Set<string>();
     // The HyperDHT peers kept for THIS beacon: a second endpoint for one of them adds what it

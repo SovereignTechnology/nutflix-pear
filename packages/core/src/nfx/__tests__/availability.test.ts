@@ -22,8 +22,10 @@ import {
   renditionAvailability,
 } from '../availability.js';
 import {
+  MAX_HYPERDHT_BINDS,
   beaconContentText,
   beaconTags,
+  freeBeacons,
   hyperdhtBindMessage,
   parseBeaconContent,
   type Endpoint,
@@ -426,7 +428,7 @@ describe('renditionAvailability', () => {
     const long = renditionAvailability(VIDEO, [beacon([webrtc(['x'.repeat(65), '720p'])])], NOW);
     expect(named(long)).toEqual({ '720p': 1 });
 
-    // Only the newest MAX_AVAILABILITY_EVENTS events are read: older ones are never parsed.
+    // Only the first MAX_AVAILABILITY_EVENTS events are read: the rest are never parsed.
     const base = beacon([https()], { at: NOW - 5 });
     const junk = Array.from({ length: MAX_AVAILABILITY_EVENTS }, (_, i) => ({
       ...base,
@@ -435,6 +437,87 @@ describe('renditionAvailability', () => {
     const old = beacon([https()], { at: NOW - 30 });
     expect(renditionAvailability(VIDEO, [...junk, old], NOW).seeders).toBe(0);
     expect(renditionAvailability(VIDEO, [old], NOW).seeders).toBe(1);
+  });
+});
+
+describe('freeBeacons', () => {
+  /** `ev`, counting how often its content is read. */
+  function counted(ev: NostrEvent): { readonly ev: NostrEvent; readonly reads: () => number } {
+    let reads = 0;
+    const copy = { ...ev };
+    Object.defineProperty(copy, 'content', {
+      enumerable: true,
+      get: () => {
+        reads += 1;
+        return ev.content;
+      },
+    });
+    return { ev: copy, reads: () => reads };
+  }
+
+  it("gives the seeders in the order of the events, not by the date they write; each one's newest", () => {
+    const [a, b] = [generateSecretKey(), generateSecretKey()];
+    const events = [
+      beacon([https(['360p'])], { sk: a, at: NOW - 70 }),
+      // Dated ahead, inside the 15 minutes NFX-03 allows: that does not put it first.
+      beacon([https()], { sk: b, at: NOW + 800 }),
+      beacon([https(['720p'])], { sk: a, at: NOW - 10 }),
+    ];
+    const got = [...freeBeacons(VIDEO, events, NOW)];
+    expect(got.map((x) => x.seeder)).toEqual([getPublicKey(a), getPublicKey(b)]);
+    expect(got.map((x) => x.createdAt)).toEqual([NOW - 10, NOW + 800]);
+  });
+
+  it('reads no beacon past the ones its caller takes', () => {
+    const first = counted(beacon([https()]));
+    const second = counted(beacon([https()]));
+    const it = freeBeacons(VIDEO, [first.ev, second.ev], NOW);
+    expect(it.next().done).toBe(false);
+    expect(first.reads()).toBeGreaterThan(0);
+    expect(second.reads()).toBe(0);
+  });
+
+  it('reads an event once, however often it is asked about; its dates count every time', () => {
+    const { ev, reads } = counted(beacon([https()], { at: NOW - 10 }));
+    expect(renditionAvailability(VIDEO, [ev], NOW).seeders).toBe(1);
+    const once = reads();
+    for (let i = 0; i < 5; i++) expect(renditionAvailability(VIDEO, [ev], NOW + i).seeders).toBe(1);
+    // Expired by now (TTL 120), and too far ahead of an earlier clock.
+    expect(renditionAvailability(VIDEO, [ev], NOW + 110).seeders).toBe(0);
+    expect(renditionAvailability(VIDEO, [ev], NOW - 1000).seeders).toBe(0);
+    expect(renditionAvailability(VIDEO, [ev], NOW + 1).seeders).toBe(1);
+    expect(reads()).toBe(once);
+  });
+});
+
+describe('a beacon that repeats its `hyperdht` endpoint', () => {
+  const sk = generateSecretKey();
+  const text = (endpoints: readonly Endpoint[]): string => {
+    const addr = VideoAddr.parse(D);
+    if (!addr.ok) throw new Error('bad test video');
+    return beaconContentText({
+      v: 1,
+      video: addr.value,
+      endpoints,
+      skipped: [],
+      chunks: 'all',
+      priceHint: 0n,
+      acceptsMints: [],
+      free: true,
+    });
+  };
+
+  it('costs one signature check, not one per copy', () => {
+    const one = hyperdht(sk);
+    // Each check takes milliseconds: one per copy would run into this test's time limit.
+    const r = parseBeaconContent(text(Array.from({ length: 5000 }, () => one)), getPublicKey(sk));
+    expect(r.ok && r.value.endpoints).toHaveLength(5000);
+  });
+
+  it('and one that names more than a few different peers is refused', () => {
+    const peers = Array.from({ length: MAX_HYPERDHT_BINDS + 1 }, () => hyperdht(sk));
+    expect(parseBeaconContent(text(peers.slice(1)), getPublicKey(sk)).ok).toBe(true);
+    expect(parseBeaconContent(text(peers), getPublicKey(sk)).ok).toBe(false);
   });
 });
 

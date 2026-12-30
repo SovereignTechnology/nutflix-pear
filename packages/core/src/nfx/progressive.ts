@@ -78,6 +78,20 @@ export function locate(
   length: number,
   maxRead: number = MAX_HASH_LIST_BYTES,
 ): ProgressivePiece[] {
+  return [...locateEach(layout, offset, length, maxRead)];
+}
+
+/**
+ * `locate`, one read at a time (it throws at the first `next`). A player asks for the rest of the
+ * file at every seek and may read little of it, while a list of all the reads of a long video, or
+ * of one with made-up sizes, is millions of entries.
+ */
+export function* locateEach(
+  layout: ProgressiveLayout,
+  offset: number,
+  length: number,
+  maxRead: number,
+): Generator<ProgressivePiece, void, undefined> {
   if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 1)
     throw new RangeError('progressive: a bad range');
   if (offset + length > layout.size) throw new RangeError('progressive: a range past the end');
@@ -93,7 +107,6 @@ export function locate(
     if (p.offset + p.size <= offset) lo = mid + 1;
     else hi = mid;
   }
-  const pieces: ProgressivePiece[] = [];
   let at = offset;
   let left = length;
   for (let i = lo; left > 0; i++) {
@@ -103,12 +116,11 @@ export function locate(
     let inPart = Math.min(left, p.size - within);
     while (inPart > 0) {
       const n = Math.min(inPart, maxRead);
-      pieces.push({ part: p.part, offset: within, length: n });
+      yield { part: p.part, offset: within, length: n };
       within += n;
       at += n;
       left -= n;
       inPart -= n;
     }
   }
-  return pieces;
 }
