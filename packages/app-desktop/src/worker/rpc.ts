@@ -21,7 +21,7 @@
  * `push()` never throws.
  */
 import type { Guard } from '../ipc/protocol.js';
-import { fromWireError, toWireError, wireError } from '../ipc/errors.js';
+import { IpcError, fromWireError, toWireError, wireError } from '../ipc/errors.js';
 import { WORKER_HOST_REQUEST_TIMEOUT_MS } from '../ipc/deadlines.js';
 import { FrameDecoder, FramingError, encodeFrame } from '../ipc/framing.js';
 import {
@@ -86,6 +86,13 @@ function usableId(x: unknown): number | null {
     : null;
 }
 
+/** A request that was not written, for the host was gone already. */
+export class HostGoneError extends IpcError {
+  constructor() {
+    super('backend-down', wireError('backend-down', 'host pipe closed').message);
+  }
+}
+
 export class WorkerRpc {
   private readonly o: WorkerRpcOptions;
   private readonly decoder: FrameDecoder;
@@ -127,6 +134,8 @@ export class WorkerRpc {
       this.die(err instanceof FramingError ? err : new FramingError('truncated', 'stream ended'));
       return;
     }
+    // Whoever still asks, such as the last flush of a shutdown, must not wait for an answer.
+    this.dead = true;
     this.failPending('backend-down', 'host pipe closed');
   }
 
@@ -142,8 +151,7 @@ export class WorkerRpc {
 
   /** A worker → host request (`studio.publish`); arguments the host would refuse fail here. */
   request<M extends HostMethod>(m: M, a: HostMethodTable[M][0]): Promise<HostMethodTable[M][1]> {
-    if (this.dead)
-      return Promise.reject(fromWireError(wireError('backend-down', 'host pipe closed')));
+    if (this.dead) return Promise.reject(new HostGoneError());
     if (!(validateHostArgs[m] as Guard<unknown>)(a))
       return Promise.reject(
         fromWireError(wireError('invalid-argument', `${m} arguments are invalid`)),

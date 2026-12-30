@@ -59,6 +59,7 @@ import type {
   Wallet,
 } from '../contracts/index.js';
 import { checkPayLock, PAY1_TAG } from './lock.js';
+import { isNotSent } from './not-sent.js';
 import {
   OWED_LIMITS,
   boundOwed,
@@ -118,7 +119,8 @@ export interface PaymentEngineDeps {
   /**
    * Seeder side: NUT-07 spent flags for a proof set (`CashuWallet.checkSpent`). Given, the
    * creator set is checked before its first nutzap and a spent proof is a double-spend of the
-   * creator's share: ban, no nutzap (security review F11). A failed check does not block the nutzap.
+   * creator's share: ban, no nutzap (security review F11). A failed check does not block the nutzap,
+   * and is made again only if that nutzap was not sent (`NotSentError`).
    */
   readonly checkSpent?: (set: {
     readonly mint: MintUrl;
@@ -128,7 +130,8 @@ export interface PaymentEngineDeps {
    * Seeder side: whether every proof of a seeder set was spent with OUR key (`CashuWallet.
    * spentByUs`). Given, a redeem the mint answers "spent" is first checked: our own swap whose
    * response was lost is not a double-spend — no ban, and the creator set is still nutzapped
-   * (security review F31).
+   * (security review F31). It rejects when it cannot tell: the PAY then waits for the next flush.
+   * Without it nobody ever can, so "spent" always counts as a double-spend.
    */
   readonly spentByUs?: (set: {
     readonly mint: MintUrl;
@@ -164,7 +167,10 @@ export interface PendingPay {
   readonly peer: NostrPubkey;
   readonly msg: PayMessage;
   readonly stage: 'redeem' | 'nutzap';
-  /** The creator set was checked at the mint already (F11: never re-checked after a restart). */
+  /**
+   * The creator set was checked at the mint, or may be with the creator already (F11: never checked
+   * again, also after a restart).
+   */
   readonly creatorChecked?: boolean;
   /**
    * A redeem of this seeder set was sent to the mint before (persisted BEFORE each attempt). Only
@@ -302,7 +308,7 @@ interface Pending {
   peer: NostrPubkey;
   readonly msg: PayMessage;
   stage: 'redeem' | 'nutzap';
-  /** The creator set was checked at the mint already (F11: only before its FIRST nutzap). */
+  /** The creator set needs no check at the mint any more (F11; see `PendingPay.creatorChecked`). */
   creatorChecked?: boolean;
   /** A redeem was sent to the mint before (F31; see `PendingPay.redeemTried`). */
   redeemTried?: boolean;
@@ -321,6 +327,64 @@ function dleqKey(mint: MintUrl, p: CashuProof): string {
   return `${mint}|${p.id}|${String(p.amount)}|${p.C}|${p.secret}`;
 }
 
+/**
+ * `items` in runs that carry no more proofs than one set may (`MAX_PROOFS_PER_SET`), each PAY whole.
+ * What waited while a mint or a relay was down can be any number, and nobody takes all of it in one
+ * request: the desktop's host refuses more than 128, and relays a nutzap that is too long.
+ */
+function inCalls(items: readonly Pending[], proofs: (i: Pending) => number): readonly Pending[][] {
+  const calls: Pending[][] = [];
+  let room = 0;
+  for (const i of items) {
+    const n = proofs(i);
+    if (calls.length === 0 || n > room) {
+      calls.push([]);
+      room = MAX_PROOFS_PER_SET;
+    }
+    calls.at(-1)?.push(i);
+    room -= n;
+  }
+  return calls;
+}
+
+/** A mint whose call fails only after this long gave no answer: a refusal comes sooner. */
+const SILENT_MINT_MS = 10_000;
+/** The same for the relays of a nutzap, which have about 5 s to connect. */
+const SILENT_RELAYS_MS = 4_000;
+const RELAYS = 'relays';
+
+const isSpent = (e: unknown): boolean => (e as { code?: unknown } | null)?.code === 'spent';
+
+/** Who gave no answer in this flush. One timeout is enough: they are not called again in it. */
+class Silent {
+  private readonly who = new Set<string>();
+  private readonly late = new Set<string>();
+
+  has(who: string): boolean {
+    return this.who.has(who);
+  }
+
+  /**
+   * No answer, or a late one. A redeem can take long and still end in "spent", as while the mint
+   * does not say what became of an earlier swap. What that answer is about is settled in this
+   * flush, so that the next one gets further; other calls that may take as long wait.
+   */
+  isSlow(who: string): boolean {
+    return this.who.has(who) || this.late.has(who);
+  }
+
+  /** `call`, which asks `who`: noted as silent when it fails after `afterMs` or later. */
+  async ask<T>(who: string, afterMs: number, call: () => Promise<T>): Promise<T> {
+    const from = Date.now();
+    try {
+      return await call();
+    } catch (e) {
+      if (Date.now() - from >= afterMs) (isSpent(e) ? this.late : this.who).add(who);
+      throw e;
+    }
+  }
+}
+
 export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
   readonly config: PaymentEngineConfig;
   private readonly now: () => UnixSeconds;
@@ -328,6 +392,8 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
   private readonly peers = new Map<NostrPubkey, PeerState>();
   private readonly banMap = new Map<NostrPubkey, BanEntry>();
   private readonly pending: Pending[] = [];
+  /** What the running flush has taken out of `pending` and is not done with. */
+  private readonly inHand = new Set<Pending>();
   private readonly verifyChains = new Map<NostrPubkey, Promise<unknown>>();
   /**
    * Per account, how many times a new `pay/1` channel was bound to it (`rebind`). A PAY carries the
@@ -665,8 +731,11 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
     cs.paid.add(range.fromBlock, range.toBlock);
     cs.carry = owed.carryOut;
     st.lastActivity = this.now();
-    this.pending.push({ peer, msg, stage: 'redeem' });
-    this.persist();
+    // Zero-proof PAYs credit blocks but have nothing for a flush to settle.
+    if (all.length > 0) {
+      this.pending.push({ peer, msg, stage: 'redeem' });
+      this.persist();
+    }
     return { kind: 'result', result: { ok: true, credited: amount as Sats, blocks } };
   }
 
@@ -717,7 +786,7 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
       if (!this.banMap.has(to)) this.ban(to, srcBan.reason, srcBan.noiseKey);
     }
     let moved = false;
-    for (const p of this.pending)
+    for (const p of this.unfinished())
       if (p.peer === from) {
         p.peer = to;
         moved = true;
@@ -800,21 +869,20 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
     let nutzapped = 0;
     let failed = 0;
     const batch = this.pending.splice(0);
-    const retry: Pending[] = [];
+    for (const item of batch) this.inHand.add(item);
 
     // Redeem stage: ONE swap per mint for every accepted seeder set (a real mint charges an input
     // fee per swap — at 100 ppk a 1-sat set alone can never be redeemed; together they can).
-    const outcome = await this.redeemAll(batch, retry);
+    const silent = new Silent();
+    const outcome = await this.redeemAll(batch, silent);
     const forward: Pending[] = [];
     for (const item of batch) {
       const { seederProofs, creatorProofs } = item.msg;
       const o = outcome.get(item);
-      if (o === 'retry') {
-        retry.push(item);
-        continue;
-      }
+      if (o === 'retry') continue;
       if (o === 'double-spend') {
         failed++;
+        this.inHand.delete(item);
         this.doubleSpend(
           item.peer,
           seederProofs.mint,
@@ -825,86 +893,116 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
       if (o === 'redeemed') swapped += sum(seederProofs.proofs);
       item.stage = 'nutzap';
       if (creatorProofs.proofs.length > 0) forward.push(item);
+      else this.inHand.delete(item);
     }
-    const fwd = await this.forwardAll(forward, retry);
+    const fwd = await this.forwardAll(forward, silent);
     nutzapped += fwd.nutzapped;
     failed += fwd.failed;
-    this.pending.unshift(...retry);
+    // The next flush tries again what is left.
+    this.pending.unshift(...this.inHand);
+    this.inHand.clear();
     this.persist();
     return { swapped: swapped as Sats, nutzapped: nutzapped as Sats, failed };
   }
 
   /**
-   * Redeem every seeder set of `batch` still at the redeem stage: grouped by mint, one `redeem`
-   * per group. Returns, per item, `redeemed`, `retry` (mint outage, dust below the fee, no
+   * Redeem every seeder set of `batch` still at the redeem stage: grouped by mint, in calls of
+   * bounded size. Returns, per item, `redeemed`, `retry` (mint outage, dust below the fee, no
    * redeemer) or `double-spend`. Items with nothing to redeem get no entry.
    */
   private async redeemAll(
     batch: readonly Pending[],
-    retry: readonly Pending[],
+    silent: Silent,
   ): Promise<Map<Pending, 'redeemed' | 'retry' | 'double-spend'>> {
     const out = new Map<Pending, 'redeemed' | 'retry' | 'double-spend'>();
     const todo = batch.filter((i) => i.stage === 'redeem' && i.msg.seederProofs.proofs.length > 0);
-    if (todo.length === 0) return out;
-    if (this.deps.redeem === undefined) {
-      for (const i of todo) out.set(i, 'retry');
-      return out;
-    }
-    // Record every attempt before making it: a crash mid-swap must restore as "tried" (F31).
-    const retried = new Set(todo.filter((i) => i.redeemTried === true));
-    if (retried.size < todo.length) {
-      for (const i of todo) i.redeemTried = true;
-      this.persist([...this.pending, ...batch, ...retry]);
-    }
+    for (const i of todo) out.set(i, 'retry');
+    if (this.deps.redeem === undefined) return out;
     const byMint = new Map<MintUrl, Pending[]>();
     for (const i of todo) {
       const m = i.msg.seederProofs.mint;
       byMint.set(m, [...(byMint.get(m) ?? []), i]);
     }
-    for (const [mint, items] of byMint) await this.redeemGroup(mint, items, retried, out);
+    // In the order they came: a full call that failed is then made again with the same PAYs, and the
+    // wallet takes up the swap that it has in its journal for them (ADR 0014).
+    for (const [mint, items] of byMint)
+      for (const some of inCalls(items, (i) => i.msg.seederProofs.proofs.length)) {
+        if (silent.isSlow(mint)) break;
+        // Record every attempt before making it: a crash mid-swap must restore as "tried" (F31).
+        // Only what is sent now: "tried" lets a "spent" PAY pass as our own lost swap.
+        const retried = new Set(some.filter((i) => i.redeemTried === true));
+        if (retried.size < some.length) {
+          for (const i of some) i.redeemTried = true;
+          this.persist();
+        }
+        await this.redeemGroup(mint, some, retried, out, silent);
+      }
     return out;
   }
 
+  /** One redeem of `items`. Sets their entry in `out` where it is not `retry`. */
   private async redeemGroup(
     mint: MintUrl,
     items: readonly Pending[],
     retried: ReadonlySet<Pending>,
     out: Map<Pending, 'redeemed' | 'retry' | 'double-spend'>,
+    silent: Silent,
   ): Promise<void> {
     const redeem = this.deps.redeem;
     if (redeem === undefined) return;
     const proofs = items.flatMap((i) => i.msg.seederProofs.proofs);
     try {
-      await redeem({ mint, proofs });
-      for (const i of items) out.set(i, 'redeemed');
+      await silent.ask(mint, SILENT_MINT_MS, () => redeem({ mint, proofs }));
+      this.redeemed(items, out);
       return;
     } catch (e) {
-      if ((e as { code?: unknown } | null)?.code !== 'spent') {
-        for (const i of items) out.set(i, 'retry');
-        return;
-      }
+      if (!isSpent(e)) return;
     }
     // "Spent": which PAY? Spent by a double-spender — or by us, in an earlier attempt whose
     // response was lost (F31)? Only a RETRY can be the latter: a replay of a set we redeemed long
     // ago (before a restart that lost the seen set) carries our witness too.
-    const verdict = async (i: Pending): Promise<'redeemed' | 'double-spend'> =>
-      retried.has(i) && (await this.ownSpend(i.msg.seederProofs)) ? 'redeemed' : 'double-spend';
+    // While nobody can say which, the PAY waits: its viewer must not be banned for that.
+    const verdict = async (i: Pending): Promise<'redeemed' | 'retry' | 'double-spend'> => {
+      if (!retried.has(i)) return 'double-spend';
+      if (silent.has(mint)) return 'retry';
+      try {
+        const { mint: at, proofs: set } = i.msg.seederProofs;
+        const ours = await silent.ask(
+          mint,
+          SILENT_MINT_MS,
+          async () => (await this.deps.spentByUs?.({ mint: at, proofs: set })) === true,
+        );
+        return ours ? 'redeemed' : 'double-spend';
+      } catch {
+        return 'retry';
+      }
+    };
+    const settle = async (i: Pending): Promise<void> => {
+      const v = await verdict(i);
+      if (v === 'redeemed') this.redeemed([i], out);
+      else out.set(i, v);
+    };
     if (items.length === 1) {
       const [only] = items;
-      if (only !== undefined) out.set(only, await verdict(only));
+      if (only !== undefined) await settle(only);
       return;
     }
     const check = this.deps.checkSpent;
-    if (check === undefined) {
-      // No NUT-07 to attribute it: redeem one PAY at a time (the old, per-PAY behaviour).
-      for (const i of items) await this.redeemGroup(mint, [i], retried, out);
-      return;
-    }
-    let flags: readonly boolean[];
-    try {
-      flags = await check({ mint, proofs });
-    } catch {
-      for (const i of items) out.set(i, 'retry');
+    let flags: readonly boolean[] | null = null;
+    if (check !== undefined)
+      try {
+        flags = await silent.ask(mint, SILENT_MINT_MS, () => check({ mint, proofs }));
+      } catch {
+        // As without the check.
+      }
+    if (flags === null) {
+      // Nobody says which: in halves, down to the spent one, so that it holds up only itself. The
+      // others stay together as far as that goes, for the mint takes its fee for every swap.
+      const half = Math.ceil(items.length / 2);
+      for (const some of [items.slice(0, half), items.slice(half)]) {
+        if (silent.isSlow(mint)) return;
+        await this.redeemGroup(mint, some, retried, out, silent);
+      }
       return;
     }
     const clean: Pending[] = [];
@@ -913,122 +1011,149 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
       const n = i.msg.seederProofs.proofs.length;
       const spent = flags.slice(k, k + n).some(Boolean);
       k += n;
-      if (spent) out.set(i, await verdict(i));
+      if (spent) await settle(i);
       else clean.push(i);
     }
     // The rest were not spent: redeem them together now (no recursion into another "spent"
     // split unless the mint changes its mind — then they come back next flush).
-    if (clean.length > 0) {
+    if (clean.length > 0 && !silent.has(mint)) {
       try {
-        await redeem({ mint, proofs: clean.flatMap((i) => i.msg.seederProofs.proofs) });
-        for (const i of clean) out.set(i, 'redeemed');
+        await silent.ask(mint, SILENT_MINT_MS, () =>
+          redeem({ mint, proofs: clean.flatMap((i) => i.msg.seederProofs.proofs) }),
+        );
+        this.redeemed(clean, out);
       } catch {
-        for (const i of clean) out.set(i, 'retry');
+        // Next flush.
       }
     }
   }
 
   /**
+   * `items` are redeemed. Saved at once, for the next call may take long: after a crash the mint
+   * would call them spent, and not every mint says by whom.
+   */
+  private redeemed(
+    items: readonly Pending[],
+    out: Map<Pending, 'redeemed' | 'retry' | 'double-spend'>,
+  ): void {
+    for (const i of items) {
+      out.set(i, 'redeemed');
+      i.stage = 'nutzap';
+      if (i.msg.creatorProofs.proofs.length === 0) this.inHand.delete(i);
+    }
+    this.persist();
+  }
+
+  /**
    * Forward the creator sets of `items` (all at the nutzap stage): grouped by creator key × mint ×
-   * core, one `nutzap` per group (F34). Before a set's FIRST nutzap its proofs are checked at the
-   * mint (F11): a spent one is a double-spend of the creator's share — ban, not forwarded. Only
-   * once: a retry after a nutzap that may have landed (and been redeemed by the creator) must not
-   * read the creator's own spend as fraud.
+   * core, one `nutzap` per group (F34), or more where a group is too large for one call. Before a
+   * set's FIRST nutzap its proofs are checked at the mint (F11): a spent one is a double-spend of the
+   * creator's share — ban, not forwarded. Only once: a retry after a nutzap that may have landed
+   * (and been redeemed by the creator) must not read the creator's own spend as fraud. Nor does it
+   * share a nutzap with new sets: a creator who has redeemed some of its proofs may not get the rest.
    */
   private async forwardAll(
     items: readonly Pending[],
-    retry: Pending[],
+    silent: Silent,
   ): Promise<{ nutzapped: number; failed: number }> {
     let nutzapped = 0;
     let failed = 0;
     const nutzap = this.deps.nutzap;
-    if (nutzap === undefined) {
-      retry.push(...items);
-      return { nutzapped, failed };
-    }
+    if (nutzap === undefined) return { nutzapped, failed };
     const groups = new Map<string, Pending[]>();
     for (const i of items) {
       const c = i.msg.creatorProofs;
-      const k = `${c.lockedTo.toLowerCase()}|${c.mint}|${i.msg.range.core}`;
+      const again = String(i.creatorChecked === true);
+      const k = `${c.lockedTo.toLowerCase()}|${c.mint}|${i.msg.range.core}|${again}`;
       groups.set(k, [...(groups.get(k) ?? []), i]);
     }
-    for (const group of groups.values()) {
+    const calls = [...groups.values()].flatMap((g) =>
+      inCalls(g, (i) => i.msg.creatorProofs.proofs.length),
+    );
+    for (const group of calls) {
+      const head = group[0];
+      if (head === undefined) continue;
+      const { lockedTo, mint } = head.msg.creatorProofs;
+      // The share of our own video is redeemed at its mint, not published.
+      const own = lockedTo.toLowerCase() === this.config.ownP2pk.toLowerCase();
+      const who = own ? mint : RELAYS;
+      if (own ? silent.isSlow(mint) : silent.has(RELAYS)) continue;
       let send = group;
+      /** Not checked: the mint did not say. */
+      const unanswered: Pending[] = [];
       const unchecked = group.filter((i) => i.creatorChecked !== true);
       const check = this.deps.checkSpent;
       if (check !== undefined && unchecked.length > 0) {
-        for (const i of unchecked) i.creatorChecked = true;
-        const first = unchecked[0];
         let flags: readonly boolean[] | null = null;
-        if (first !== undefined)
+        if (!silent.has(mint))
           try {
-            flags = await check({
-              mint: first.msg.creatorProofs.mint,
-              proofs: unchecked.flatMap((i) => i.msg.creatorProofs.proofs),
-            });
+            const proofs = unchecked.flatMap((i) => i.msg.creatorProofs.proofs);
+            flags = await silent.ask(mint, SILENT_MINT_MS, () => check({ mint, proofs }));
           } catch {
             flags = null; // a failed check does not block the nutzap
           }
-        if (flags !== null) {
-          const spent = new Set<Pending>();
-          let k = 0;
-          for (const i of unchecked) {
-            const n = i.msg.creatorProofs.proofs.length;
-            if (flags.slice(k, k + n).some(Boolean)) spent.add(i);
-            k += n;
+        const spent = new Set<Pending>();
+        let k = 0;
+        for (const i of unchecked) {
+          const n = i.msg.creatorProofs.proofs.length;
+          if (flags?.slice(k, k + n).some(Boolean) === true) spent.add(i);
+          else {
+            i.creatorChecked = true;
+            if (flags === null) unanswered.push(i);
           }
-          for (const i of spent) {
-            failed++;
-            this.doubleSpend(i.peer, i.msg.creatorProofs.mint, sum(i.msg.creatorProofs.proofs));
-          }
-          send = group.filter((i) => !spent.has(i));
+          k += n;
         }
+        // On disk before the nutzap: after a crash, the creator's own spend must not read as fraud.
+        // With what is spent, unchecked: if its ban is lost in the crash, the check finds it again.
+        this.persist();
+        for (const i of spent) {
+          failed++;
+          this.inHand.delete(i);
+          this.doubleSpend(i.peer, i.msg.creatorProofs.mint, sum(i.msg.creatorProofs.proofs));
+        }
+        send = group.filter((i) => !spent.has(i));
       }
-      const head = send[0];
-      if (head === undefined) continue;
+      if (send.length === 0) continue;
       const proofs = send.flatMap((i) => i.msg.creatorProofs.proofs);
       try {
-        await nutzap(
-          {
-            mint: head.msg.creatorProofs.mint,
-            unit: 'sat',
-            lockedTo: head.msg.creatorProofs.lockedTo,
-            proofs,
-          },
-          {
-            core: head.msg.range.core,
-            peers: [...new Set(send.map((i) => i.peer))],
-            pays: send.length,
-          },
+        await silent.ask(who, own ? SILENT_MINT_MS : SILENT_RELAYS_MS, () =>
+          nutzap(
+            { mint, unit: 'sat', lockedTo, proofs },
+            {
+              core: head.msg.range.core,
+              peers: [...new Set(send.map((i) => i.peer))],
+              pays: send.length,
+            },
+          ),
         );
         nutzapped += sum(proofs);
-      } catch {
-        retry.push(...send);
+        for (const i of send) this.inHand.delete(i);
+        this.persist(); // the next call may take long
+      } catch (e) {
+        if (isNotSent(e) && unanswered.length > 0) {
+          for (const i of unanswered) i.creatorChecked = false;
+          this.persist(); // the next call may take long
+        }
+        // Kept for the next flush, which begins with the others: there may be time for one only.
+        // The journal may keep the old order: after a restart these can be the first again.
+        for (const i of send) {
+          this.inHand.delete(i);
+          this.inHand.add(i);
+        }
       }
     }
     return { nutzapped, failed };
   }
 
-  /** F31: whether a "spent" seeder set was spent by this seeder itself (never throws). */
-  private async ownSpend(set: LockedProofSet): Promise<boolean> {
-    const check = this.deps.spentByUs;
-    if (check === undefined) return false;
-    try {
-      return await check({ mint: set.mint, proofs: set.proofs });
-    } catch {
-      return false;
-    }
-  }
-
   /**
-   * F12: hand the queue to the host's persistence hook (a failing hook never stops the engine).
-   * During a flush the queue is split between `pending` and the batch in hand, so the caller may
-   * pass the full list.
+   * F12: hand the queue to the host's persistence hook. One that fails never stops the engine, nor
+   * a flush: what cannot be saved is in memory only, and best redeemed and forwarded now.
+   * The hook forgets what it is not given, so this is always the full list, also during a flush.
    */
-  private persist(queue: readonly Pending[] = this.pending): void {
+  private persist(): void {
     const hook = this.deps.persistPending;
     if (hook === undefined) return;
-    const items: PendingPay[] = queue.map((p) => ({
+    const items: PendingPay[] = this.unfinished().map((p) => ({
       peer: p.peer,
       msg: p.msg,
       stage: p.stage,
@@ -1049,9 +1174,9 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
       // Read back from the host's storage: checked like any untrusted input.
       const stage: unknown = it.stage;
       if (!isPayMessageV5(it.msg) || (stage !== 'redeem' && stage !== 'nutzap')) continue;
-      this.seen.restore(
-        [...it.msg.seederProofs.proofs, ...it.msg.creatorProofs.proofs].map((p) => p.secret),
-      );
+      const proofs = [...it.msg.seederProofs.proofs, ...it.msg.creatorProofs.proofs];
+      if (proofs.length === 0) continue;
+      this.seen.restore(proofs.map((p) => p.secret));
       this.pending.push({
         peer: it.peer,
         msg: it.msg,
@@ -1064,7 +1189,11 @@ export class RealPaymentEngine implements PaymentEngine, UnpaidLedger {
 
   /** Accepted PAYs whose redemption or nutzap has not completed yet. */
   pendingCount(): number {
-    return this.pending.length;
+    return this.inHand.size + this.pending.length;
+  }
+
+  private unfinished(): readonly Pending[] {
+    return [...this.inHand, ...this.pending];
   }
 
   ban(peer: NostrPubkey, reason: string, noiseKey?: Uint8Array): void {

@@ -29,7 +29,7 @@ import {
   RateLimitError,
   type RequestFn,
 } from '@cashu/cashu-ts';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { CashuP2pkPubkey, MintUrl, Sats, UnixSeconds } from '../../contracts/index.js';
 import { TestMint } from '../../mocks/test-mint.js';
@@ -50,12 +50,31 @@ const TO = Buffer.from(getPubKeyFromPrivKey(new Uint8Array(32).fill(0x5a))).toSt
  * A transport that retries once after a lost answer, like any retrying transport: the first
  * request to a path in `lose` reaches the mint (it executes) and its answer is lost; the retry is
  * answered 429 by a rate limiter in front of the mint. `restoreDown` keeps NUT-09 unreachable.
+ * A path in `refuse` is answered with that error code and does not reach the mint.
  */
 function retrying(inner: RequestFn) {
-  const st = { lose: new Map<string, number>(), restoreDown: false, rateLimited: 0 };
+  const st = {
+    lose: new Map<string, number>(),
+    refuse: new Map<string, number>(),
+    restoreDown: false,
+    onRestore: (): void => undefined,
+    /** Paths whose requests do not reach the mint, and get no answer; who is told of one. */
+    unreachable: new Set<string>(),
+    onLost: (): Promise<void> => Promise.resolve(),
+    /** A paid mint quote reads PAID also once it is issued: the answer is from before that. */
+    stalePaid: false,
+    rateLimited: 0,
+  };
   const request: RequestFn = async <T>(args: Parameters<RequestFn>[0]): Promise<T> => {
     const path = new URL(args.endpoint).pathname;
+    if (path.endsWith('/v1/restore')) st.onRestore();
     if (st.restoreDown && path.endsWith('/v1/restore')) throw new NetworkError('connect ETIMEDOUT');
+    if (st.unreachable.has(path)) {
+      await st.onLost();
+      throw new NetworkError('connect ETIMEDOUT');
+    }
+    const code = st.refuse.get(path);
+    if (code !== undefined) throw new MintOperationError(code, 'refused');
     const left = st.lose.get(path) ?? 0;
     if (left > 0) {
       st.lose.set(path, left - 1);
@@ -63,7 +82,8 @@ function retrying(inner: RequestFn) {
       st.rateLimited++;
       throw new RateLimitError('429 Too Many Requests', 1000); // the retry, answered 429
     }
-    return inner<T>(args);
+    const answer = await inner<T>(args);
+    return st.stalePaid && path.includes('/v1/mint/quote/') ? { ...answer, state: 'PAID' } : answer;
   };
   return { st, request };
 }
@@ -288,5 +308,151 @@ describe('fix round 3: CashuMintConnections’ default sends each request once (
     await wallet.send(3 as Sats, { p2pk: TO, mint: MINT });
     expect(net.st.swapPosts).toBe(1);
     expect(await wallet.balance(MINT)).toBe(61);
+  });
+});
+
+describe('a second attempt with the outputs of the first, whose answer never came', () => {
+  // "Already spent", "pending" and cdk's "duplicate outputs": what a mint says when the first
+  // attempt has run, or still does.
+  for (const code of [11001, 11002, 11008])
+    it(`a receive refused with ${String(code)}: the entry stays, and what the mint signed is recovered`, async () => {
+      const { mint, net, store, wallet } = rig();
+      const set = { mint: MINT, proofs: mint.issue(16) };
+      net.st.lose.set('/v1/swap', 1);
+      net.st.restoreDown = true;
+      await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+      const first = await store.pending(MINT);
+      net.st.refuse.set('/v1/swap', code);
+      await expect(wallet.receive(set)).rejects.toThrow();
+      expect(await store.pending(MINT)).toEqual(first);
+      net.st.restoreDown = false;
+      expect(await wallet.recoverPending()).toEqual({ recovered: 1, left: 0 });
+      expect(await wallet.balance(MINT)).toBe(16);
+    });
+
+  // "Already issued", and what cdk-mintd says instead: "invoice already paid or pending".
+  for (const code of [20002, 20006])
+    it(`a top-up refused with ${String(code)}: the same`, async () => {
+      const { mint, net, store, wallet } = rig();
+      const q = await wallet.mintQuote(MINT, 16 as Sats);
+      mint.payQuote(q.quoteId);
+      net.st.lose.set('/v1/mint/bolt11', 1);
+      net.st.restoreDown = true;
+      net.st.stalePaid = true;
+      await expect(wallet.pollQuote(q)).rejects.toMatchObject({ code: 'mint-error' });
+      const first = await store.pending(MINT);
+      expect(first).toHaveLength(1);
+      net.st.refuse.set('/v1/mint/bolt11', code);
+      await expect(wallet.pollQuote(q)).rejects.toMatchObject({ code: 'mint-error' });
+      expect(await store.pending(MINT)).toEqual(first);
+      net.st.restoreDown = false;
+      expect(await wallet.recoverPending()).toEqual({ recovered: 1, left: 0 });
+      expect(await wallet.balance(MINT)).toBe(16);
+    });
+
+  for (const kind of ['receive', 'top-up'] as const)
+    it(`a ${kind} that gets no answer either: the wait begins again, for this one may still be in flight`, async () => {
+      const { clock, mint, net, store, wallet } = rig();
+      const set = { mint: MINT, proofs: mint.issue(16) };
+      const q = await wallet.mintQuote(MINT, 16 as Sats);
+      mint.payQuote(q.quoteId);
+      const attempt = () => (kind === 'receive' ? wallet.receive(set) : wallet.pollQuote(q));
+      net.st.unreachable.add('/v1/swap').add('/v1/mint/bolt11');
+      await expect(attempt()).rejects.toMatchObject({ code: 'mint-error' });
+      const [first] = await store.pending(MINT);
+      clock.t += PENDING_SETTLE_AFTER_S - 10;
+      const resent = clock.t;
+      // It is in the journal before the request goes out: the app may stop meanwhile.
+      const during: unknown[] = [];
+      net.st.onLost = async () => {
+        during.push(...(await store.pending(MINT)));
+      };
+      await expect(attempt()).rejects.toMatchObject({ code: 'mint-error' });
+      expect(during).toEqual([{ ...first, resent }]);
+      clock.t += 20;
+      expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 1 });
+      expect(await store.pending(MINT)).toEqual([{ ...first, resent }]);
+      // Who asks how old it is hears of the first attempt; the settle loop knows of both.
+      expect(await wallet.settleSchedule()).toEqual({
+        count: 1,
+        overdue: 1,
+        next: resent + PENDING_SETTLE_AFTER_S,
+      });
+      clock.t = resent + PENDING_SETTLE_AFTER_S;
+      expect(await wallet.settleSchedule()).toEqual({ count: 1, overdue: 1, next: null });
+      expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 0 });
+    });
+
+  it('a third one that is refused leaves the wait of the second', async () => {
+    const { clock, mint, net, store, wallet } = rig();
+    const set = { mint: MINT, proofs: mint.issue(16) };
+    net.st.unreachable.add('/v1/swap');
+    await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+    clock.t += 300;
+    await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+    const second = await store.pending(MINT);
+    expect(second).toMatchObject([{ created: T0, resent: T0 + 300 }]);
+    clock.t += 100;
+    net.st.unreachable.clear();
+    net.st.refuse.set('/v1/swap', 12002);
+    await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+    expect(await store.pending(MINT)).toEqual(second);
+    clock.t = T0 + 300 + PENDING_SETTLE_AFTER_S - 1;
+    expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 1 });
+    clock.t += 1;
+    expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 0 });
+  });
+
+  it('a mint that hangs when asked what it signed is asked about one entry, not about each', async () => {
+    const { mint, net, store, wallet } = rig();
+    let late = 0;
+    const real = Date.now.bind(Date);
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => real() + late);
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    net.st.unreachable.add('/v1/swap');
+    const sets = [1, 2, 4].map((amount) => ({ mint: MINT, proofs: mint.issue(amount) }));
+    for (const set of sets)
+      await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+    /** How often a settle asks, when the answers take so long, and come or do not. */
+    const settle = async (...answers: readonly (readonly [number, 'comes' | 'never'])[]) => {
+      let asked = 0;
+      net.st.onRestore = () => {
+        const [ms, answer] = answers[asked++] ?? [0, 'comes'];
+        late += ms;
+        if (answer === 'never') throw new NetworkError('connect ETIMEDOUT');
+      };
+      expect(await wallet.recoverPending()).toEqual({ recovered: 0, left: 3 });
+      return asked;
+    };
+    expect(await settle([30_000, 'never'])).toBe(1);
+    expect(await settle([6_000, 'never'], [6_000, 'never'])).toBe(2);
+    expect(await settle([100, 'never'], [100, 'never'], [100, 'never'])).toBe(3);
+    expect(await settle([30_000, 'comes'], [100, 'never'], [100, 'never'])).toBe(3);
+    // One that was not asked about is known all the same: its receive goes on with that entry.
+    net.st.onRestore = () => {
+      late += 30_000;
+      throw new NetworkError('connect ETIMEDOUT');
+    };
+    await expect(wallet.receive(sets[2]!)).rejects.toMatchObject({ code: 'mint-error' });
+    expect(await store.pending(MINT)).toHaveLength(3);
+  });
+
+  it('that is refused although the first never ran: the entry goes when its wait is over', async () => {
+    const { clock, mint, net, store, wallet } = rig();
+    const set = { mint: MINT, proofs: mint.issue(16) };
+    net.st.unreachable.add('/v1/swap');
+    await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+    net.st.unreachable.clear();
+    clock.t += 60;
+    net.st.refuse.set('/v1/swap', 12002);
+    await expect(wallet.receive(set)).rejects.toMatchObject({ code: 'mint-error' });
+    expect(await store.pending(MINT)).toHaveLength(1);
+    clock.t += PENDING_SETTLE_AFTER_S - 60;
+    expect(await wallet.recoverPending()).toMatchObject({ left: 0 });
+    expect(await store.pending(MINT)).toEqual([]);
+    net.st.refuse.clear();
+    expect(await wallet.receive(set)).toBe(16);
   });
 });

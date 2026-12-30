@@ -37,6 +37,7 @@ export {
   type PaymentEngineDeps,
   type PendingPay,
 } from './engine.js';
+export { NotSentError } from './not-sent.js';
 export { RangeSet } from './range-set.js';
 export {
   OWED_LIMITS,

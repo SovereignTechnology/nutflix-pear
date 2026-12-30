@@ -74,7 +74,10 @@ export function nutzapPublisher(
   return async (set, ctx) => {
     const recipient = o.recipientFor(set.lockedTo);
     if (recipient === undefined)
-      throw new Error('nutzap: no creator pubkey is configured for this P2PK key');
+      // The code of the engine's `NotSentError` (nostr/ loads no payment code, ADR 0022).
+      throw Object.assign(new Error('nutzap: no creator pubkey is configured for this P2PK key'), {
+        code: 'not-sent',
+      });
     const video = o.videoEventFor?.(ctx.core);
     const ev = await o.signer.signEvent({
       kind: NostrKind.NutzapPayout,

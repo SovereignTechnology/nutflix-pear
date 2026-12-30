@@ -16,6 +16,9 @@
  *     `JOURNAL_COMPACT_FACTOR` lines per live PAY (and at least 64). Disk traffic stays
  *     proportional to changes, not to the queue: a whole-file rewrite per change is quadratic
  *     while a mint is down and the queue grows.
+ *   - Additions are written before removals, and an addition replaces an older line of the same PAY,
+ *     in its place: an append that is cut short never takes a PAY away, and the queue keeps its order
+ *     (a redeem that is made again must be for the same PAYs).
  *   - A torn LAST line is a crash mid-append and is skipped. Any other damage throws
  *     `JournalReadError`: the caller refuses to start rather than drop accepted payments.
  *
@@ -37,7 +40,7 @@ export class JournalReadError extends Error {
 /**
  * Which PAY a journal line is about. The first proof secrets make it unique (a secret is accepted
  * once); stage and flags are part of it, so a PAY that moves on (redeem → nutzap, a redeem tried)
- * is one removal plus one addition.
+ * is one addition plus one removal.
  */
 export function journalKey(p: PendingPay): string {
   const s = p.msg.seederProofs.proofs[0]?.secret ?? '';
@@ -53,6 +56,13 @@ export function journalKey(p: PendingPay): string {
     s,
     c,
   ].join('|');
+}
+
+/** Which PAY it is, whatever its stage, flags and account. */
+function payId(p: PendingPay): string {
+  const s = p.msg.seederProofs.proofs[0]?.secret ?? '';
+  const c = p.msg.creatorProofs.proofs[0]?.secret ?? '';
+  return s === '' && c === '' ? journalKey(p) : `${s}|${c}`;
 }
 
 /** The journal as just `items` (what a compaction writes). */
@@ -72,7 +82,10 @@ export function replayJournal(text: string): PendingPay[] {
   };
   const rows = text.split('\n');
   const last = rows.length - 1;
-  const live = new Map<string, PendingPay>();
+  /** The newest line of each PAY, by `payId`: one that is replaced keeps its place in the queue. */
+  const live = new Map<string, { readonly key: string; readonly pay: PendingPay }>();
+  /** `journalKey` → `payId` of every line. */
+  const ids = new Map<string, string>();
   let header = false;
   for (const [i, row] of rows.entries()) {
     if (row === '') continue;
@@ -91,18 +104,25 @@ export function replayJournal(text: string): PendingPay[] {
       header = true;
       continue;
     }
-    if (typeof o?.d === 'string') live.delete(o.d);
-    else if (typeof o?.a === 'object' && o.a !== null) {
-      let k: string;
+    if (typeof o?.d === 'string') {
+      const id = ids.get(o.d);
+      // Not when a newer line has replaced the one that goes.
+      if (id !== undefined && live.get(id)?.key === o.d) live.delete(id);
+    } else if (typeof o?.a === 'object' && o.a !== null) {
+      const pay = o.a as PendingPay;
+      let key: string;
+      let id: string;
       try {
-        k = journalKey(o.a as PendingPay);
+        key = journalKey(pay);
+        id = payId(pay);
       } catch {
         return refuse();
       }
-      live.set(k, o.a as PendingPay);
+      ids.set(key, id);
+      live.set(id, { key, pay });
     } else return refuse();
   }
-  return header ? [...live.values()] : refuse();
+  return header ? [...live.values()].map((l) => l.pay) : refuse();
 }
 
 /** Where the journal's bytes go. Both must be durable (fsynced) before returning. */
@@ -149,14 +169,14 @@ export class PendingJournalCore {
     for (const it of items) next.set(journalKey(it), it);
     let out = '';
     let n = 0;
-    for (const k of this.live.keys())
-      if (!next.has(k)) {
-        out += `${JSON.stringify({ d: k })}\n`;
-        n++;
-      }
     for (const [k, it] of next)
       if (!this.live.has(k)) {
         out += `${JSON.stringify({ a: it })}\n`;
+        n++;
+      }
+    for (const k of this.live.keys())
+      if (!next.has(k)) {
+        out += `${JSON.stringify({ d: k })}\n`;
         n++;
       }
     if (n === 0 && !this.mustRewrite) return;

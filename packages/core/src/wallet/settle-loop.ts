@@ -6,7 +6,8 @@
  * first — so the held sats never came back before a restart. This loop runs `recoverPending`
  * whenever the journal next has something to decide:
  *
- *   - at `created + PENDING_SETTLE_AFTER_S` (plus a margin) of the earliest entry still young;
+ *   - at `created + PENDING_SETTLE_AFTER_S` (plus a margin) of the earliest entry still young, and
+ *     that long after the last attempt (`resent`) of one whose request went out again;
  *   - for entries past it already (a melt the mint still reports PENDING, a mint that could not
  *     be asked), again after a retry delay: 30 s, doubling while settles decide nothing, up to
  *     `PENDING_SETTLE_AFTER_S`; back to 30 s once one does;

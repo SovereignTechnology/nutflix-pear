@@ -95,6 +95,11 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
   quality was tried, and stayed paused when nobody was seeding that one.
 - **A free video left before it started is closed.** Each one kept a place until a restart, and
   with four of them no free video played.
+- **What viewers pay for the videos you seed gets through a crash or an outage.** The app redeems
+  accepted payments a little later, many at once. A crash at that point, or a mint that did not
+  answer, could lose some of them, leave the others waiting, or ban a viewer who had paid. What
+  each step has done is now saved before the next one, as long as the disk can be written, and a
+  mint that gives no answer holds up only its own payments.
 
 ### Security
 

@@ -1004,7 +1004,7 @@ export class MoneyPlane {
     this.ownMint(a.set.mint);
     // The user's own video: the creator share is ours — redeem it rather than nutzap ourselves.
     if (a.set.lockedTo.toLowerCase() === this.p2pk.toLowerCase()) {
-      await this.wallet.receive(a.set);
+      await this.receiveOwnShare(a.set);
       return undefined;
     }
     const creator = this.creators.get(a.set.lockedTo.toLowerCase());
@@ -1017,6 +1017,22 @@ export class MoneyPlane {
       recipientFor: () => creator,
     })(a.set, { core: a.core });
     return undefined;
+  }
+
+  /**
+   * Redeem a creator share that is ours. The worker asks again when it did not get the answer, and
+   * then with later shares in the same set. What is spent by now we have: only our key can spend it.
+   */
+  private async receiveOwnShare(set: HostMethodTable['seller.nutzap'][0]['set']): Promise<void> {
+    try {
+      await this.wallet.receive(set);
+    } catch (err) {
+      if (!(err instanceof walletMod.WalletError && err.code === 'spent')) throw err;
+      const spent = await this.wallet.checkSpent(set);
+      const proofs = set.proofs.filter((_, i) => spent[i] !== true);
+      if (proofs.length === set.proofs.length) throw err;
+      if (proofs.length > 0) await this.wallet.receive({ mint: set.mint, proofs });
+    }
   }
 
   private open(): void {

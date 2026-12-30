@@ -38,10 +38,12 @@ import { DEFAULT_WINDOW_BLOCKS, payProtocol, payment } from '@sovit/core';
 import { JournalReadError, PendingJournalCore, replayJournal } from '@sovit/seeder';
 import type { Logger } from '@sovit/seeder';
 
+import { IpcError } from '../../ipc/errors.js';
 import type { SessionId } from '../../ipc/protocol.js';
 import type { HostMethod, HostMethodTable, WorkerInit } from '../../ipc/worker-protocol.js';
 import type { StateFs } from '../runtime.js';
 import type { WorkerProviders } from '../providers.js';
+import { HostGoneError } from '../rpc.js';
 import { dleqVerifier, type DleqVerifier, type SpawnDleqThread } from './dleq-thread.js';
 
 export type HostRequester = <M extends HostMethod>(
@@ -237,6 +239,17 @@ export function realProviders(o: RealProviderOptions): RealProviders {
     verify: (proof, keyset) => payment.proofDleqOk(proof, keyset),
     logger: log,
   });
+  // The folder is the same for every account of this app. What another one was paid stays in the
+  // journal until it is back: only its key can redeem it, and it would hold up what is redeemed
+  // together with it. A creator's share can go out from any account, but not that of the other
+  // account's own video: it redeems that one itself.
+  const others = pending.filter((p) => {
+    const paid = p.msg.seederProofs.lockedTo.toLowerCase();
+    return (
+      paid !== payments.p2pk.toLowerCase() &&
+      (p.stage === 'redeem' || p.msg.creatorProofs.lockedTo.toLowerCase() === paid)
+    );
+  });
   const engine = new payment.RealPaymentEngine({
     config: {
       windowBlocks: DEFAULT_WINDOW_BLOCKS,
@@ -258,11 +271,23 @@ export function realProviders(o: RealProviderOptions): RealProviders {
     checkSpent: (set) => request('seller.checkSpent', { mint: set.mint, proofs: set.proofs }),
     spentByUs: (set) => request('seller.spentByUs', { mint: set.mint, proofs: set.proofs }),
     nutzap: async (set, ctx) => {
-      await request('seller.nutzap', { set, core: ctx.core });
+      try {
+        await request('seller.nutzap', { set, core: ctx.core });
+      } catch (err) {
+        // The host was gone, or it knows no creator for this share yet: nothing was published. Our own
+        // share is redeemed there, and what fails after that may carry any code.
+        const own = set.lockedTo.toLowerCase() === payments.p2pk.toLowerCase();
+        if (
+          err instanceof HostGoneError ||
+          (!own && err instanceof IpcError && err.code === 'not-found')
+        )
+          throw new payment.NotSentError(err.message, { cause: err });
+        throw err;
+      }
     },
     persistPending: (items) => {
       try {
-        journal.persist(items);
+        journal.persist([...others, ...items]);
       } catch (err) {
         log.error('pending-PAY write failed: accepted payments are in memory only', {
           error: err,
@@ -271,8 +296,12 @@ export function realProviders(o: RealProviderOptions): RealProviders {
       }
     },
   });
-  engine.restorePending(pending);
-  if (pending.length > 0) log.info('restored accepted PAYs', { pending: engine.pendingCount() });
+  engine.restorePending(pending.filter((p) => !others.includes(p)));
+  if (pending.length > 0)
+    log.info('restored accepted PAYs', {
+      pending: engine.pendingCount(),
+      otherAccounts: others.length,
+    });
 
   // The host signs our HELLO; it sees only the challenge (and signs nothing else for us).
   const hostSigner = {

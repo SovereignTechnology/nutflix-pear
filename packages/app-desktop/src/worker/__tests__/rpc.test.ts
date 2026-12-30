@@ -21,7 +21,7 @@ import type {
   WorkerToHost,
 } from '../../ipc/worker-protocol.js';
 import type { WorkerRequest } from '../host.js';
-import { WorkerRpc } from '../rpc.js';
+import { HostGoneError, WorkerRpc } from '../rpc.js';
 
 const SID = '0123456789abcdef0123456789abcdef';
 const R0 = mocks.VIDEOS[0]!.renditions[0]!;
@@ -239,6 +239,16 @@ describe('WorkerRpc', () => {
     const p5 = r.rpc.request('studio.publish', draft);
     r.rpc.end();
     await expect(p5).rejects.toMatchObject({ code: 'backend-down' });
+    await expect(p5).rejects.not.toBeInstanceOf(HostGoneError); // the host may have done it
+    // Asked after the end: refused at once, not at the deadline, and nothing is written.
+    const written = r.out.length;
+    const late = r.rpc.request('studio.publish', draft);
+    await expect(late).rejects.toMatchObject({
+      code: 'backend-down',
+      message: expect.stringContaining('host pipe closed') as string,
+    });
+    await expect(late).rejects.toBeInstanceOf(HostGoneError);
+    expect(r.out).toHaveLength(written);
   });
 
   it('the default worker → host deadline is WORKER_HOST_REQUEST_TIMEOUT_MS, pay.build included (ADR 0012 amendment)', async () => {

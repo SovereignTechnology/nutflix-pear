@@ -89,7 +89,7 @@ describe('PendingJournalCore', () => {
     expect(m.disk().trim().split('\n')).toHaveLength(1 + 2 + 2);
     expect(replayJournal(m.disk()).map((p) => p.msg.range.fromBlock)).toEqual([8, 12]);
     j.persist([pay(2, 'nutzap'), pay(3)]); // a stage change: one removal + one addition
-    expect(replayJournal(m.disk()).map((p) => p.stage)).toEqual(['redeem', 'nutzap']);
+    expect(replayJournal(m.disk()).map((p) => p.stage)).toEqual(['nutzap', 'redeem']);
     expect(j.size).toBe(2);
   });
 
@@ -112,6 +112,35 @@ describe('PendingJournalCore', () => {
     expect(() => replayJournal(`${good}{"a":{"pe\n`)).toThrow(JournalReadError);
     expect(() => replayJournal('{"format":"other","v":1}\n')).toThrow(JournalReadError);
     expect(() => replayJournal('')).toThrow(JournalReadError);
+  });
+
+  it('an append that is cut short anywhere takes no PAY away, brings none twice, and moves none', () => {
+    const m = memory();
+    const j = new PendingJournalCore(m.io, []);
+    j.compact();
+    j.persist([pay(1), pay(2), pay(3)]);
+    const before = m.disk();
+    // All of them move on, and one to another account.
+    j.persist([
+      { ...pay(1, 'nutzap'), peer: 'ef'.repeat(32) },
+      pay(2, 'nutzap'),
+      { ...pay(3), redeemTried: true },
+    ] as PendingPay[]);
+    const appended = m.disk().slice(before.length);
+    for (let n = 0; n <= appended.length; n++)
+      expect(blocks(before + appended.slice(0, n))).toEqual([4, 8, 12]);
+    expect(replayJournal(m.disk()).map((p) => p.stage)).toEqual(['nutzap', 'nutzap', 'redeem']);
+  });
+
+  // A redeem carries 64 proofs at most, and the wallet takes up a swap only for the same proofs.
+  it('PAYs that were tried stay before those that were not', () => {
+    const m = memory();
+    const j = new PendingJournalCore(m.io, []);
+    j.compact();
+    const queue = Array.from({ length: 65 }, (_, n) => pay(n));
+    j.persist(queue);
+    j.persist(queue.map((p, n) => (n < 64 ? { ...p, redeemTried: true } : p)));
+    expect(blocks(m.disk())).toEqual(queue.map((p) => p.msg.range.fromBlock));
   });
 
   // The engine swallows the hook's error and acknowledges the PAY anyway, so a write that failed

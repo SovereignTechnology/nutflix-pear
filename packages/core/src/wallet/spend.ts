@@ -232,6 +232,9 @@ export interface SpendContext {
  */
 export const PENDING_SETTLE_AFTER_S = 600;
 
+/** A mint that was waited for this long in vain, in one settle, is not asked about more entries. */
+const RESTORE_HANGS_MS = 10_000;
+
 export type WalletErrorCode =
   | 'invalid-argument'
   | 'insufficient-funds'
@@ -726,12 +729,12 @@ export class Spender {
         [],
         output.type === 'deterministic',
       );
-    if (prior === undefined) await this.ctx.store.commit({ mint, spent: [], added: [], begin: op });
+    await this.open(op, prior !== undefined);
     let fresh: Proof[];
     try {
       fresh = (await w.completeSwap(preview)).keep;
     } catch (e) {
-      const r = await this.afterFailure(w, op, e, memo);
+      const r = await this.afterFailure(w, op, e, memo, prior !== undefined);
       if (r !== null) return proofTotal(r.keep.map(fromCashu)) as Sats;
       throw receiveError(e);
     }
@@ -972,14 +975,14 @@ export class Spender {
           [],
           output.type === 'deterministic',
         ));
-    if (op !== undefined && prior === undefined)
-      await this.ctx.store.commit({ mint: quote.mint, spent: [], added: [], begin: op });
+    if (op !== undefined) await this.open(op, prior !== undefined);
     let proofs: Proof[];
     try {
       proofs = await w.completeMint(preview);
     } catch (e) {
       if (op === undefined) await this.collided(w, e, quote.mint);
-      const r = op === undefined ? null : await this.afterFailure(w, op, e, memo);
+      const r =
+        op === undefined ? null : await this.afterFailure(w, op, e, memo, prior !== undefined);
       if (r !== null) return proofTotal(r.keep.map(fromCashu)) as Sats;
       throw new WalletError('mint-error', `minting failed (${errorName(e)})`);
     }
@@ -1009,8 +1012,8 @@ export class Spender {
   /**
    * Whether EVERY proof of `set` was spent with a witness signed by this wallet's key — i.e. by
    * us, in a swap whose response was lost (security review F31), not by a double-spender, who
-   * cannot sign with our key. `false` when any proof is unspent, lacks a witness, or the mint
-   * cannot be asked.
+   * cannot sign with our key. `false` when any proof is unspent or lacks a witness. Throws when the
+   * mint cannot be asked: that is no answer, and a viewer would be banned on a `false`.
    */
   async spentByUs(set: {
     readonly mint: MintUrl;
@@ -1018,33 +1021,30 @@ export class Spender {
   }): Promise<boolean> {
     const key = this.ctx.key;
     if (key === undefined || set.proofs.length === 0) return false;
-    try {
-      return await this.exclusive(set.mint, async () => {
-        const w = await this.ctx.mints.wallet(set.mint);
-        const states = await w.checkProofsStates(
-          set.proofs.map((p) => ({ secret: p.secret, id: p.id })),
+    return this.exclusive(set.mint, async () => {
+      const w = await this.ctx.mints.wallet(set.mint);
+      const states = await w.checkProofsStates(
+        set.proofs.map((p) => ({ secret: p.secret, id: p.id })),
+      );
+      if (states.length !== set.proofs.length)
+        throw new WalletError('bad-mint-response', 'checkstate answered for the wrong proofs');
+      return set.proofs.every((p, i) => {
+        const st = states[i];
+        if (st?.state !== 'SPENT' || typeof st.witness !== 'string') return false;
+        let sigs: unknown;
+        try {
+          sigs = (JSON.parse(st.witness) as { signatures?: unknown }).signatures;
+        } catch {
+          return false;
+        }
+        return (
+          Array.isArray(sigs) &&
+          sigs.some(
+            (sig) => typeof sig === 'string' && schnorrVerifyMessage(sig, p.secret, key.pubkey),
+          )
         );
-        if (states.length !== set.proofs.length) return false;
-        return set.proofs.every((p, i) => {
-          const st = states[i];
-          if (st?.state !== 'SPENT' || typeof st.witness !== 'string') return false;
-          let sigs: unknown;
-          try {
-            sigs = (JSON.parse(st.witness) as { signatures?: unknown }).signatures;
-          } catch {
-            return false;
-          }
-          return (
-            Array.isArray(sigs) &&
-            sigs.some(
-              (sig) => typeof sig === 'string' && schnorrVerifyMessage(sig, p.secret, key.pubkey),
-            )
-          );
-        });
       });
-    } catch {
-      return false;
-    }
+    });
   }
 
   /**
@@ -1651,21 +1651,50 @@ export class Spender {
   }
 
   /**
+   * The request of `op` is about to go out. The entry of an earlier attempt gets the time of this one
+   * (`PendingOp.resent`), before the request: the app may stop while the mint still works on it.
+   */
+  private open(op: PendingOp, again: boolean): Promise<unknown> {
+    return again
+      ? this.rewrite({ ...op, resent: this.now() })
+      : this.ctx.store.commit({ mint: op.mint, spent: [], added: [], begin: op });
+  }
+
+  /** `op` in place of the entry with its id. */
+  private rewrite(op: PendingOp): Promise<unknown> {
+    return this.ctx.store.commit({
+      mint: op.mint,
+      spent: [],
+      added: [],
+      settle: [op.id],
+      begin: op,
+    });
+  }
+
+  /**
    * A journaled request failed. Refused by the mint: nothing executed, the journal entry goes.
    * Otherwise (no answer, or "already signed"): recover what the mint signed; `null` when it
    * signed nothing (yet) — the entry stays, for a retry or a later settle. A counter collision
    * (ADR 0016 §4) throws `CounterCollision` (the entry is gone) for `twice` to run it again.
+   *
+   * `again`: the entry is the one of an earlier attempt whose answer never came. A refusal is then
+   * about this attempt only, and often because the first one ran ("already spent", "outputs already
+   * signed", under whatever code): the entry stays until the mint has been asked, or its wait is over.
    */
   private async afterFailure(
     w: CashuTsWallet,
     op: PendingOp,
     e: unknown,
     memo: string,
+    again = false,
   ): Promise<Restored | null> {
-    if (await this.refused(w, op, e)) {
+    if (!again && (await this.refused(w, op, e))) {
       await this.drop(op);
       return null;
     }
+    // This attempt is not in flight any more: the wait is that of the earlier ones again. Else an
+    // entry that the mint always refuses would never go.
+    if (again && isDefinitive(e)) await this.rewrite(op);
     const r = await this.resolveSafe(w, op, true, memo);
     if (r.state === 'collision') throw new CounterCollision();
     return r.state === 'executed' ? r : null;
@@ -1711,8 +1740,16 @@ export class Spender {
     const left: PendingOp[] = [];
     const recovered = new Map<string, number>();
     const ops = this.ctx.store.pending === undefined ? [] : await this.ctx.store.pending(mint);
+    let waited = 0;
     for (const op of ops) {
+      // One timeout, not one for each entry: whoever settles waits for all of them.
+      if (waited >= RESTORE_HANGS_MS) {
+        left.push(op);
+        continue;
+      }
+      const from = Date.now();
       const r = await this.resolveSafe(w, op, false);
+      if (r.state === 'unknown') waited += Date.now() - from;
       if (r.state === 'executed')
         recovered.set(opKey(op.kind, op.key), proofTotal(r.keep.map(fromCashu)));
       else if (r.state !== 'absent' && r.state !== 'collision') left.push(op);
@@ -1810,7 +1847,7 @@ export class Spender {
       return { state: 'executed', keep: got.keep, send: got.send };
     }
     if (fresh) return { state: 'waiting' };
-    const young = this.now() - op.created < PENDING_SETTLE_AFTER_S;
+    const young = this.now() - (op.resent ?? op.created) < PENDING_SETTLE_AFTER_S;
     if (op.kind === 'melt') return this.resolveMelt(w, op, young);
     if (young) return { state: 'waiting' };
     if (op.spends.length === 0) {

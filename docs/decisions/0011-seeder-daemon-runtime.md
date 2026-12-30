@@ -291,8 +291,16 @@ While a mint is down nothing redeems: the engine's queue of accepted PAYs grew w
 - **An append-only journal** (`wallet/pending.jsonl`, `PendingJournal`):
   - a header line, then one line per PAY added or gone, fsynced before the engine's synchronous
     `persistPending` hook returns — so a viewer is still told "paid" only once its proofs are on
-    disk;
-  - a PAY that moves on (redeem → nutzap, a redeem tried) is one removal plus one addition;
+    disk, unless that write fails (§3: the hook's error is logged and the PAY accepted all the same);
+  - a PAY that moves on (redeem → nutzap, a redeem tried) is one addition plus one removal, in this
+    order: the addition replaces the older line in its place, so an append that is cut short loses
+    no PAY, and after a restart the PAYs are redeemed in the same order as before it;
+  - a flush saves what each redeem and each nutzap has done before it makes the next call. While
+    these writes succeed, a crash repeats only calls whose outcome is not known, such as the one
+    that was running, and what never went out is still there to be sent; while they fail, it repeats
+    all since the last write that succeeded. The flush goes on all the same: a PAY accepted
+    meanwhile is in memory only, and a crash would take with it what was held back. A nutzap that
+    goes out twice pays nobody twice, for its proofs can be redeemed once;
   - compaction rewrites just the live queue atomically once the journal passes
     `max(64, 4 × live)` lines, and at every start;
   - a torn LAST line is a crash mid-append; any other damage refuses to start;
