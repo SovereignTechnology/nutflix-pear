@@ -156,11 +156,11 @@ describe('Wallet', () => {
     const app = await start({ name: 'home' }, A);
     await app.fund();
     expect(app.invoices()).toBe(1);
-    await app.become(A_LOCKED);
-    await app.become(A);
-    expect(app.invoices()).toBe(1);
     // Followed again, it asks again.
     await app.fund();
+    expect(app.invoices()).toBe(2);
+    await app.become(A_LOCKED);
+    await app.become(A);
     expect(app.invoices()).toBe(2);
   });
 
