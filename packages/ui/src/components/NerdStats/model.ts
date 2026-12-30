@@ -162,10 +162,12 @@ export function statRows(
   if (stats.bandwidthEstimate !== undefined && stats.bandwidthEstimate > 0) {
     rows.push(['Bandwidth estimate', `${(stats.bandwidthEstimate / 1e6).toFixed(2)} Mb/s`]);
   }
-  const down = stats.sources.reduce((n, s) => n + s.bytesDown, 0);
+  // Start-up files peers sent (v23) are in no source's count.
+  const startBytes = stats.startFiles?.bytes ?? 0;
+  const down = stats.sources.reduce((n, s) => n + s.bytesDown, startBytes);
   const fromPeers = stats.sources
     .filter((s) => s.kind !== 'origin')
-    .reduce((n, s) => n + s.bytesDown, 0);
+    .reduce((n, s) => n + s.bytesDown, startBytes);
   const up = stats.sources.reduce((n, s) => n + s.bytesUp, 0);
   rows.push([
     'From peers',
@@ -187,6 +189,13 @@ export function statRows(
     if (webrtc === 'blocked') {
       rows.push(['WebRTC', 'blocked in this browser: no peer can connect']);
     }
+  }
+  if (stats.startFiles !== undefined) {
+    const { files, bytes } = stats.startFiles;
+    rows.push([
+      'Start-up files',
+      files > 0 ? `${String(files)} from peers (${formatByteCount(bytes)})` : 'none from peers',
+    ]);
   }
   if (up > 0) rows.push(['Uploaded', formatByteCount(up)]);
   if (stats.peers !== undefined) {

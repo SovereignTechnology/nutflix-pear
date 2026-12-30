@@ -3,14 +3,21 @@
  * player started stopped on detach and close, the player's refusal kept, renditions from its
  * levels by their rendition ids, and what the play allows handed to the player (pear #97).
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { MediaElementLike, NfxAddress } from '@sovit/core';
 
 import { FakeNfxPlayer } from '../../__tests__/support/fake-nfx-lib.js';
 import { tick } from '../../__tests__/support/nfx.js';
 import { WebAdapterError } from '../../errors.js';
-import { WEB_MAX_PLAY_PROBLEMS, WebNfxSession, originSource, problemOf } from '../session.js';
+import {
+  PEERS_ONLY_BLOCKED,
+  PEERS_ONLY_OPEN_WAIT_MS,
+  WEB_MAX_PLAY_PROBLEMS,
+  WebNfxSession,
+  originSource,
+  problemOf,
+} from '../session.js';
 
 const ADDR = `38504:${'a'.repeat(64)}:nfx:testnet:1:v` as NfxAddress;
 
@@ -463,36 +470,123 @@ describe('WebNfxSession', () => {
     expect(player.last.options.segmentSource).toBe('peers-then-https');
   });
 
-  it('v20: a switch while the player opens reaches it, and a refused one stops the play', async () => {
-    for (const refuse of [false, true]) {
-      const player = new FakeNfxPlayer();
-      const kept: boolean[] = [];
-      const s = switchable(player, kept);
-      let open = (): void => undefined;
+  it('a switch while the player opens starts it again with the new source, on the same element', async () => {
+    const player = new FakeNfxPlayer();
+    const kept: boolean[] = [];
+    const s = switchable(player, kept);
+    const opened: (() => void)[] = [];
+    const hold = (): void => {
       player.hold = new Promise((resolve) => {
-        open = resolve;
+        opened.push(resolve);
       });
-      player.onSession = (lib) => {
-        lib.refuseSegmentSource = refuse;
-      };
-      attach(s, document.createElement('video'));
-      await tick();
-      const lib = player.last.session;
-      expect(player.last.options.segmentSource).toBe('peers-then-https');
+    };
+    hold();
+    const el = document.createElement('video');
+    const detach = attach(s, el);
+    await tick();
+    expect(player.last.options.segmentSource).toBe('peers-then-https');
+    const first = player.last;
+    // HTTPS off: with peers alone the player may never open, so it is not waited for.
+    hold();
+    await s.setPeersOnly?.(true);
+    await tick();
+    expect(player.opens).toHaveLength(2);
+    expect(first.options.signal?.aborted).toBe(true);
+    expect(player.last.el).toBe(el);
+    expect(player.last.options.segmentSource).toBe('peers-only');
+    const second = player.last;
+    // HTTPS back on: a player that waits for peers would never have heard it.
+    hold();
+    await s.setPeersOnly?.(false);
+    await tick();
+    expect(player.opens).toHaveLength(3);
+    expect(second.options.signal?.aborted).toBe(true);
+    expect(player.last.options.segmentSource).toBe('peers-then-https');
+    // The same choice again starts nothing.
+    await s.setPeersOnly?.(false);
+    await tick();
+    expect(player.opens).toHaveLength(3);
+    expect(kept).toEqual([true, false, false]);
+    // The players told to stop are destroyed if they open after all; only the last one plays.
+    for (const open of opened) open();
+    await tick();
+    expect(player.opens.map((o) => o.session.destroyed)).toEqual([1, 1, 0]);
+    second.session.parsed([L360]);
+    expect(s.renditions).toEqual([]);
+    player.last.session.parsed([L360, L720]);
+    expect(s.renditions.map((r) => r.id)).toEqual(['360p', '720p']);
+    expect(player.opens.flatMap((o) => o.session.segmentSources)).toEqual([]);
+    expect(s.error).toBeNull();
+    // The screen's own detach ends the player that replaced the one it started.
+    detach();
+    expect(player.last.session.destroyed).toBe(1);
+  });
+
+  it('with HTTPS off a player that is not open says it waits for peers, until it opens', async () => {
+    vi.useFakeTimers();
+    try {
+      const player = new FakeNfxPlayer();
+      const s = switchable(player, []);
       await s.setPeersOnly?.(true);
-      expect(kept).toEqual([true]);
-      expect(lib.segmentSources).toEqual([]);
-      open();
-      await tick();
-      if (refuse) {
-        expect(lib.destroyed).toBe(1);
-        expect(s.error).toBe('nfx: segmentSource peers-only needs signaling');
-      } else {
-        expect(lib.segmentSources).toEqual(['peers-only']);
-        expect(lib.destroyed).toBe(0);
-        expect(s.error).toBeNull();
-      }
+      const opened: (() => void)[] = [];
+      const hold = (): void => {
+        player.hold = new Promise((resolve) => {
+          opened.push(resolve);
+        });
+      };
+      hold();
+      attach(s, document.createElement('video'));
+      await vi.advanceTimersByTimeAsync(PEERS_ONLY_OPEN_WAIT_MS - 1);
+      expect(s.waiting).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(s.waiting).toBe('no-peer');
+      // No player, so no numbers; the switch still says what holds.
+      expect(await s.stats()).toEqual({ sources: [] });
+      expect(s.peersOnly).toBe(true);
+      opened[0]?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(s.waiting).toBeNull();
+      // From then on the player's own word holds.
+      player.last.session.emit({ type: 'waiting', reason: 'slow', peers: 1 });
+      expect(s.waiting).toBe('slow');
+      await vi.advanceTimersByTimeAsync(PEERS_ONLY_OPEN_WAIT_MS);
+      expect(s.waiting).toBe('slow');
+      // Turning HTTPS back on ends the wait; with HTTPS on nothing is said while it opens.
+      hold();
+      attach(s, document.createElement('video'));
+      await vi.advanceTimersByTimeAsync(PEERS_ONLY_OPEN_WAIT_MS);
+      expect(s.waiting).toBe('no-peer');
+      hold();
+      await s.setPeersOnly?.(false);
+      expect(s.peersOnly).toBe(false);
+      expect(s.waiting).toBeNull();
+      await vi.advanceTimersByTimeAsync(PEERS_ONLY_OPEN_WAIT_MS);
+      expect(s.waiting).toBeNull();
+      await s.close();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
     }
+  });
+
+  it('with HTTPS off, a browser that reaches no peer is told so, and why the play stopped', async () => {
+    const player = new FakeNfxPlayer();
+    player.refuse =
+      "nfx: peers only (segmentSource peers-only asks no origin), and this browser's WebRTC is blocked (no UDP candidate)";
+    const s = switchable(player, []);
+    await s.setPeersOnly?.(true);
+    attach(s, document.createElement('video'));
+    await tick();
+    expect(s.problems.map((p) => p.kind)).toEqual(['peers', 'stopped']);
+    expect(s.error).toBe(PEERS_ONLY_BLOCKED);
+    // Any other refusal is passed on in the player's own words.
+    const other = new FakeNfxPlayer();
+    other.refuse = 'no peer served a hash list that verifies';
+    const t = switchable(other, []);
+    await t.setPeersOnly?.(true);
+    attach(t, document.createElement('video'));
+    await tick();
+    expect(t.problems).toEqual([{ kind: 'stopped', message: other.refuse }]);
   });
 
   it('v20: no switch without a mesh, or without a segment source to switch', () => {
