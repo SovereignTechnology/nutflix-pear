@@ -82,6 +82,17 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 - **A subscription kept private stays private** when another channel is added or removed.
 - **Pictures stored over Pear are shown.** The app dropped the size it needs to fetch them, so an
   avatar, banner or thumbnail set in the app stayed a placeholder.
+- **A few videos that nobody delivers no longer block every paid video.** The app gives itself
+  credit for a few blocks before it pays for them. A block that was asked for and never came kept
+  its share, so after some dead videos, or some seeking within one, no paid video started until a
+  restart. Blocks nobody reads any more now give it back, and a seeder that stays silent with them
+  is asked last.
+- **"Open in wallet" no longer stops the video.** A link that opens another app ended the playing
+  video, and the wallet balance and an upload's progress on the page stood still from then on.
+- **A quality that cannot be opened leaves the video playing.** It was paused before the new
+  quality was tried, and stayed paused when nobody was seeding that one.
+- **A free video left before it started is closed.** Each one kept a place until a restart, and
+  with four of them no free video played.
 - **A wallet with an `http://` mint, or with more than 16 mints, no longer stops all playback.**
   Other apps can add mints to your wallet, and with one of these the app's video part did not start,
   not even for free videos. It now uses the mints it can, those in Settings first, and the others

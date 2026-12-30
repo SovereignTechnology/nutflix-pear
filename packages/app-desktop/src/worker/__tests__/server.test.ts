@@ -15,10 +15,19 @@ import { validateWorkerResult } from '../../ipc/worker-guards.js';
 import { randomHex, sodiumCrypto } from '../crypto.js';
 import { CreditPool } from '../playback/credit.js';
 import { PlaybackGate } from '../playback/gate.js';
+import type { GateWire } from '../playback/gate.js';
 import { PlaybackServer } from '../playback/server.js';
 import { runProbe } from '../probe.js';
 import type { ProbeHttpResponse } from '../probe.js';
 import { httpGet, nodeRuntime, tempDir } from './helpers/harness.js';
+
+/** Every block is local: nothing is ever asked of anybody. */
+const LOCAL: GateWire = {
+  expected: () => new Set(),
+  abandon: (_blocks, release) => {
+    release();
+  },
+};
 
 function request(url: string, method: string): Promise<number | 'reset'> {
   return new Promise((resolve) => {
@@ -65,6 +74,7 @@ describe('playback server allowlist', () => {
       bytesPerSec: 1e6,
       prefetchSeconds: 5,
       credit: new CreditPool(4),
+      wire: LOCAL,
       logger: silentLogger,
     });
     server = new PlaybackServer({ logger: silentLogger, randomHex });
@@ -131,6 +141,7 @@ describe('playback server allowlist', () => {
       bytesPerSec: 1e6,
       prefetchSeconds: 5,
       credit: new CreditPool(4),
+      wire: LOCAL,
       logger: silentLogger,
     });
     const l2 = server.register(s2, entry.coreKey, entry.blob, g2);
