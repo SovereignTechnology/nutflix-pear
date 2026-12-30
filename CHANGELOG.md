@@ -19,8 +19,11 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 - **Studio finds ffmpeg in `/app/bin`** as well, after `PATH`: where a Flatpak build would ship it.
 - **A "No HTTPS" switch in stats for nerds, on the web client** (ADR 0025). On, the video comes
   from peers only: nothing more is fetched over HTTPS for it, and playback waits when no peer
-  delivers. It takes effect at once and is remembered in that browser. The start of each video
-  still loads a few small files over HTTPS; that goes away when nfx can send them over WebRTC.
+  delivers. It takes effect at once and is remembered in that browser. It covers the whole video,
+  the small files at its start included (ADR 0025, amended 2026-12-29); only nutflixd, from 0.2.0
+  on, sends those so far, and a play started with the switch on says "Waiting for peers…" until
+  such a peer is there. Such a play no longer waits, up to 62 s, for a seeder that names an HTTPS
+  origin. Stats for nerds counts the start-up files peers sent.
 - **The free videos you watch are kept and seeded** (ADR 0027, the maintainer's decision of
   2026-11-26). Once you have watched a free video for a minute, the app finishes downloading the
   quality you watched in the background, keeps it, and seeds it to other viewers. It picks up
@@ -66,6 +69,12 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ### Fixed
 
+- **The app keeps a web viewer whose page opens a second channel.** To ask for a video's start-up
+  files, nutflix's web player from 0.2.0 on opens a second data channel beside the first whenever
+  its page made the offer, which is about every other connection. The app's WebRTC helper took any
+  second channel for a fault and dropped the viewer. It now closes that one channel, since it
+  serves no start-up files, and goes on sending the video. Desktop 0.1.4 and earlier still drop
+  such a viewer, who then gets the video from other peers or over HTTPS.
 - **Publishing works for every video, not only the first one stored.** In every earlier release a
   video whose file was not the first in the app's store, or that had a second quality, failed at
   the publish step: its `hyper://` address left out where the file starts.
@@ -120,11 +129,13 @@ All notable changes to the Nutflix desktop app are recorded here. The format fol
 
 ### CI
 
-- **The interop runs judge the app against nfx 0.1.4** (nfx 78eb6a8, the commit cut for it):
-  `nfx-exit`, `nfx-exit-two-host` and `spike-iroh` build nfxd from it, where they built 0.1.2's
-  (491d35e). The app and its tests are unchanged.
-- **`nfx-web-e2e` moves to the same nfx commit.** It runs nfx's own web player against that nfxd, so
-  it judges nfx and not this app. All four workflows check nfx out as
+- **The interop runs judge the app against nutflix 0.2.0's node and later** (nutflix 5827efb, the
+  commit the web client's library is pinned to): `nfx-exit`, `nfx-exit-two-host` and `spike-iroh`
+  build nutflixd (nfxd before 0.2.0) from it, where 0.1.4 was judged against 0.1.2's (491d35e). That
+  node refuses a video whose playlists players could read differently, so the videos the app
+  packages are judged by that rule too.
+- **`nfx-web-e2e` moves to the same nutflix commit.** It runs nfx's own web player against that node,
+  so it judges nfx and not this app. All four workflows check nfx out as
   `SovereignTechnology/nutflix`, the repository's name since its 2026-11-26 rename. The toolchain
   (Rust 1.98.0) and wasm-pack (0.15.1) are the ones that commit's own CI pins, unchanged.
 

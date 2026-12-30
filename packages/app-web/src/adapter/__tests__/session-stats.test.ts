@@ -85,6 +85,25 @@ describe('stats for nerds on a web play (contracts v19)', () => {
     ).toEqual({ source: 'https-first' });
   });
 
+  it('v23: start-up files from peers; with HTTPS off the origin is not in use, without one not listed', () => {
+    const base = { engine: 'test', origin: 'https://o.example', verified: 0, rejected: [] };
+    expect(playStats({ ...base, mesh: { ...MESH } }).startFiles).toBeUndefined();
+    expect(playStats({ ...base, mesh: { ...MESH, files: null } }).startFiles).toBeUndefined();
+    expect(playStats({ ...base, mesh: null }).startFiles).toBeUndefined();
+    const inUse = (source: 'peers-only' | 'peers-then-https'): (boolean | undefined)[] => {
+      const s = playStats({
+        ...base,
+        mesh: { ...MESH, source, files: { files: 4, bytes: 2048 } },
+      });
+      expect(s.startFiles).toEqual({ files: 4, bytes: 2048 });
+      return s.sources.filter((x) => x.kind === 'origin').map((x) => x.connected);
+    };
+    expect(inUse('peers-then-https')).toEqual([true]);
+    expect(inUse('peers-only')).toEqual([false]);
+    const none = playStats({ ...base, origin: null, mesh: { ...MESH } });
+    expect(none.sources.map((x) => x.kind)).toEqual(['webrtc']);
+  });
+
   it('maps the origin and each mesh peer, open first as the library ordered them', () => {
     const s = playStats({
       engine: 'hls.js 1.7.4 + p2p-media-loader 4.0.0',
@@ -145,7 +164,7 @@ describe('stats for nerds on a web play (contracts v19)', () => {
         bytesUp: 500,
         files: 0,
         connected: false,
-        label: 'nfxd bridge?',
+        label: 'nutflixd bridge?',
       },
     ]);
     expect(s.peers).toEqual({ connected: 1, total: 3 });

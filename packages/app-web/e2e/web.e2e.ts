@@ -1,6 +1,6 @@
 /**
  * The web client, end to end (ADR 0022, M4): the built site (`dist/site`, served with the headers
- * the build wrote, the production CSP among them) in headless Chromium, against nfxd built from the
+ * the build wrote, the production CSP among them) in headless Chromium, against nutflixd built from the
  * nfx commit `nfx-web.lock` pins and a stock Nostr relay without NIP-50 (strfry). Modelled on nfx's
  * `web/player/e2e-mesh.ts`. Everything runs on this machine: loopback, throwaway keys, generated
  * clips; the browser resolves `*.e2e.test` to 127.0.0.1 and nothing else, so it reaches no other
@@ -11,37 +11,37 @@
  * TLS front with a `*.e2e.test` name and a throwaway certificate (in the work directory, deleted
  * with it); the browser context ignores certificate errors, as nfx's e2e does.
  *
- *   relay.e2e.test    nfxd A's embedded scoped relay (NIP-50)  strfry.e2e.test  strfry (no NIP-50)
- *   seed.e2e.test     a gate in front of nfxd A's origin
- *   liar.e2e.test     a lying proxy in front of nfxd B's origin web.e2e.test     the site
- *   held.e2e.test     a recorder in front of nfxd C's origin
+ *   relay.e2e.test    nutflixd A's embedded scoped relay (NIP-50)  strfry.e2e.test  strfry (no NIP-50)
+ *   seed.e2e.test     a gate in front of nutflixd A's origin
+ *   liar.e2e.test     a lying proxy in front of nutflixd B's origin web.e2e.test     the site
+ *   held.e2e.test     a recorder in front of nutflixd C's origin
  *
- * nfxd A seeds the lead video (720p and 360p) and runs its mesh endpoint (`--mesh-relay`, NFX-10
+ * nutflixd A seeds the lead video (720p and 360p) and runs its mesh endpoint (`--mesh-relay`, NFX-10
  * §6: a native WebRTC peer in the rooms of the renditions it holds), signaling only through
  * strfry: no tracker and no bridge run (pear #89). Its beacons name `https://seed.e2e.test:…`.
  * The page's signaling relay is strfry too, by its `wss://strfry.e2e.test` name.
- * nfxd B seeds a second video, its beacons naming only the liar. A third video is published and
- * deleted, a fourth published and seeded by nobody. nfxd C seeds a fifth, made in 720p and 360p,
+ * nutflixd B seeds a second video, its beacons naming only the liar. A third video is published and
+ * deleted, a fourth published and seeded by nobody. nutflixd C seeds a fifth, made in 720p and 360p,
  * in 360p only (`--seed <a>#360p`, nfx #77): its origin answers 404 for 720p's files, and its
  * beacons' `https` endpoint names `renditions: ["360p"]`.
  *
  * Checks, in one page (the beacon watch lives as long as the page):
  *  1. Home's Network feed lists the videos (not the deleted one).
  *  2. Search finds the lead video through strfry (no NIP-50: a plain query matched in the page,
- *     and no `search` filter is sent to it), and through nfxd's relay alone, in a fresh start of
+ *     and no `search` filter is sent to it), and through nutflixd's relay alone, in a fresh start of
  *     the app (its NIP-11 document, listing 50, is read with CORS; then `search` is sent there).
  *  3. The lead video plays past 5 s with nothing refused and nothing stopped, and its quality
  *     picker appears once the player knows the renditions, offering them by their hash-list ids
  *     (`720p`, `360p`: the library's `Level.id`).
  *  4. The origin then refuses every segment, and playback goes on 15 s more, past the end of the
- *     last segment the origin served: those bytes came over WebRTC, from nfxd A's mesh endpoint,
+ *     last segment the origin served: those bytes came over WebRTC, from nutflixd A's mesh endpoint,
  *     which the page met over strfry (it sent kind-25050 events there, and spoke to no tracker).
  *     Stats for nerds (ADR 0024) then names that peer: a connected WebRTC row with bytes, whose
  *     address (loopback, direct) appears only behind the switch, which is off again on reopening.
  *     It also says segments come from peers first (ADR 0025), and its "No HTTPS" switch makes the
  *     play peers only, keeps that choice in the browser's settings, and turns back.
  *  5. Held renditions (pear #97, nfx #83): the fifth video plays past 5 s with nothing refused, as
- *     360p alone (no quality picker), and the page never asks nfxd C's origin for a 720p file
+ *     360p alone (no quality picker), and the page never asks nutflixd C's origin for a 720p file
  *     (playlist, init or segment), so it never gets a 404.
  *  6. The liar flips a byte of every segment: the page says files were refused, and the video
  *     does not move. Then, in a new play, it lies about the hash list: the page says the origin
@@ -52,12 +52,17 @@
  *     the files served.
  * 9b. ADR 0026: the scoped relay never answers (a TCP tarpit, its host unreachable). The Network
  *     feed still lists the videos, from strfry, and the lead video still finds its seeder and
- *     plays: nfxd A announces on strfry too (`--relay`, NFX-03 §7 as amended), and the page reads
+ *     plays: nutflixd A announces on strfry too (`--relay`, NFX-03 §7 as amended), and the page reads
  *     beacons from the read relays as well as the scoped ones.
+ * 9c. ADR 0025 as amended (nutflix #142): with "No HTTPS" kept from before, the lead video starts
+ *     and plays past 5 s from nutflixd A's mesh endpoint alone, its start-up files too (stats for
+ *     nerds counts them), and no request that names the video leaves the page over HTTPS. The fifth
+ *     video, whose only seeder has no mesh endpoint, waits for peers and says so; turning HTTPS back
+ *     on while it waits starts it.
  * 10. No `securitypolicyviolation` event and no uncaught error, on any page, all along.
  *
  * Usage (from packages/app-web, after the site build): node e2e/web.e2e.ts
- *   NFX_BIN       directory with nfxd and nfx-package built from the lock's nfx commit (required)
+ *   NFX_BIN       directory with nutflixd and nutflix-package built from the lock's nfx commit (required)
  *   STRFRY        the strfry binary; STRFRY_CONF its own default strfry.conf (required)
  *   SITE          the site (default dist/site); SITE_HEADERS its headers (default dist/site-headers.txt)
  *   CHROMIUM      a Chromium to run instead of Playwright's
@@ -541,10 +546,10 @@ function clip(name: string, size: string, seconds: number): string {
   return file;
 }
 
-/** `input` packaged as NFX; `renditions` as `nfx-package --renditions` takes them (default: one). */
+/** `input` packaged as NFX; `renditions` as `nutflix-package --renditions` takes them (default: one). */
 function packageClip(input: string, id: string, maxHeight: number, renditions?: string): Pkg {
   const dir = join(work, `pkg-${id}`);
-  run(bin('nfx-package'), [
+  run(bin('nutflix-package'), [
     input,
     '--video',
     `${NS}:${id}`,
@@ -722,20 +727,31 @@ async function waitTime(page: Page, past: number, ms: number): Promise<void> {
  * reaches only other pages), and a `goto` that changes only the hash, or nothing, stays in the
  * same document: the app would go on with the settings it started with.
  */
-async function offApp(page: Page, site: string, relays: string[], scoped: string[]): Promise<void> {
+async function offApp(
+  page: Page,
+  site: string,
+  relays: string[],
+  scoped: string[],
+  nfx: { peersOnly?: boolean } = {},
+): Promise<void> {
   await page.goto(`${site}/source.json`);
-  await settings(page, relays, scoped);
+  await settings(page, relays, scoped, nfx);
 }
 
 /** The page's signaling relays (NFX-10 §6): strfry's `wss:` name, known once its front is up. */
 const meshRelays: string[] = [];
 
-async function settings(page: Page, relays: string[], scoped: string[]): Promise<void> {
+async function settings(
+  page: Page,
+  relays: string[],
+  scoped: string[],
+  nfx: { peersOnly?: boolean } = {},
+): Promise<void> {
   const value = JSON.stringify({
     v: 1,
     settings: {
       relays: relays.map((url) => ({ url, read: true, write: true })),
-      nfx: { enabled: true, network: NS, scopedRelays: scoped, meshRelays },
+      nfx: { enabled: true, network: NS, scopedRelays: scoped, meshRelays, ...nfx },
     },
   });
   await page.evaluate(
@@ -747,14 +763,14 @@ async function settings(page: Page, relays: string[], scoped: string[]): Promise
 }
 
 async function main(): Promise<void> {
-  for (const f of ['nfxd', 'nfx-package']) {
+  for (const f of ['nutflixd', 'nutflix-package']) {
     if (!existsSync(bin(f))) throw new Error(`no ${bin(f)}`);
   }
   if (!existsSync(join(SITE, 'index.html'))) throw new Error(`no site at ${SITE}: build it first`);
   const tls = certificate();
 
   // ---- content: five videos by one creator ----------------------------------------------------
-  // nfx-package makes one rendition by default since nfx #76: the lead and the held video name two.
+  // nutflix-package makes one rendition by default since nfx #76: the lead and the held video name two.
   const lead = packageClip(clip('lead', '1280x720', 60), 'web-e2e-lead', 720, '720p,360p');
   const lies = packageClip(clip('lies', '640x360', 20), 'web-e2e-liar', 360);
   const gone = packageClip(clip('gone', '640x360', 4), 'web-e2e-deleted', 360);
@@ -765,9 +781,9 @@ async function main(): Promise<void> {
   const keyA = join(work, 'a.key');
   const keyB = join(work, 'b.key');
   const keyC = join(work, 'c.key');
-  const creator = run(bin('nfxd'), ['key', 'new', keyA]).split('\n')[0] ?? '';
-  run(bin('nfxd'), ['key', 'new', keyB]);
-  run(bin('nfxd'), ['key', 'new', keyC]);
+  const creator = run(bin('nutflixd'), ['key', 'new', keyA]).split('\n')[0] ?? '';
+  run(bin('nutflixd'), ['key', 'new', keyB]);
+  run(bin('nutflixd'), ['key', 'new', keyC]);
   const addr = (p: Pkg): string => `38504:${creator}:${p.video}`;
   results['videos'] = {
     lead: addr(lead),
@@ -793,7 +809,7 @@ async function main(): Promise<void> {
   await waitPort(strfryPort, () => strfry.text());
   const strfryWs = `ws://127.0.0.1:${String(strfryPort)}`;
 
-  // ---- fronts, then nfxd A (the mesh endpoint) -------------------------------------------------
+  // ---- fronts, then nutflixd A (the mesh endpoint) -------------------------------------------------
   const relayFront = await tlsFront(tls);
   const strfryFront = await tlsFront(tls);
   const seedFront = await tlsFront(tls);
@@ -801,7 +817,7 @@ async function main(): Promise<void> {
   const heldFront = await tlsFront(tls);
   strfryFront.setUpstream(strfryPort);
   const a = await start(
-    bin('nfxd'),
+    bin('nutflixd'),
     [
       'run',
       '--key',
@@ -814,13 +830,13 @@ async function main(): Promise<void> {
       addr(lead),
       '--embed-relay',
       '127.0.0.1:0',
-      // Beacons and manifests to strfry too, a general relay (NFX-03 §7 as amended), as nfxd on
+      // Beacons and manifests to strfry too, a general relay (NFX-03 §7 as amended), as nutflixd on
       // the test network does: a page whose scoped relay is down still finds this seeder (9b).
       '--relay',
       strfryWs,
       '--origin',
       '127.0.0.1:0',
-      // The mesh endpoint signals through strfry alone (nfxd may use `ws:` to this machine).
+      // The mesh endpoint signals through strfry alone (nutflixd may use `ws:` to this machine).
       '--mesh-relay',
       strfryWs,
       '--mesh-bind',
@@ -847,7 +863,7 @@ async function main(): Promise<void> {
     [lone, 'Unseeded web e2e'],
     [held, 'Held renditions web e2e'],
   ] as const) {
-    run(bin('nfxd'), [
+    run(bin('nutflixd'), [
       'publish',
       '--key',
       keyA,
@@ -863,7 +879,7 @@ async function main(): Promise<void> {
       'e2e',
     ]);
   }
-  run(bin('nfxd'), [
+  run(bin('nutflixd'), [
     'delete',
     '--key',
     keyA,
@@ -874,13 +890,13 @@ async function main(): Promise<void> {
     '--a',
     addr(gone),
   ]);
-  await until('nfxd A seeding the lead video', 60_000, () =>
+  await until('nutflixd A seeding the lead video', 60_000, () =>
     a.text().includes(`${addr(lead)}: Seeding`),
   );
 
-  // ---- nfxd B: the liar's seeder --------------------------------------------------------------
+  // ---- nutflixd B: the liar's seeder --------------------------------------------------------------
   const b = await start(
-    bin('nfxd'),
+    bin('nutflixd'),
     [
       'run',
       '--key',
@@ -902,13 +918,13 @@ async function main(): Promise<void> {
   );
   const l = await liar((b.matches[0]?.[1] ?? '').replace(/\/$/, ''));
   liarFront.setUpstream(l.port);
-  await until('nfxd B seeding the liar video', 60_000, () =>
+  await until('nutflixd B seeding the liar video', 60_000, () =>
     b.text().includes(`${addr(lies)}: Seeding`),
   );
 
-  // ---- nfxd C: the held video, in 360p only ---------------------------------------------------
+  // ---- nutflixd C: the held video, in 360p only ---------------------------------------------------
   const nodeC = await start(
-    bin('nfxd'),
+    bin('nutflixd'),
     [
       'run',
       '--key',
@@ -931,10 +947,10 @@ async function main(): Promise<void> {
   const originC = (nodeC.matches[0]?.[1] ?? '').replace(/\/$/, '');
   const h = await recorder(originC);
   heldFront.setUpstream(h.port);
-  await until('nfxd C seeding the held video', 60_000, () =>
+  await until('nutflixd C seeding the held video', 60_000, () =>
     nodeC.text().includes(`${addr(held)}: Seeding`),
   );
-  // What the test rests on: nfxd C serves 360p's files and 720p's playlist (a meta file), and
+  // What the test rests on: nutflixd C serves 360p's files and 720p's playlist (a meta file), and
   // answers 404 for 720p's init and segments.
   const fileOf = (shas: Set<string>, ext: string): string => {
     const list = readFileSync(join(held.store, [...shas][0] ?? ''), 'utf8');
@@ -955,7 +971,7 @@ async function main(): Promise<void> {
     originAnswers.segment720 !== 404 ||
     originAnswers.segment360 !== 200
   ) {
-    throw new Error(`nfxd C's origin for the held video: ${JSON.stringify(originAnswers)}`);
+    throw new Error(`nutflixd C's origin for the held video: ${JSON.stringify(originAnswers)}`);
   }
 
   const sitePort = await siteServer(tls);
@@ -981,7 +997,7 @@ async function main(): Promise<void> {
   const w = await watch(context);
   const page = await context.newPage();
   try {
-    // Settings before the app first runs: strfry the read relay, nfxd A's relay the scoped one.
+    // Settings before the app first runs: strfry the read relay, nutflixd A's relay the scoped one.
     await offApp(page, site, [stock], [relay]);
     await page.goto(`${site}/#/`);
 
@@ -992,7 +1008,7 @@ async function main(): Promise<void> {
     if (home.includes('Withdrawn web e2e')) throw new Error('the deleted video is listed');
     results['feed'] = 'listed';
 
-    // 2. Search: through strfry (matched in the page), then through nfxd's relay alone (NIP-50).
+    // 2. Search: through strfry (matched in the page), then through nutflixd's relay alone (NIP-50).
     const searches = (): { url: string; search: boolean }[] =>
       w.frames
         .filter((f) => f.payload.startsWith('["REQ"'))
@@ -1009,7 +1025,7 @@ async function main(): Promise<void> {
       throw new Error('a NIP-50 search filter went to strfry, which does not list NIP-50');
     if (!viaStock.some((s) => s.url.startsWith(stock))) throw new Error('strfry was never asked');
     const stockInfo = w.nip11.filter((n) => n.url.startsWith(stock.replace(/^wss:/, 'https:')));
-    // nfxd's relay alone, in a fresh start of the app (a new adapter, so a new NIP-11 probe).
+    // nutflixd's relay alone, in a fresh start of the app (a new adapter, so a new NIP-11 probe).
     await offApp(page, site, [], [relay]);
     w.frames.length = 0;
     w.nip11.length = 0;
@@ -1021,10 +1037,12 @@ async function main(): Promise<void> {
       .waitFor({ timeout: 60_000 });
     const relayInfo = w.nip11.filter((n) => n.url.startsWith(relay.replace(/^wss:/, 'https:')));
     if (!relayInfo.some((n) => n.outcome === '200 acao=*'))
-      throw new Error(`nfxd’s relay did not answer the NIP-11 probe: ${JSON.stringify(w.nip11)}`);
+      throw new Error(
+        `nutflixd’s relay did not answer the NIP-11 probe: ${JSON.stringify(w.nip11)}`,
+      );
     if (!searches().some((s) => s.search && s.url.startsWith(relay)))
       throw new Error(
-        `no NIP-50 search went to nfxd’s relay (NIP-11: ${JSON.stringify(relayInfo)}; ` +
+        `no NIP-50 search went to nutflixd’s relay (NIP-11: ${JSON.stringify(relayInfo)}; ` +
           `REQs: ${JSON.stringify(searches())})`,
       );
     results['search'] = {
@@ -1056,7 +1074,7 @@ async function main(): Promise<void> {
     if (JSON.stringify([...ids].sort()) !== '["360p","720p"]')
       throw new Error(`the quality menu offers ${JSON.stringify(ids)}, not 360p and 720p by id`);
 
-    // 4. The origin refuses every segment from now on; the rest comes from nfxd A's mesh endpoint.
+    // 4. The origin refuses every segment from now on; the rest comes from nutflixd A's mesh endpoint.
     const times = segmentTimes(lead);
     // ADR 0025: peers first, so the origin should have served few segments, or none (recorded,
     // not required: a mesh endpoint that takes longer than the wait to connect is rescued).
@@ -1195,10 +1213,10 @@ async function main(): Promise<void> {
     // Whether it held, never the address itself.
     results['nerd'] = { peerRow: true, addressBehindSwitch: true, path: 'direct' };
 
-    // 5. Held renditions: nfxd C holds the held video in 360p only, and its beacon says so.
+    // 5. Held renditions: nutflixd C holds the held video in 360p only, and its beacon says so.
     await go(page, `#/watch/${addr(held)}`);
     await page.locator('.nf-nfxwatch__start button').click({ timeout: 60_000 });
-    // Up to one beacon interval to find nfxd C's beacon, then the play.
+    // Up to one beacon interval to find nutflixd C's beacon, then the play.
     await waitTime(page, 5, 180_000);
     if ((await page.locator('.nf-nfxwatch__problems').count()) > 0)
       throw new Error(
@@ -1225,7 +1243,7 @@ async function main(): Promise<void> {
     if (asked360.length < 3)
       throw new Error(`360p came from elsewhere: ${JSON.stringify(results['held'])}`);
     if (failed.length > 0)
-      throw new Error(`nfxd C's origin failed requests: ${JSON.stringify(results['held'])}`);
+      throw new Error(`nutflixd C's origin failed requests: ${JSON.stringify(results['held'])}`);
 
     // 6. The liar: a byte of every segment, then of the hash list.
     await go(page, `#/watch/${addr(lies)}`);
@@ -1300,8 +1318,7 @@ async function main(): Promise<void> {
     results['settings'] = { ipNotice: true, source: href };
 
     // 9b. ADR 0026: the scoped relay never answers. The feed and a play go on through strfry.
-    // The origin serves again (step 4 blocked it): the start of a play comes over HTTPS until
-    // peers can start one (nfx #126), and this step is about relays, not delivery.
+    // The origin serves again (step 4 blocked it): this step is about relays, not delivery.
     g.unblock();
     const tarpit = await tarpitServer();
     try {
@@ -1329,6 +1346,65 @@ async function main(): Promise<void> {
       tarpit.close();
     }
 
+    // 9c. No HTTPS from the start: every file of the video comes from peers.
+    await offApp(page, site, [stock], [relay], { peersOnly: true });
+    // From here on: the play before this one may still have asked an origin until its page was gone.
+    const overHttps: string[] = [];
+    const roots = [lead.root, held.root];
+    context.on('request', (r) => {
+      if (roots.some((x) => r.url().includes(x))) overHttps.push(r.url());
+    });
+    await page.goto(`${site}/#/`);
+    await go(page, `#/watch/${addr(lead)}`);
+    await page.locator('.nf-nfxwatch__start button').click({ timeout: 60_000 });
+    await waitTime(page, 5, 180_000);
+    if ((await page.locator('.nf-nfxwatch__problems').count()) > 0)
+      throw new Error(`problems with HTTPS off: ${await text(page, '.nf-nfxwatch__problems')}`);
+    await page.locator('.nf-nfxwatch__nerd-toggle').click();
+    await nerd.waitFor({ timeout: 10_000 });
+    await waitSegmentsFrom(/^peers only \(HTTPS off\)$/);
+    const startFiles = await page.evaluate(
+      () =>
+        [...document.querySelectorAll('[data-testid="nerd-stats"] .nf-nerd__rows tr')]
+          .find((r) => r.querySelector('th')?.textContent === 'Start-up files')
+          ?.querySelector('td')?.textContent ?? '',
+    );
+    results['noHttps'] = {
+      playedTo: await videoTime(page),
+      startFiles,
+      overHttps: [...overHttps],
+    };
+    // The hash list, the master playlist, a media playlist and its init at least.
+    if (!(Number.parseInt(startFiles, 10) >= 4))
+      throw new Error(`start-up files with HTTPS off: ${JSON.stringify(startFiles)}`);
+    if (overHttps.length > 0)
+      throw new Error(`asked over HTTPS with HTTPS off: ${overHttps.slice(0, 5).join(' ')}`);
+    await page.keyboard.press('n');
+    await nerd.waitFor({ state: 'detached', timeout: 5_000 });
+
+    // A video no peer can send: it waits and says so, and HTTPS back on starts it.
+    await go(page, `#/watch/${addr(held)}`);
+    await page.locator('.nf-nfxwatch__start button').click({ timeout: 60_000 });
+    await page.getByTestId('nfx-waiting').waitFor({ timeout: 90_000 });
+    if ((await videoTime(page)) > 0) throw new Error('a video with no peer played with HTTPS off');
+    if (overHttps.length > 0)
+      throw new Error(
+        `asked over HTTPS while waiting for peers: ${overHttps.slice(0, 5).join(' ')}`,
+      );
+    await page.locator('.nf-nfxwatch__nerd-toggle').click();
+    await nerd.waitFor({ timeout: 10_000 });
+    if (!(await noHttps.isChecked())) throw new Error('the kept No HTTPS switch reads off');
+    await noHttps.uncheck();
+    await waitTime(page, 3, 60_000);
+    if ((await page.locator('.nf-nfxwatch__problem--stopped').count()) > 0)
+      throw new Error(
+        `HTTPS back on did not start the play: ${await text(page, '.nf-nfxwatch__problems')}`,
+      );
+    if (await keptPeersOnly())
+      throw new Error('the No HTTPS choice stayed after it was turned off');
+    results['httpsBackOn'] = { playedTo: await videoTime(page), requests: overHttps.length };
+    if (overHttps.length === 0) throw new Error('the held video played, but not over HTTPS');
+
     // 10. Nothing the CSP refused, nothing thrown.
     results['csp_violations'] = w.csp;
     results['page_errors'] = w.errors;
@@ -1340,9 +1416,9 @@ async function main(): Promise<void> {
       await page
         .screenshot({ path: join(OUT, 'failure.png'), fullPage: true })
         .catch(() => undefined);
-      writeFileSync(join(OUT, 'nfxd-a.log'), a.text());
-      writeFileSync(join(OUT, 'nfxd-b.log'), b.text());
-      writeFileSync(join(OUT, 'nfxd-c.log'), nodeC.text());
+      writeFileSync(join(OUT, 'nutflixd-a.log'), a.text());
+      writeFileSync(join(OUT, 'nutflixd-b.log'), b.text());
+      writeFileSync(join(OUT, 'nutflixd-c.log'), nodeC.text());
       writeFileSync(join(OUT, 'console.txt'), `${w.console.join('\n')}\n`);
     }
     results['csp_violations'] = w.csp;
