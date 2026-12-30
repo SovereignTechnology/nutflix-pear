@@ -466,18 +466,37 @@ describe('OnePeerRouter', () => {
   it('a spare seeder beside one holding blocks in flight: the queue is consulted and races nothing (each block sent once, no failover before stallMs)', async () => {
     const N = 8;
     const w = await world(N, 2);
-    const r = routed(w.viewer, { budget: unlimited, stallMs: 60_000 });
+    // Whom hypercore asks for a block is a coin toss, so only one seeder at a time may be asked:
+    // seeder 0 for the first half, which it holds back, then seeder 1 for the rest.
+    let open = w.remotes[0];
+    const r = routed(w.viewer, {
+      budget: (remote) => (remote === open ? UNCAPPED : 0),
+      stallMs: 60_000,
+    });
+    const queue = routableReplicator(w.viewer).hotswaps;
+    const pick = queue.pick.bind(queue);
+    let consulted = 0;
+    queue.pick = (peer) => {
+      consulted++;
+      return pick(peer);
+    };
     const holder = w.links[0]!;
     holder.hold();
-    const gets = Array.from({ length: N }, (_, i) => w.viewer.get(i));
-    await until(() => (w.uploads[0] ?? 0) > 0, 5000, 'seeder 0 to take requests');
-    // Seeder 1 has spare capacity the whole time: hypercore runs the hotswap step for it.
+    const get = (i: number): Promise<Uint8Array | null> => w.viewer.get(i);
+    const gets = [0, 1, 2, 3].map(get);
+    await until(() => w.uploads[0] === 4, 5000, 'seeder 0 to take the first half');
+    open = w.remotes[1];
+    r.refresh();
+    // Seeder 1 has spare capacity the whole time: hypercore runs the hotswap step for it whenever
+    // it delivers a block.
+    consulted = 0;
+    gets.push(...[4, 5, 6, 7].map(get));
+    await until(() => w.downloads.length === 4, 5000, 'the other half from seeder 1');
     for (let i = 0; i < 10; i++) {
       w.viewer.replicator.updateAll?.();
       await sleep(30);
     }
-    const held = w.uploads[0] ?? 0;
-    expect(held).toBeGreaterThan(0);
+    expect(consulted).toBeGreaterThan(0);
     holder.release();
     await Promise.all(gets);
     await sleep(100);
@@ -1363,6 +1382,9 @@ describe('OnePeerRouter', () => {
       const key = toHex(w.viewer.key);
       w.links[0]!.hold();
       const range = w.viewer.download({ start: 2, end: 4 });
+      // A look asks one peer for one block of a range. The next one mostly comes with a message
+      // of that peer, and this one may have sent its last before it was held.
+      r.refresh();
       await until(() => w.uploads[0] === 2, 5000, 'the blocks to be asked for');
       w.links[0]!.destroy();
       await until(() => w.viewer.peers.length === 0, 5000, 'the seeder to leave');
