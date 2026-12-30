@@ -346,12 +346,20 @@ export class WebNetworkAdapter implements NetworkAdapter {
     const video = await this.#read(() => this.#catalog.video(a));
     if (video === null) fail('not-found', 'no such free NFX video');
     const now = (): number => this.#now();
+    // Without signaling relays there are no peers, and no switch: the play is from origins.
+    const meshRelays = this.#settings().nfx?.meshRelays ?? WEB_MESH_RELAYS;
+    const fromPeersOnly = (): boolean => meshRelays.length > 0 && this.#peersOnly();
     // Live beacons (NFX-04: never stored): wait until a seeder names an origin this page can
-    // use, at most one republish interval, then take what came.
+    // use, at most one republish interval, then take what came. With HTTPS off no origin is
+    // asked for anything (nutflix #142), so any seeder's beacon ends the wait: its peers are
+    // found in the mesh, by room, and a beacon carries nothing for that.
     const events: readonly NostrEvent[] = await this.#beacons.wait(
       video,
       this.#beaconRelays(),
-      (evs) => beaconEndpoints(video, evs, now()).reachable > 0,
+      (evs) => {
+        const seen = beaconEndpoints(video, evs, now());
+        return (fromPeersOnly() ? seen.seeders : seen.reachable) > 0;
+      },
       this.#o.beaconWaitMs ?? NFX_BEACON_WAIT_MS,
     );
     const found = beaconEndpoints(video, events, now());
@@ -361,10 +369,8 @@ export class WebNetworkAdapter implements NetworkAdapter {
     // someone this page can reach holds, the most-held first (and a rendition the viewer picked
     // first, when it is one of them); each origin is asked only for what it serves. That reads the
     // hash list over HTTPS, so not where the viewer switched HTTPS off: the player then offers
-    // what the peers it meets say they hold. (Without signaling relays there are no peers, and no
-    // switch: the play is from origins.)
-    const meshRelays = this.#settings().nfx?.meshRelays ?? WEB_MESH_RELAYS;
-    const peersOnly = meshRelays.length > 0 && this.#peersOnly();
+    // what the peers it meets say they hold.
+    const peersOnly = fromPeersOnly();
     const allowed = peersOnly
       ? undefined
       : await renditionsFor(this.#o.fetch, video, origins, webAvailability(video, events, now()));
